@@ -1,4 +1,7 @@
 import assert from "assert";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { JSDOM } from "jsdom";
 import { createClientStore } from "@liquefy/fountain/client";
 import { connectWebSocket } from "@liquefy/fountain/client/websocket";
@@ -79,15 +82,71 @@ describe("the demo", function () {
     other.connection.presence.push(cursor);
     other.session.home.cards[1].text = "Written by ben";
     await until(() => cardAreas()[1].value === "Written by ben", "the page to show ben's text");
-    const badges = () => [...page().querySelectorAll("span")].map((span) => span.textContent.trim());
-    await until(() => badges().includes("ben"), "ben's badge on the page");
-    assert.ok(badges().includes("ann"), "and ann's own, in the header");
+    const cardOf = (area) => area.parentElement;
+    const badgesIn = (element) => [...element.querySelectorAll("span")].map((span) => span.textContent.trim());
+    await until(() => badgesIn(cardOf(cardAreas()[1])).includes("ben"), "ben's badge on the second card");
+    assert.ok(!badgesIn(cardOf(cardAreas()[0])).includes("ben"));
+
+    // The members of the board, those who are here marked so.
+    const members = () => [...page().querySelectorAll("span[title]")].filter((span) => span.title.includes("here")).map((span) => span.textContent.trim() + ":" + span.title);
+    await until(() => members().join() === "ann:here now,ben:here now", "both members shown as here");
+
+    // A color picked in the page reaches ben.
+    cardOf(cardAreas()[0]).querySelector("span[title=Color]:nth-of-type(4)").click();
+    await until(() => other.session.home.cards[0].color === "#ffd6e0", "the color at ben's");
+
+    // A card dragged in the page onto another takes its place, at ben's too.
+    cardOf(cardAreas()[2]).dispatchEvent(new window.Event("dragstart", { bubbles: true }));
+    cardOf(cardAreas()[0]).dispatchEvent(new window.Event("drop", { bubbles: true, cancelable: true }));
+    await until(() => cardAreas()[1].value === "Typed in the page", "the page to show the move");
+    await until(() => other.session.home.cards[1].text === "Typed in the page" && other.session.home.cards[2].text === "Written by ben", "the move at ben's");
 
     // A card added in the page appears at ben's; one removed by ben leaves the page.
     buttonWith("+ Add a card").click();
     await until(() => other.session.home.cards.length === 4, "the new card at ben's");
-    other.session.home.cards.splice(2, 1);
+    other.session.home.cards.splice(0, 1);
     await until(() => cardAreas().length === 3, "the page to lose the removed card");
+    await until(() => other.pending.length === 0, "ben's writes to be confirmed");
     assert.deepEqual([...server.well.root.board.cards].map((card) => card.text), ["Typed in the page", "Written by ben", ""]);
+
+    // Ben leaves: the page shows him as not here.
+    otherTransport.close();
+    await until(() => members().join() === "ann:here now,ben:not here", "ben shown as not here");
+  });
+
+  it("keeps the board and the sign-ins across a restart, on LMDB", async function () {
+    const data = mkdtempSync(join(tmpdir(), "fountain-demo-"));
+    let first = await startServer({ port: 0, vite: false, data });
+    const connect = async (port, token = null) => {
+      const store = createClientStore({ code: CODE, token });
+      store.registerClasses(defineClasses(store));
+      const transport = connectWebSocket(store, "ws://127.0.0.1:" + port + "/fountain", { minDelay: 20 });
+      await until(() => store.session !== null, "the session");
+      return { store, transport };
+    };
+    try {
+      const before = await connect(first.port);
+      const token = await before.store.session.signIn("cy", "demo");
+      await until(() => before.store.session.home, "the board");
+      before.store.subscribe(before.store.session.home, "board");
+      await until(() => before.store.session.home.cards && before.store.session.home.cards.length === 3, "the cards");
+      before.store.session.home.cards[0].text = "Kept";
+      await until(() => before.store.pending.length === 0, "the write to be confirmed");
+      before.transport.close();
+      await first.close();
+
+      first = await startServer({ port: 0, vite: false, data });
+      const after = await connect(first.port, token);
+      await until(() => after.store.session.user !== null && after.store.session.home, "the sign-in taken up again");
+      assert.equal(after.store.session.user !== null, true);
+      after.store.subscribe(after.store.session.home, "board");
+      await until(() => after.store.session.home.cards && after.store.session.home.cards.length === 3, "the cards again");
+      assert.equal(after.store.session.home.cards[0].text, "Kept");
+      assert.deepEqual([...after.store.session.home.members].map((member) => member.name), ["cy"]);
+      after.transport.close();
+    } finally {
+      await first.close();
+      rmSync(data, { recursive: true, force: true });
+    }
   });
 });

@@ -46,8 +46,31 @@ export const { DemoCard: Card, DemoCursor: Cursor } = classes;
 
 export const transport = connectWebSocket(store, (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/fountain");
 
-/** This tab's cursor: made once, put in the connection's list whenever it is signed in. */
+/**
+ * This tab's cursor: made once, put in the connection's list whenever it is signed in. It is at
+ * the card being edited, or else at the board, so that everyone on the board sees who is there.
+ */
 export const cursor = new Cursor();
+
+/** Puts this tab's cursor on a card, or, with null, back on the board. */
+export function standAt(card) {
+  const home = store.session ? store.session.home : null;
+  store.world.transaction(() => {
+    cursor.at = card || home || null;
+    cursor.typing = false;
+  });
+}
+
+/** Moves a card to the place of another, as one transaction: the server sees one move. */
+export function moveCard(card, before) {
+  const cards = store.session.home.cards;
+  if (card === before || !cards.includes(card)) return;
+  store.world.transaction(() => {
+    cards.splice(cards.indexOf(card), 1);
+    const at = before ? cards.indexOf(before) : -1;
+    cards.splice(at === -1 ? cards.length : at, 0, card);
+  });
+}
 
 export async function signIn(name) {
   const token = await store.session.signIn(name, "demo");
@@ -71,7 +94,10 @@ ensure(() => {
   const home = session ? session.home : null;
   queueMicrotask(() => {
     if (user && home && subscribed === null) subscribed = store.subscribe(home, "board");
-    if (user && connection && !connection.presence.includes(cursor)) connection.presence.push(cursor);
+    if (user && home && connection && !connection.presence.includes(cursor)) {
+      if (!cursor.at) cursor.at = home;
+      connection.presence.push(cursor);
+    }
     if (!user && subscribed !== null) subscribed = null; // signing out ends the subscriptions
   });
 });

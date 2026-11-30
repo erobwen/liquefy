@@ -31,7 +31,7 @@ store.subscribe(store.session.home, "notebook", () => {
 
 The store makes its own Cascade world, `store.world`, and its own data model; classes extend `store.Synchronized`, and are registered on the store under the names the server registers them by. It depends on cascade.reactive and Deepwell's data model only, and uses nothing of Node: it runs in a browser.
 
-`store.session` is the session object, of a built-in class that has a method for each of the session's remote methods, which returns a promise of the result. `store.User` is the class of users. `store.subscribe(start, selector, action)` subscribes from an object the server has named, and runs `action` once the selection has arrived. `store.call(method, args)` calls a remote method by name.
+`store.session` is the session object, of a built-in class that has a method for each of the session's remote methods, which returns a promise of the result. `store.connection` is the connection object, whose `presence` list holds the client's presence objects, of classes that extend `store.Presence` ([presence](presence.md)). `store.User` is the class of users. `store.subscribe(start, selector, action)` subscribes from an object the server has named, and runs `action` once the selection has arrived. `store.call(method, args)` calls a remote method by name.
 
 ---
 
@@ -73,7 +73,7 @@ The store makes its own Cascade world, `store.world`, and its own data model; cl
 
 # 4. Reconnecting
 
-**CS11. The store keeps what it has across a lost connection.** Its objects, subscriptions and pending transactions stay. On reconnecting it sends `resume` (protocol section 11.1), and, after `welcome`, its pending transactions again, in order, with the same identities. Writes made while disconnected are pending, and sent then. Volatile objects, the session among them, are gone with the old connection; the new session arrives after `welcome`.
+**CS11. The store keeps what it has across a lost connection.** Its objects, subscriptions and pending transactions stay. On reconnecting it sends `resume` (protocol section 11.1), and, after `welcome`, its pending transactions again, in order, with the same identities. Writes made while disconnected are pending, and sent then. Volatile objects, the session and the connection among them, are gone with the old connection; the new ones arrive after `welcome`. Pending writes to volatile objects are not sent again, and the store's own presence objects are put in the new connection's list ([presence](presence.md) PR8).
 *Verified by:* a test that writes while disconnected, across a restart of the server, and the simulator.
 
 ---
@@ -98,5 +98,5 @@ The store makes its own Cascade world, `store.world`, and its own data model; cl
 - **Reading a field of a stub** is not reported (data model S3).
 - **A client-side repeater that writes a shared object** is not reported in development (protocol W1); its writes are sent.
 - **A call's arguments** refer only to objects the server has named (protocol section 9, `create`).
-- **Presence objects** (step 9), and **code versions** with recovery across a reload (step 10).
+- **Code versions** with recovery across a reload (step 10).
 - **A WebSocket transport**, which is the four lines of section 1.

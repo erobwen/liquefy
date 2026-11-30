@@ -320,6 +320,42 @@ export class Session extends Synchronized {
   }
 }
 
+/*------------------------------------------------------------------
+ *  Connections and presence (protocol section 12; presence.md)
+ *-----------------------------------------------------------------*/
+
+/**
+ * A connection, as its client sees it: a volatile object, held by that client only. Its
+ * `presence` is the list of the client's presence objects; a client adds one by putting it
+ * there, and ends it by taking it out. Fountain's own: no client writes anything else of it.
+ */
+export class Connection extends Synchronized {
+  static volatile = true;
+
+  constructor(session) {
+    super();
+    this.session = session;
+    this.presence = synchronized([]);
+  }
+}
+
+/**
+ * A presence object, such as a cursor: volatile, made by a client, and held by every client
+ * that holds the object it is `at` (protocol VO4). It ends with its connection (VO5). An
+ * application extends it with fields of its own; `user` is the user of the session that made
+ * it, set by the server.
+ */
+export class Presence extends Synchronized {
+  static volatile = true;
+  static presence = true;
+
+  constructor(at = null) {
+    super();
+    this.at = at;
+    this.user = null;
+  }
+}
+
 // What the base class has that is not for clients, by any name a subclass might leave it.
 const NOT_REMOTE = new Set(["constructor", "mayCreateUsers", "maySubscribe", "signedIn", "grant", "afterCommit", "canRead", "canWrite"]);
 
@@ -398,7 +434,8 @@ export class Fountain {
     if (!registered) {
       registerClasses({ "Fountain.User": User, "Fountain.Account": Account, "Fountain.Identity": Identity, "Fountain.Token": Token,
         "Fountain.AccountsByName": AccountsByName, "Fountain.IdentitiesBySubject": IdentitiesBySubject, "Fountain.TokensByHash": TokensByHash,
-        "Fountain.State": FountainState, "Fountain.Session": Session, ...transactionClasses });
+        "Fountain.State": FountainState, "Fountain.Session": Session, "Fountain.Connection": Connection, "Fountain.Presence": Presence,
+        ...transactionClasses });
       registered = true;
     }
     // The application's session class is registered like any class, under a name of its own.
@@ -423,6 +460,14 @@ export class Fountain {
     this.sessions = new Map(); // user → the sessions that are signed in as that user
     this.decoyPassword = hashPassword(newToken(), scrypt);
     this.watchers = new WeakMap(); // object → the views that hold it, or whose session it is
+
+    // Presence (presence.md): whose each is, where each is, and which views hold each.
+    this.presenceLists = new WeakMap(); // a connection's presence list → its view
+    this.presenceOwner = new Map(); // presence object → the view of the connection that made it
+    this.presenceAt = new Map(); // object → the presence objects at it
+    this.presencePlace = new Map(); // presence object → the object it is at, as indexed
+    this.presenceHolders = new Map(); // presence object → the views that hold it
+    this.presenceMaker = new WeakMap(); // presence object → the view that made it, also once it has ended
 
     this.selectors = new Map(); // name → { name, rules, whole }: see registerSelector()
     this.observers = new Set(); // see observe()
@@ -484,12 +529,24 @@ export class Fountain {
 
   openConnection(connection, session) {
     this.connections.add(connection);
-    return this.createView(session);
+    const view = this.createView(session);
+    // The connection's object, which its client holds, with its list of presence objects.
+    const object = new Connection(session);
+    this.well.volatile(object);
+    view.connection = object;
+    this.presenceLists.set(object.presence, view);
+    for (const held of [object, object.presence]) {
+      view.volatileHeld.add(held);
+      this.track(view, held);
+      view.pendingJoined.add(held);
+    }
+    return view;
   }
 
   closeConnection(connection) {
     this.connections.delete(connection);
     const session = connection.view.session;
+    this.endPresence(connection.view); // VO5
     this.closeView(connection.view);
     // A session that no connection uses any more is made anew from its token, if one comes back.
     const state = stateOf(session);
@@ -593,6 +650,7 @@ export class Fountain {
       const states = this.watchers.get(object);
       if (states !== undefined) for (const state of [...states]) this.retrack(state, object);
     }
+    this.presenceChanged(change);
 
     const changeSet = ChangeSet.fromCommit(change);
     for (const listener of this.changeSetListeners) listener(changeSet);
@@ -611,6 +669,121 @@ export class Fountain {
     // Kept until taken only where nothing listens: a connection sends each as it is made.
     if (state.deliveryListeners.length === 0) state.outbox.push(delivery);
     for (const listener of [...state.deliveryListeners]) listener(delivery);
+  }
+
+  /*------------------------------------------------------------------
+   *  Presence (protocol section 12; presence.md)
+   *-----------------------------------------------------------------*/
+
+  /**
+   * After a transaction: presence objects that entered a connection's list are its, those that
+   * left it have ended, and those that moved are held by the views that hold where they are now.
+   */
+  presenceChanged(change) {
+    const lists = new Set();
+    const placed = new Set();
+    for (const event of change.events) {
+      const owner = this.presenceLists.get(event.object);
+      if (owner !== undefined) lists.add(owner);
+      else if (this.presenceOwner.has(event.object)) placed.add(event.object);
+    }
+    for (const view of lists) {
+      if (view.closed) continue;
+      const now = new Set(world.withoutRecording(() => [...view.connection.presence]));
+      for (const presence of [...view.ownPresence]) if (!now.has(presence)) this.endOne(presence);
+      for (const presence of now) {
+        if (!(presence instanceof Presence) || this.presenceOwner.has(presence)) continue;
+        if (this.presenceMaker.has(presence) && this.presenceMaker.get(presence) !== view) continue;
+        view.ownPresence.add(presence);
+        this.presenceOwner.set(presence, view);
+        this.presenceMaker.set(presence, view);
+        placed.add(presence);
+      }
+    }
+    for (const presence of placed) if (this.presenceOwner.has(presence)) this.place(presence);
+  }
+
+  /** Indexes a presence object by where it is, and gives it to the views that hold that (VO4). */
+  place(presence) {
+    const at = world.withoutRecording(() => presence.at);
+    const before = this.presencePlace.get(presence);
+    if (before !== at) {
+      if (before !== undefined) this.unindexPresence(presence, before);
+      if (model.isSynchronized(at)) {
+        this.presencePlace.set(presence, at);
+        if (!this.presenceAt.has(at)) this.presenceAt.set(at, new Set());
+        this.presenceAt.get(at).add(presence);
+      }
+    }
+    const wanted = new Set([this.presenceOwner.get(presence)]);
+    if (model.isSynchronized(at)) {
+      for (const view of this.watchers.get(at) || []) if (view.holders.has(at)) wanted.add(view);
+    }
+    const current = this.presenceHolders.get(presence) || new Set();
+    for (const view of current) if (!wanted.has(view)) this.releasePresence(view, presence);
+    for (const view of wanted) if (!current.has(view)) this.holdPresence(view, presence);
+  }
+
+  unindexPresence(presence, at) {
+    this.presencePlace.delete(presence);
+    const there = this.presenceAt.get(at);
+    if (there === undefined) return;
+    there.delete(presence);
+    if (there.size === 0) this.presenceAt.delete(at);
+  }
+
+  holdPresence(view, presence) {
+    if (view.closed || view.volatileHeld.has(presence)) return;
+    if (!this.presenceHolders.has(presence)) this.presenceHolders.set(presence, new Set());
+    this.presenceHolders.get(presence).add(view);
+    view.volatileHeld.add(presence);
+    this.track(view, presence);
+    if (view.pendingLeft.has(presence)) view.pendingLeft.delete(presence); // held all along
+    else view.pendingJoined.add(presence);
+    this.touched.add(view);
+  }
+
+  releasePresence(view, presence) {
+    const holders = this.presenceHolders.get(presence);
+    if (holders !== undefined) holders.delete(view);
+    if (!view.volatileHeld.delete(presence)) return;
+    this.untrack(view, presence);
+    if (view.pendingJoined.has(presence)) view.pendingJoined.delete(presence); // never sent
+    else view.pendingLeft.add(presence);
+    this.touched.add(view);
+  }
+
+  /** A presence object has ended: every view that held it lets it go (VO5). */
+  endOne(presence) {
+    const owner = this.presenceOwner.get(presence);
+    for (const view of [...(this.presenceHolders.get(presence) || [])]) this.releasePresence(view, presence);
+    this.presenceHolders.delete(presence);
+    const at = this.presencePlace.get(presence);
+    if (at !== undefined) this.unindexPresence(presence, at);
+    this.presenceOwner.delete(presence);
+    if (owner !== undefined) owner.ownPresence.delete(presence);
+  }
+
+  /**
+   * Ends the presence objects of a connection's view, by emptying its list, as the system: what
+   * the client is sent of it, and what everyone else is, is what a write to the list gives.
+   */
+  endPresence(view) {
+    if (view.connection === null || view.closed) return;
+    const list = view.connection.presence;
+    if (world.withoutRecording(() => list.length) === 0) return;
+    const actor = this.actor;
+    this.actor = null;
+    try {
+      this.well.atomic(() => list.splice(0, list.length));
+    } finally {
+      this.actor = actor;
+    }
+  }
+
+  /** The presence objects a view holds: its own and the others' where it is. For tests and diagnosis. */
+  presenceOf(target) {
+    return [...viewOf(target).volatileHeld].filter((object) => object instanceof Presence);
   }
 
   /** Calls `listener(changeSet)` after every commit, with what it wrote. Returns a remover. */
@@ -671,7 +844,7 @@ export class Fountain {
   clientView(target) {
     const state = viewOf(target);
     const view = new Map();
-    for (const object of [state.session, ...state.holders.keys()]) {
+    for (const object of [state.session, ...state.volatileHeld, ...state.holders.keys()]) {
       const id = model.identityOf(object);
       if (id !== undefined) view.set(id, clientRecord(this.well, object));
     }
@@ -776,6 +949,9 @@ export class Fountain {
       pendingJoined: new Set([session]), pendingLeft: new Set(), sentIds: new Map(), outbox: [], deliveryListeners: [],
       // Which of its subscriptions hold what (selections.md section 4).
       pendingMemberships: new Set(),
+      // Its connection's object, and the volatile objects it holds besides its session: the
+      // connection, its presence list, and presence objects, its own and others' (presence.md).
+      connection: null, volatileHeld: new Set(), ownPresence: new Set(),
     };
     view[VIEW] = view;
     stateOf(session).views.add(view);
@@ -841,6 +1017,8 @@ export class Fountain {
         if (state.pendingLeft.has(object)) state.pendingLeft.delete(object); // held all along
         else state.pendingJoined.add(object);
         this.touched.add(state);
+        // The presence objects at what it holds now (VO4).
+        for (const presence of this.presenceAt.get(object) || []) this.holdPresence(state, presence);
       }
       holders.add(subscription);
     }
@@ -855,6 +1033,10 @@ export class Fountain {
       if (state.pendingJoined.has(object)) state.pendingJoined.delete(object); // never sent
       else state.pendingLeft.add(object);
       this.touched.add(state);
+      // The presence objects at what it no longer holds, but its own (VO4).
+      for (const presence of this.presenceAt.get(object) || []) {
+        if (this.presenceOwner.get(presence) !== state) this.releasePresence(state, presence);
+      }
     }
   }
 
@@ -900,6 +1082,7 @@ export class Fountain {
   /** Ends a session's sign-in: no user, no subscriptions, no grants. With `forget`, its token ends too. */
   unbind(session, forget) {
     const state = stateOf(session);
+    for (const view of state.views) this.endPresence(view); // presence ends with the sign-in
     for (const view of state.views) for (const subscription of [...view.subscriptions]) subscription.release();
     state.grants.clear();
     state.given.clear();
@@ -977,7 +1160,17 @@ export class Fountain {
 
   /** Whether a session's user may write a property of an object it holds. */
   mayWrite(target, object, property, value) {
-    const user = viewOf(target).session.user;
+    const view = viewOf(target);
+    const user = view.session.user;
+    // Presence (presence.md PR2): a client changes its own connection's list, adding presence
+    // objects it made, and writes its own presence objects, but not whose they are.
+    const listOf = this.presenceLists.get(object);
+    if (listOf !== undefined) {
+      if (listOf !== view) return false;
+      return value === undefined || (value instanceof Presence && (model.identityOf(value) === undefined || this.presenceMaker.get(value) === view));
+    }
+    if (object instanceof Presence) return this.presenceMaker.get(object) === view && property !== "user";
+    if (object instanceof Connection) return false;
     if (isPart(object)) {
       // An array or a classless object is written under the roots through which it is held.
       const roots = this.rootsHolding(target, object);
@@ -1000,7 +1193,7 @@ export class Fountain {
   /** Whether a session holds an object: it is the session itself, or in one of its selections. */
   holds(target, object) {
     const view = viewOf(target);
-    return object === view.session || view.holders.has(object);
+    return object === view.session || view.holders.has(object) || view.volatileHeld.has(object);
   }
 
   /**

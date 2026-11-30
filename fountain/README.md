@@ -1,6 +1,6 @@
 # Fountain
 
-*In progress - the user model is implemented: users, the super user, sessions, signing in with a password or through an external login service, the session's remote methods, and authorization through `canRead` and `canWrite`; observation: change sets, observers, and what each session is to be sent after each commit; selections: named selectors, parts that come along, which subscriptions hold what, and incremental selections tested against whole ones; and the protocol: connections, subscriptions, changes, calls, reconnecting, and writes from clients, all or nothing, applied once; and the client store, which does the client's side in a Cascade world.*
+*In progress - the user model is implemented: users, the super user, sessions, signing in with a password or through an external login service, the session's remote methods, and authorization through `canRead` and `canWrite`; observation: change sets, observers, and what each session is to be sent after each commit; selections: named selectors, parts that come along, which subscriptions hold what, and incremental selections tested against whole ones; and the protocol: connections, subscriptions, changes, calls, reconnecting, and writes from clients, all or nothing, applied once; the client store, which does the client's side in a Cascade world; and presence: cursors and the like, shared with whoever holds what they are at, and gone with their connection.*
 
 Fountain is the server Liquefy is heading toward: full stack reactivity, with
 persistent JavaScript objects as the one model shared by the database, the
@@ -68,7 +68,9 @@ transaction is applied once.
 Cascade world: application code reads and writes ordinary observable objects,
 each Cascade transaction that changed shared objects is sent as one
 transaction, and `meta(object, field)` says what is saving, saved, or refused.
-It runs in a browser.
+It runs in a browser. A client shows where it is, such as a cursor, by putting a
+presence object in `store.connection.presence`: every client that holds what it
+is at sees it, until it is taken out or the connection closes.
 
 ```console
 npm test -w @liquefy/fountain
@@ -83,7 +85,8 @@ time before each is built, are in [documents](documents):
 [observation](documents/observation.md),
 [selections](documents/selections.md) and
 [the protocol](documents/protocol.md), with [its status](documents/protocol-status.md), and
-[the client store](documents/client-store.md), here, on
+[the client store](documents/client-store.md) and
+[presence](documents/presence.md), here, on
 [the data model](../deepwell/documents/data-model.md), which is Deepwell's. The storage and garbage collection layer
 was built first, in Aquifer, and is described in
 [its own documents](../aquifer/documents/persistent-garbage-collection.md).

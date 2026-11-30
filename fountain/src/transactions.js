@@ -223,7 +223,7 @@ export function applyTransaction(connection, message) {
         if (typeof(record.temp) !== "string" || created.has(record.temp)) throw new Refusal("value", at, "A temporary identity is a string, used once.");
         const name = record.$class;
         const entry = name === ARRAY_CLASS || name === OBJECT_CLASS ? null : model.classByName(name);
-        if (entry !== null && (entry.Class.serverOnly === true || entry.Class.volatile === true)) throw new Refusal("value", at, "A client cannot make an object of that class.");
+        if (entry !== null && (entry.Class.serverOnly === true || (entry.Class.volatile === true && entry.Class.presence !== true))) throw new Refusal("value", at, "A client cannot make an object of that class.");
         created.set(record.temp, model.makeFromRecord(name === ARRAY_CLASS ? { $class: ARRAY_CLASS, $elements: [] } : { $class: name, $version: entry === null ? 0 : entry.version }));
       }
       for (const record of creates) {
@@ -237,6 +237,8 @@ export function applyTransaction(connection, message) {
           if (key === "temp" || key === "$class" || key === "$version") continue;
           object[unescapeKey(key)] = decode(record[key]);
         }
+        // Whose a presence object is, the server says (presence.md PR3).
+        if (object.constructor.presence === true) object.user = view.session.user;
       }
 
       for (const write of Array.isArray(message.writes) ? message.writes : []) {

@@ -253,6 +253,7 @@ export class PlainClient {
         // Volatile objects are gone with the old connection (protocol section 12).
         for (const id of [...this.saved.keys()]) if (isVolatileId(id)) this.saved.delete(id);
         this.session = message.session;
+        this.connection = message.connection; // its connection object (presence.md)
         this.methods = message.methods;
         this.lastCommit = Math.max(this.lastCommit, message.commit);
         for (const [sub, subscription] of this.subscriptions) {

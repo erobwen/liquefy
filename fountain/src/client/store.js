@@ -109,16 +109,29 @@ export class ClientStore {
     const store = this;
     class User extends this.model.Synchronized {}
     class ClientSession extends this.model.Synchronized {}
+    class ClientConnection extends this.model.Synchronized {}
+    // Presence objects (presence.md): an application's presence classes extend this one.
+    class Presence extends this.model.Synchronized {
+      constructor(at = null) {
+        super();
+        this.at = at;
+      }
+    }
     this.model.registerClass(User, { name: "Fountain.User" });
     this.model.registerClass(ClientSession, { name: "Fountain.Session" });
+    this.model.registerClass(ClientConnection, { name: "Fountain.Connection" });
+    this.model.registerClass(Presence, { name: "Fountain.Presence" });
     this.User = User;
     this.SessionClass = ClientSession;
+    this.Connection = ClientConnection;
+    this.Presence = Presence;
 
     this.objects = new Map(); // identity → object: held, or a stub (one instance per identity, O4)
     this.held = new Set(); // identities whose fields are present
     this.stubClasses = new Map(); // identity → class name, for stubs
     this.temps = new Map(); // temporary identity → object made here, not yet named by the server
     this.tempOf = new WeakMap(); // object → its temporary identity
+    this.sharedTimes = new WeakMap(); // object → how many times it has been made shared
     this.subscriptions = new Map(); // number → { selector, start, members, action, answered }
     this.memberships = new Map(); // identity → count of subscriptions holding it
     this.pending = []; // { message, fields: Map(object → Set(field)), arrays: Set(array), created: [object] }
@@ -132,6 +145,8 @@ export class ClientStore {
     this.nextCall = 1;
     this.calls = new Map();
     this.session = null;
+    this.connection = null; // this connection's object, with its list of presence objects
+    this.restoring = []; // presence objects to put in the new connection's list
     this.methods = [];
     this.send = null;
     this.open = false;
@@ -146,9 +161,9 @@ export class ClientStore {
     this.model.registerClasses(classes);
   }
 
-  /** The classes this client has, for `hello`: every registered class, but its session's. */
+  /** The classes this client has, for `hello`: every registered class, but its session's and its connection's. */
   signature() {
-    return this.model.classesSignature().split(",").filter((entry) => entry !== "" && !entry.startsWith("Fountain.Session:")).join(",");
+    return this.model.classesSignature().split(",").filter((entry) => entry !== "" && !entry.startsWith("Fountain.Session:") && !entry.startsWith("Fountain.Connection:")).join(",");
   }
 
   /*------------------------------------------------------------------
@@ -282,7 +297,10 @@ export class ClientStore {
   /** Makes a local object shared, with what it refers to that is local: they get temporary identities (data model O2). */
   share(object, created) {
     if (this.isShared(object)) return;
-    const temp = "t" + this.client + "-" + this.model.localIdOf(object);
+    // An object shared again, such as a presence object after reconnecting, gets a new one.
+    const times = this.sharedTimes.get(object) || 0;
+    this.sharedTimes.set(object, times + 1);
+    const temp = "t" + this.client + "-" + this.model.localIdOf(object) + (times > 0 ? "." + times : "");
     this.tempOf.set(object, temp);
     this.temps.set(temp, object);
     created.push(object);
@@ -411,6 +429,11 @@ export class ClientStore {
     } finally {
       this.applying--;
     }
+    if (this.restoring.length > 0 && this.connection !== null && this.open) {
+      const presence = this.restoring;
+      this.restoring = [];
+      this.world.transaction(() => this.connection.presence.push(...presence));
+    }
     if (message.type === "selection") {
       const subscription = this.subscriptions.get(message.sub);
       if (subscription && subscription.action && !subscription.acted) {
@@ -424,11 +447,24 @@ export class ClientStore {
     switch (message.type) {
       case "welcome": {
         this.open = true;
+        // Volatile objects are gone with the old connection (protocol section 12). This client's
+        // own presence objects are made again, the same objects, in the new connection's list.
+        const mine = this.connection === null ? [] : this.world.withoutRecording(() => [...this.connection.presence]).filter((object) => object instanceof this.Presence);
+        this.forgetVolatileWrites();
+        for (const presence of mine) {
+          this.model.clearIdentity(presence);
+          const temp = this.tempOf.get(presence);
+          this.tempOf.delete(presence);
+          if (temp !== undefined) this.temps.delete(temp);
+        }
+        this.restoring = mine;
+        this.connection = null;
         for (const id of [...this.objects.keys()]) {
           if (!isVolatileId(id)) continue;
           this.objects.delete(id);
           this.held.delete(id);
         }
+        this.connectionId = message.connection;
         this.lastCommit = Math.max(this.lastCommit, message.commit);
         this.methods = message.methods;
         for (const name of message.methods) {
@@ -458,6 +494,7 @@ export class ClientStore {
         this.applyChanges(message.changes || []);
         for (const id of message.left || []) this.drop(id);
         if (this.sessionId !== undefined) this.session = this.objects.get(this.sessionId) || this.session;
+        if (this.connectionId !== undefined) this.connection = this.objects.get(this.connectionId) || this.connection;
         if (message.tx !== undefined) this.confirmed(message);
         return;
       case "selection": {
@@ -519,6 +556,38 @@ export class ClientStore {
         return;
       }
       default:
+    }
+  }
+
+  /**
+   * After reconnecting: pending writes to volatile objects, and presence objects made, are not
+   * sent again; those objects are gone with the old connection (protocol section 12).
+   */
+  forgetVolatileWrites() {
+    const isVolatile = (object) => object instanceof this.Presence || isVolatileId(this.model.identityOf(object));
+    for (const pending of [...this.pending]) {
+      const message = pending.message;
+      const dropped = new Set();
+      for (const object of pending.created) if (isVolatile(object)) dropped.add(this.tempOf.get(object));
+      pending.created = pending.created.filter((object) => !isVolatile(object));
+      message.create = message.create.filter((record) => !dropped.has(record.temp));
+      message.writes = message.writes.filter((write) => !isVolatileId(write.id) && !dropped.has(write.id));
+      for (const [object, fields] of [...pending.fields]) {
+        if (!isVolatile(object)) continue;
+        pending.fields.delete(object);
+        this.savedFields.delete(object);
+        for (const field of fields) this.applyingDo(() => {
+          const record = this.world.meta(object, field);
+          delete record.saving;
+          delete record.saved;
+        });
+      }
+      for (const array of [...pending.arrays]) {
+        if (!isVolatile(array)) continue;
+        pending.arrays.delete(array);
+        this.savedArrays.delete(array);
+      }
+      if (message.writes.length === 0 && message.create.length === 0) this.pending.splice(this.pending.indexOf(pending), 1);
     }
   }
 
@@ -861,7 +930,7 @@ export class ClientStore {
     return this.world.withoutRecording(() => {
       if (name === ARRAY_CLASS) return { $class: ARRAY_CLASS, $version: 0, $elements: [...object].map((item) => this.encode(item)) };
       const record = { $class: name, $version: name === OBJECT_CLASS ? 0 : this.model.classByName(name).version };
-      if (isVolatileId(id)) record.$class = "Fountain.Session";
+      if (object instanceof this.SessionClass) record.$class = "Fountain.Session";
       for (const key of Object.keys(object)) {
         const value = object[key];
         if (value !== undefined) record[escapeKey(key)] = this.encode(value);

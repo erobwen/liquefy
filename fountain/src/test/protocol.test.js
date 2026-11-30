@@ -300,7 +300,8 @@ describe("protocol: subscriptions", function () {
     client.unsubscribe(1);
     pump([channel]);
     assert.ok(held > 1);
-    assert.deepEqual([...client.objects.keys()], [client.session]);
+    // Its session, its connection and the connection's list of presence objects.
+    assert.deepEqual([...client.objects.keys()].sort(), [client.session, client.connection, client.objects.get(client.connection).presence.$ref].sort());
   });
 });
 

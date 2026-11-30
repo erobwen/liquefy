@@ -33,6 +33,15 @@ function isVolatileId(id) {
 }
 
 /**
+ * Whether a client has a class: it is not the server's only, and not volatile, unless it is a
+ * class of presence objects, which clients make (presence.md). Sessions and connections are of
+ * classes built into every client.
+ */
+function isClientClass(Class) {
+  return Class.serverOnly !== true && (Class.volatile !== true || Class.presence === true);
+}
+
+/**
  * The digest of the classes a client should have registered: every registered class, except
  * those that are the server's only and the application's session class (protocol section 4.1).
  */
@@ -41,7 +50,7 @@ export function classesDigest() {
     if (entry === "") return false;
     const name = entry.slice(0, entry.lastIndexOf(":"));
     const Class = model.classByName(name).Class;
-    return Class.serverOnly !== true && Class.volatile !== true;
+    return isClientClass(Class);
   });
   return createHash("sha256").update(names.join(",")).digest("hex");
 }
@@ -63,7 +72,7 @@ function classesCompatible(signature) {
       return false;
     }
     if (registered === undefined || String(registered.version) !== entry.slice(colon + 1)) return false;
-    if (registered.Class.serverOnly === true || registered.Class.volatile === true) return false;
+    if (!isClientClass(registered.Class)) return false;
   }
   return true;
 }
@@ -160,7 +169,7 @@ export class ServerConnection {
     this.phase = "open";
     this.removeDeliveryListener = fountain.onDelivery(this.view, (delivery) => this.delivered(delivery));
     this.lastCommit = fountain.well.lastCommit;
-    this.send({ type: "welcome", commit: this.lastCommit, session: model.identityOf(session), methods: fountain.remoteMethods(session.constructor) });
+    this.send({ type: "welcome", commit: this.lastCommit, session: model.identityOf(session), connection: model.identityOf(this.view.connection), methods: fountain.remoteMethods(session.constructor) });
     fountain.takeDeliveries(this.view); // the session, in a volatile message (protocol section 4.3)
     if (message.resume) this.resume(message.resume);
   }
@@ -352,8 +361,12 @@ export class ServerConnection {
     }
     const members = [...subscription.selection].map((object) => model.identityOf(object)).filter((id) => id !== undefined);
     const objects = [];
+    const volatileObjects = []; // presence objects at what joined, sent after the selection
     for (const { id, record } of joinedObjects) {
-      if (isVolatileId(id)) continue;
+      if (isVolatileId(id)) {
+        volatileObjects.push({ id, ...record });
+        continue;
+      }
       // On resuming, the client keeps what it holds unless it changed while it was away (R1).
       if (resume !== null && resume.held.has(id) && !(this.fountain.well.db.lastChanged(id) > resume.commit)) continue;
       objects.push({ id, ...record });
@@ -369,6 +382,7 @@ export class ServerConnection {
       this.reclaimed = null;
     }
     this.send(selection);
+    if (volatileObjects.length > 0) this.send({ type: "volatile", objects: volatileObjects, changes: [], left: [] });
   }
 
   unsubscribe(message) {
@@ -384,9 +398,13 @@ export class ServerConnection {
       this.answering = null;
     }
     const ids = [];
+    const volatileLeft = []; // presence objects at what left, sent after
     for (const delivery of gathered) {
       for (const id of delivery.left) {
-        if (isVolatileId(id)) continue;
+        if (isVolatileId(id)) {
+          volatileLeft.push(id);
+          continue;
+        }
         ids.push(id);
         this.memberships.delete(id);
       }
@@ -394,6 +412,7 @@ export class ServerConnection {
     }
     for (const [id, subs] of this.memberships) subs.delete(message.sub);
     this.send({ type: "left", sub: message.sub, ids });
+    if (volatileLeft.length > 0) this.send({ type: "volatile", objects: [], changes: [], left: volatileLeft });
   }
 
   /*------------------------------------------------------------------

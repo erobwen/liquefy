@@ -32,7 +32,7 @@ The server takes any transport that delivers JSON messages in order. A WebSocket
 | 9 | `call`, answered with `result` or `error`. Effects arrive before the result (M1). A failed call says only what the method chose to say, through `RemoteError`, `AuthorizationError` or `AuthenticationError`; any other error is "The call failed." (M3). A reference that a method returns is a root that the client may subscribe from. |
 | 11 | `resume`: the subscriptions are made again, each answered with a `selection` whose `objects` hold only the members the client does not hold, or that changed since its last commit, by Aquifer's `lastChanged`; what was reclaimed meanwhile is listed under `reclaimed`. |
 | 10 | The table of applied transactions, stored: a transaction that arrives again, on any connection, also after a restart, is answered as before, in the short form, without being applied again (O1). |
-| 12 | Changes to the session travel in `volatile` messages, to every connection of the session. |
+| 12 | Changes to the session travel in `volatile` messages, to every connection of the session. Each connection has a connection object, named in `welcome`, with its list of presence objects. Presence objects (VO1 to VO5): made by clients, held by every client that holds what they are at, ended with their connection or sign-in; specified in [presence](presence.md). |
 
 **Verified by** tests of each message, and a simulator (section 14): three clients of two users, over channels that copy each message through JSON, deliver in random order across connections, and can be cut. The world changes notes, rights and owners at random; clients rename notes through calls, subscribe and unsubscribe, lose their connections and reconnect with `resume`; and the server restarts on the same store. At every quiet point it checks P1 (every record the client holds equals the server's), P2 (each subscription's members equal the selection computed from nothing, and every reference resolves), P3 (no record or change was sent of an object that an independent oracle says the user may not read, at the moment it was sent), P5 (what the client counts equals the server's memberships) and P7 (commits in order). Each run must have made at least five cuts, two restarts, five calls and a hundred commit messages.
 
@@ -50,7 +50,8 @@ Writes have a simulator of their own: three clients of two users write what they
 - **The table of applied transactions is written after the commit**, in a transaction of its own, not in the same Aquifer transaction (section 10): the identities of the objects a transaction made are known only once it has been stored. A crash between the two would leave a transaction applied and not recorded, and a resend would apply it again.
 - **The splices of positional arrays are kept in memory**, the last five hundred of each array. After a restart, or beyond them, a splice whose `base` is older than what is kept, on an array that has changed since, is refused with `missing`. The transformation is the one of section 7.3, with the server's order breaking ties; a splice that removes a range into which another inserted removes the inserted elements too.
 - **An object a refused transaction removed from the client's selection** is not given back by `current`; the client takes back its own writes, and what is sent of the selection as usual.
-- **No connection object.** The session is delivered alone; the volatile connection object of section 4.3 does not exist yet.
+- **Presence is at one object**, the one its `at` refers to, rather than at whatever it refers to (VO4), and its `user` is set by the server ([presence](presence.md) PR3, PR5).
+- **Presence after a selection.** The presence objects at what a subscription selects follow its `selection` message in a `volatile` message; those that leave with `unsubscribe` follow its `left` message.
 - **`at`** is sent only to carry `reclaimed` after resuming, when no selection did.
 
 ---
@@ -59,7 +60,7 @@ Writes have a simulator of their own: three clients of two users write what they
 
 - **`limit`**, as a reason for refusing a transaction.
 - **Gated subscriptions** (sections 6.1 and 7.5).
-- **Presence objects** (section 12, VO4 to VO6).
+- **Throttling presence** (VO6).
 - **`reclaimed` during a connection.** Reclaims are reported only on resuming.
 - **Heartbeat timeouts** (T3), which are the transport's.
 - **`create` in calls:** a call's arguments are values and references to what the client knows of.

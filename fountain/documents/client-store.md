@@ -73,6 +73,8 @@ The store makes its own Cascade world, `store.world`, and its own data model; cl
 
 # 4. Reconnecting
 
+Across a reload, with new code, the store keeps its subscriptions and pending transactions through `saveState()` and `recover` ([code versions](code-versions.md)).
+
 **CS11. The store keeps what it has across a lost connection.** Its objects, subscriptions and pending transactions stay. On reconnecting it sends `resume` (protocol section 11.1), and, after `welcome`, its pending transactions again, in order, with the same identities. Writes made while disconnected are pending, and sent then. Volatile objects, the session and the connection among them, are gone with the old connection; the new ones arrive after `welcome`. Pending writes to volatile objects are not sent again, and the store's own presence objects are put in the new connection's list ([presence](presence.md) PR8).
 *Verified by:* a test that writes while disconnected, across a restart of the server, and the simulator.
 
@@ -98,5 +100,4 @@ The store makes its own Cascade world, `store.world`, and its own data model; cl
 - **Reading a field of a stub** is not reported (data model S3).
 - **A client-side repeater that writes a shared object** is not reported in development (protocol W1); its writes are sent.
 - **A call's arguments** refer only to objects the server has named (protocol section 9, `create`).
-- **Code versions** with recovery across a reload (step 10).
 - **A WebSocket transport**, which is the four lines of section 1.

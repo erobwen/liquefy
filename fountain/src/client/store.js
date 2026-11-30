@@ -94,10 +94,12 @@ export function createClientStore(options) {
 }
 
 export class ClientStore {
-  constructor({ code = null, client = randomId(), token = null } = {}) {
+  constructor({ code = null, client = randomId(), token = null, recover = null, onReload = null } = {}) {
     this.code = code;
-    this.client = client;
-    this.token = token;
+    this.client = recover !== null ? recover.client : client;
+    this.token = recover !== null ? recover.token : token;
+    this.onReload = onReload; // called with the store when the server says to reload (code-versions.md)
+    this.generation = recover !== null ? (recover.generation || 0) + 1 : 0; // how many reloads it has come through
     this.world = getWorld({ name: "fountain-client-" + (++stores), onEventGlobal: (event) => this.noticeEvent(event) });
     this.model = createDataModel(this.world);
     this.Synchronized = this.model.Synchronized;
@@ -155,6 +157,80 @@ export class ClientStore {
     this.errors = []; // what could not be applied, such as an unknown class (data model C4)
     this.refusals = []; // { tx, reason, at }: the client's refused transactions
     this.world.onTransactionEnd(() => this.transactionEnded());
+    this.recovered = null; // what the application kept across a reload, from saveState(local)
+    if (recover !== null) this.recover(recover);
+  }
+
+  /*------------------------------------------------------------------
+   *  Code versions (code-versions.md)
+   *-----------------------------------------------------------------*/
+
+  /**
+   * What the store has that a reload would lose and the server cannot give back, as JSON: its
+   * client identity and token, its subscriptions, and its unconfirmed transactions, with
+   * `local`, what the application chooses to keep. A new store, made with the new code as
+   * `createClientStore({ recover: state })`, takes it up (code-versions.md V3).
+   */
+  saveState(local = null) {
+    return JSON.parse(JSON.stringify({
+      format: 1,
+      client: this.client,
+      token: this.token,
+      generation: this.generation,
+      lastCommit: this.lastCommit,
+      nextTx: this.nextTx,
+      nextSub: this.nextSub,
+      subscriptions: [...this.subscriptions.values()].map(({ sub, selector, start }) => ({ sub, selector, start })),
+      pending: this.pending.map((pending) => this.withoutVolatile(pending.message)).filter((message) => message.writes.length > 0 || message.create.length > 0),
+      local,
+    }));
+  }
+
+  /** A transaction without what concerns volatile objects, which are gone with the connection. */
+  withoutVolatile(message) {
+    const isPresenceClass = (name) => {
+      try {
+        return this.model.classByName(name).Class.prototype instanceof this.Presence;
+      } catch (error) {
+        return false;
+      }
+    };
+    const dropped = new Set((message.create || []).filter((record) => isPresenceClass(record.$class)).map((record) => record.temp));
+    return {
+      ...message,
+      create: (message.create || []).filter((record) => !dropped.has(record.temp)),
+      writes: (message.writes || []).filter((write) => !isVolatileId(write.id) && !dropped.has(write.id)),
+    };
+  }
+
+  /**
+   * Takes up a store's saved state (code-versions.md V4). Its subscriptions are resumed when it
+   * connects, holding nothing yet; its transactions are sent again, by the same identities, and
+   * their writes appear when the server answers them. Objects made here from now on have
+   * temporary identities of their own, apart from those of the transactions it took up.
+   */
+  recover(state) {
+    if (state === null || typeof(state) !== "object" || state.format !== 1) throw new Error("Not a saved state of a client store.");
+    this.lastCommit = state.lastCommit || 0;
+    this.nextTx = state.nextTx || 1;
+    this.nextSub = state.nextSub || 1;
+    for (const { sub, selector, start } of state.subscriptions || []) {
+      this.subscriptions.set(sub, { sub, selector, start, members: new Set(), action: null, answered: false, recovered: true, release: () => this.unsubscribe(sub) });
+    }
+    for (const message of state.pending || []) {
+      this.pending.push({ message: this.withoutVolatile(message), fields: new Map(), arrays: new Set(), created: [], recovered: true });
+    }
+    this.recovered = state.local === undefined ? null : state.local;
+  }
+
+  /** The fields a recovered transaction wrote, applied once the server has answered it: they are the server's (C2). */
+  applyRecoveredWrites(message) {
+    for (const write of message.writes) {
+      const object = this.objects.get(write.id);
+      if (object === undefined || !this.held.has(write.id) || Array.isArray(object)) continue;
+      for (const key of write.delete || []) delete object[unescapeKey(key)];
+      for (const [key, value] of Object.entries(write.set || {})) object[unescapeKey(key)] = this.decode(value);
+    }
   }
 
   registerClasses(classes) {
@@ -198,6 +274,17 @@ export class ClientStore {
   subscribe(start, selector, action = null) {
     const id = this.model.identityOf(start);
     if (id === undefined) throw new Error("A subscription starts from an object the server has named.");
+    // The same subscription, taken up across a reload, is the one asked for (code-versions.md V4).
+    for (const recovered of this.subscriptions.values()) {
+      if (!recovered.recovered || recovered.adopted || recovered.selector !== selector || recovered.start !== id) continue;
+      recovered.adopted = true;
+      recovered.action = action;
+      if (recovered.answered && action !== null && !recovered.acted) {
+        recovered.acted = true;
+        action(recovered);
+      }
+      return recovered;
+    }
     const sub = this.nextSub++;
     const subscription = { sub, selector, start: id, members: new Set(), action, answered: false, release: () => this.unsubscribe(sub) };
     this.subscriptions.set(sub, subscription);
@@ -300,7 +387,8 @@ export class ClientStore {
     // An object shared again, such as a presence object after reconnecting, gets a new one.
     const times = this.sharedTimes.get(object) || 0;
     this.sharedTimes.set(object, times + 1);
-    const temp = "t" + this.client + "-" + this.model.localIdOf(object) + (times > 0 ? "." + times : "");
+    const generation = this.generation > 0 ? this.generation + "_" : "";
+    const temp = "t" + this.client + "-" + generation + this.model.localIdOf(object) + (times > 0 ? "." + times : "");
     this.tempOf.set(object, temp);
     this.temps.set(temp, object);
     created.push(object);
@@ -429,6 +517,7 @@ export class ClientStore {
     } finally {
       this.applying--;
     }
+    if (message.type === "reload" && this.onReload !== null) this.onReload(this);
     if (this.restoring.length > 0 && this.connection !== null && this.open) {
       const presence = this.restoring;
       this.restoring = [];
@@ -521,6 +610,8 @@ export class ClientStore {
           return;
         }
         this.applyRecords(message.objects || [], message.stubs);
+        const recovered = message.tx === undefined ? undefined : this.pending.find((pending) => pending.recovered && pending.message.tx === message.tx);
+        if (recovered !== undefined) this.applyRecoveredWrites(resolveTemps(recovered.message, message.created || {}));
         this.applyChanges(message.changes);
         for (const [sub, ids] of Object.entries(message.joined || {})) {
           const subscription = this.subscriptions.get(Number(sub));

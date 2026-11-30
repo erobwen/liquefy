@@ -237,6 +237,16 @@ export function applyTransaction(connection, message) {
           if (key === "temp" || key === "$class" || key === "$version") continue;
           object[unescapeKey(key)] = decode(record[key]);
         }
+        // An object made by older code, in a transaction recovered across a reload, is migrated
+        // as a stored record of that version would be (code-versions.md V5).
+        const made = record.$class === ARRAY_CLASS || record.$class === OBJECT_CLASS ? null : model.classByName(record.$class);
+        if (made !== null && Number.isInteger(record.$version) && record.$version < made.version) {
+          for (let version = record.$version; version < made.version; version++) {
+            const migration = made.migrations[version];
+            if (typeof(migration) !== "function") throw new Refusal("value", at, "No migration from version " + version + " of " + made.name + ".");
+            migration(object);
+          }
+        }
         // Whose a presence object is, the server says (presence.md PR3).
         if (object.constructor.presence === true) object.user = view.session.user;
       }

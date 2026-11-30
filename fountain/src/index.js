@@ -519,6 +519,20 @@ export class Fountain {
    *-----------------------------------------------------------------*/
 
   /**
+   * Deploys new client code (code-versions.md V2): from now on clients must state `code`, and
+   * every open connection whose client stated another is told to reload, and closed. Its
+   * client saves what it has, reloads, and recovers it with the new code.
+   */
+  setCode(code) {
+    this.code = code;
+    for (const connection of [...this.connections]) {
+      if (connection.code === code) continue;
+      connection.send({ type: "reload", reason: "code" });
+      connection.close();
+    }
+  }
+
+  /**
    * A new connection, for one client: `send(message)` is how its messages leave, and the
    * connection's `receive(message)` is how the client's arrive. Call its `close()` when the
    * transport closes.

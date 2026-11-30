@@ -1409,6 +1409,8 @@ For clients, the proposed answer is not to support old code for long, but to mak
 
 How much state can be recovered across a reload, and how quickly, determines how often a deploy can be made without users noticing.
 
+This is implemented as proposed, and specified in [code versions](documents/code-versions.md).
+
 ## 8.7 Scaling beyond one server
 
 *Status: later.*
@@ -1657,7 +1659,7 @@ In order:
 7. The protocol and `subscribe`: authenticated connections, subscribing to a selection, receiving it, receiving changes, reconnecting. Read-only clients first. Done for read-only clients: what is implemented of [the protocol](documents/protocol.md) is in [its status](documents/protocol-status.md).
 8. Client stores: the stream of writes from clients, last write wins, each carrying its base commit, all or nothing per transaction, with temporary ids for new objects and save states in metadata (sections 3.8, 3.9, 8.9 and 8.10). Done: the server's half in [the protocol's status](documents/protocol-status.md), and the client's in [the client store](documents/client-store.md).
 9. Presence objects (section 3.11). Done: specified in [presence](documents/presence.md).
-10. Code versions: clients state their version, old clients are told to reload, and a reload recovers subscriptions and unconfirmed writes (section 8.6).
+10. Code versions: clients state their version, old clients are told to reload, and a reload recovers subscriptions and unconfirmed writes (section 8.6). Done: specified in [code versions](documents/code-versions.md).
 
 ## Phase 2: Live indexes and queries
 

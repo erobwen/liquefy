@@ -165,6 +165,7 @@ export class ServerConnection {
       session = fountain.createSession();
     }
     this.client = typeof(message.client) === "string" ? message.client : null;
+    this.code = message.code === undefined ? null : message.code; // the client's code version (code-versions.md)
     this.view = fountain.openConnection(this, session);
     this.phase = "open";
     this.removeDeliveryListener = fountain.onDelivery(this.view, (delivery) => this.delivered(delivery));

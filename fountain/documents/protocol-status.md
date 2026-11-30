@@ -18,7 +18,7 @@ The server takes any transport that delivers JSON messages in order. A WebSocket
 
 | Section | What |
 |---|---|
-| 4.1, 4.2 | `hello`; `welcome` with the latest commit, the session's identity and its methods; `reload` for other code or other classes; `refused` for another protocol version or a token that is not good. Nothing is accepted before `hello` (L1). |
+| 4.1, 4.2 | `hello`; `welcome` with the latest commit, the session's identity and its methods; `reload` for other code or other classes, at `hello` and to connected clients when new code is deployed ([code versions](code-versions.md)); `refused` for another protocol version or a token that is not good. Nothing is accepted before `hello` (L1). |
 | 4.3 | The session in a `volatile` message right after `welcome`. A token gives the session that the token's other connections share, or one made anew for its user, also after a restart. |
 | 4.4, 5.1 | Closing a connection releases its subscriptions and forgets what it held. Each connection is a view of its session: its own subscriptions, held objects and deliveries. |
 | 6.1, 6.2 | `subscribe`, answered with a whole `selection`: its members, the records the client does not hold, and the stubs they refer to. Refusals with reasons `selector`, `missing`, `start` and `sub`. A client subscribes only from what it knows of (F1): what its session refers to, what a method returned, or what something it holds refers to. |

@@ -46,6 +46,28 @@ export function classesDigest() {
   return createHash("sha256").update(names.join(",")).digest("hex");
 }
 
+/**
+ * Whether a client's classes, given as their signature rather than its digest, are the
+ * server's: each is registered here, at the same version, and is one a client may have. A
+ * client in a browser sends the signature, which it can make without waiting (protocol-status.md).
+ */
+function classesCompatible(signature) {
+  if (typeof(signature) !== "string" || !signature.includes(":")) return false;
+  for (const entry of signature.split(",")) {
+    const colon = entry.lastIndexOf(":");
+    const name = entry.slice(0, colon);
+    let registered;
+    try {
+      registered = model.classByName(name);
+    } catch (error) {
+      return false;
+    }
+    if (registered === undefined || String(registered.version) !== entry.slice(colon + 1)) return false;
+    if (registered.Class.serverOnly === true || registered.Class.volatile === true) return false;
+  }
+  return true;
+}
+
 /** A delivery's array change as the protocol's insert, remove or splice (protocol section 8.1). */
 function arrayChange(id, splice) {
   if (splice.removed === 0) return { id, insert: { at: splice.index, elements: splice.added } };
@@ -125,7 +147,7 @@ export class ServerConnection {
     };
     if (message.protocol !== PROTOCOL) return refuse("refused", "protocol");
     if (fountain.code !== null && message.code !== fountain.code) return refuse("reload", "code");
-    if (message.classes !== classesDigest()) return refuse("reload", "classes");
+    if (message.classes !== classesDigest() && !classesCompatible(message.classes)) return refuse("reload", "classes");
     let session;
     if (message.token !== undefined && message.token !== null) {
       session = fountain.sessionForToken(message.token);

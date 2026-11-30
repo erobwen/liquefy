@@ -136,9 +136,9 @@ subscribe to persistent objects over WebSockets and stay in sync as they
 change, with users and authorization per object built in from the start.
 In progress, not yet published: the user model (users, sessions, signing in,
 the session's remote methods, authorization) observation (what each
-session is to be sent after each commit), selections and the protocol,
-with writes from clients, run and are tested; the client store in Cascade is
-next - see [fountain](fountain#readme), and the design in
+session is to be sent after each commit), selections, the protocol
+with writes from clients, and the client store in Cascade run and are tested;
+there is no WebSocket transport yet - see [fountain](fountain#readme), and the design in
 [the whitepaper](fountain/whitepaper.md).
 
 ## Flow

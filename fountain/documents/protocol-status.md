@@ -10,7 +10,7 @@ socket.on("close", () => connection.close());
 
 The server takes any transport that delivers JSON messages in order. A WebSocket server is not part of Fountain yet; the lines above are all it takes.
 
-`PlainClient` (`src/plainClient.js`) is a client that keeps plain records, with no Cascade world. It keeps the server's state as far as it knows it, and the transactions it has sent and not had answered; what the application sees is the first with the second applied on top, made again after every message. It is what the simulators check the server against, what a script can use, and the reference for the client store of step 8, which does the same inside a Cascade world.
+`PlainClient` (`src/plainClient.js`) is a client that keeps plain records, with no Cascade world. It keeps the server's state as far as it knows it, and the transactions it has sent and not had answered; what the application sees is the first with the second applied on top, made again after every message. It is what the simulators check the server against, what a script can use, and the reference for [the client store](client-store.md), which does the same inside a Cascade world.
 
 ---
 
@@ -45,6 +45,7 @@ Writes have a simulator of their own: three clients of two users write what they
 - **Roots after reconnecting.** A root that a session method returned is remembered by the session, for as long as it lives. After a restart, the session is made anew from the token, and only what its fields refer to is known. An application sets those fields in `session.signedIn()`, which is called each time the session is bound to a user, also when a token is taken up again. A resumed subscription whose start the client may no longer name is refused with `missing`.
 - **A commit message without a new commit.** Selections can change in a transaction that changed only volatile objects. What that changed of stored objects is sent as a `commit` message carrying the last commit number sent, so commit numbers never decrease, though they can repeat (C1 says increasing).
 - **Stubs in more messages.** `volatile` and `result` messages carry `stubs`, for references to objects the client does not know: the session's user, and what a method returned.
+- **Classes at hello.** A client may send its class signature instead of a digest of it. The server then requires each of the client's classes to be one of its own, at the same version, that a client may have. The client store does this ([client store](client-store.md) section 6).
 - **`protocolError`.** A message that cannot be understood, or one sent before `hello`, is answered with `{ "type": "protocolError", "message": ... }`, and the connection is closed.
 - **The table of applied transactions is written after the commit**, in a transaction of its own, not in the same Aquifer transaction (section 10): the identities of the objects a transaction made are known only once it has been stored. A crash between the two would leave a transaction applied and not recorded, and a resend would apply it again.
 - **The splices of positional arrays are kept in memory**, the last five hundred of each array. After a restart, or beyond them, a splice whose `base` is older than what is kept, on an array that has changed since, is refused with `missing`. The transformation is the one of section 7.3, with the server's order breaking ties; a splice that removes a range into which another inserted removes the inserted elements too.
@@ -56,7 +57,6 @@ Writes have a simulator of their own: three clients of two users write what they
 
 # Not done
 
-- **The client store** (step 8): the protocol's client in a Cascade world, with saved values and pending counts in metadata (section 13).
 - **`limit`**, as a reason for refusing a transaction.
 - **Gated subscriptions** (sections 6.1 and 7.5).
 - **Presence objects** (section 12, VO4 to VO6).

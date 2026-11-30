@@ -1655,7 +1655,7 @@ In order:
 5. Observation: recording what a computation reads, and matching it against commit change sets (section 3.6). Done, with what each session is to be sent after each commit: specified in [observation](documents/observation.md).
 6. Selections per session, with subscription counts: named selectors, first by rerunning the whole selector, then incrementally, tested against the first (sections 3.4, 3.5 and 3.7). Selections pass only through objects the user may read. Done: specified in [selections](documents/selections.md).
 7. The protocol and `subscribe`: authenticated connections, subscribing to a selection, receiving it, receiving changes, reconnecting. Read-only clients first. Done for read-only clients: what is implemented of [the protocol](documents/protocol.md) is in [its status](documents/protocol-status.md).
-8. Client stores: the stream of writes from clients, last write wins, each carrying its base commit, all or nothing per transaction, with temporary ids for new objects and save states in metadata (sections 3.8, 3.9, 8.9 and 8.10). The server's half is done: see [the protocol's status](documents/protocol-status.md).
+8. Client stores: the stream of writes from clients, last write wins, each carrying its base commit, all or nothing per transaction, with temporary ids for new objects and save states in metadata (sections 3.8, 3.9, 8.9 and 8.10). Done: the server's half in [the protocol's status](documents/protocol-status.md), and the client's in [the client store](documents/client-store.md).
 9. Presence objects (section 3.11).
 10. Code versions: clients state their version, old clients are told to reload, and a reload recovers subscriptions and unconfirmed writes (section 8.6).
 

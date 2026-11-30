@@ -1,0 +1,365 @@
+import assert from "assert";
+import { checkIntegrity } from "@liquefy/aquifer";
+import { transaction, Synchronized, synchronized, registerClasses, model } from "@liquefy/deepwell";
+import { Session } from "../index.js";
+import { createClientStore } from "../client/store.js";
+import { server, link, pump, cut, random } from "./harness.js";
+
+// The server's classes.
+class Board extends Synchronized {
+  constructor(name) {
+    super();
+    this.name = name;
+    this.cards = synchronized([]);
+    this.tags = synchronized([]);
+  }
+}
+class Card extends Synchronized {
+  constructor(owner, text) {
+    super();
+    this.owner = owner;
+    this.text = text;
+    this.isPublic = true;
+  }
+  canRead(user) { return this.isPublic || this.owner === user; }
+  canWrite(user) { return this.owner === null || this.owner === user; }
+}
+registerClasses({ StoreBoard: Board, StoreCard: Card });
+
+class StoreSession extends Session {
+  signedIn() { this.home = this.fountain.well.root.board || null; }
+  shout(card) { card.text = card.text.toUpperCase(); return card.text; }
+}
+const selectors = { board: { StoreBoard: (board, selection) => selection.add(...board.cards) } };
+
+/** A client store, with the same classes as the server's, defined in its own world. */
+function clientStore() {
+  const store = createClientStore();
+  class ClientBoard extends store.Synchronized {
+    constructor(name) {
+      super();
+      this.name = name;
+      this.cards = store.synchronized([]);
+      this.tags = store.synchronized([]);
+    }
+  }
+  class ClientCard extends store.Synchronized {
+    constructor(owner, text) {
+      super();
+      this.owner = owner;
+      this.text = text;
+      this.isPublic = true;
+    }
+  }
+  store.registerClasses({ StoreBoard: ClientBoard, StoreCard: ClientCard });
+  store.Card = ClientCard;
+  return store;
+}
+
+const opened = [];
+afterEach(() => {
+  while (opened.length) {
+    const { well, fountain } = opened.pop();
+    fountain.close();
+    well.close();
+  }
+});
+function started(options = {}) {
+  const world = server({ Session: StoreSession, selectors, ...options });
+  opened.push(world);
+  return world;
+}
+function restarted(world) {
+  world.fountain.close();
+  world.well.close();
+  opened.splice(opened.indexOf(world), 1);
+  return started({ store: world.store, superUser: undefined });
+}
+
+function stocked(world) {
+  const { fountain, well } = world;
+  const admin = fountain.sessionFor(fountain.superUser);
+  const alice = fountain.call(admin, "createUser", [{ name: "alice", password: "a" }]);
+  const bob = fountain.call(admin, "createUser", [{ name: "bob", password: "b" }]);
+  const board = well.root.board = new Board("Board");
+  const aliceCard = new Card(alice, "alice's");
+  const bobCard = new Card(bob, "bob's");
+  const shared = new Card(null, "anyone's");
+  board.cards.push(aliceCard, bobCard, shared);
+  board.tags.push("a", "b");
+  return { alice, bob, board, aliceCard, bobCard, shared };
+}
+
+/** A client store of a user, connected, signed in, and subscribed to the board. */
+async function member(world, name, password) {
+  const store = clientStore();
+  const channel = link(world, store);
+  pump([channel]);
+  const signedIn = store.session.signIn(name, password);
+  pump([channel]);
+  store.token = await signedIn;
+  let arrived = false;
+  store.subscribe(store.session.home, "board", () => { arrived = true; });
+  pump([channel]);
+  assert.ok(arrived, "the subscription's action ran");
+  return { store, channel, board: store.session.home };
+}
+
+const id = (object) => model.identityOf(object);
+
+describe("the client store: reading", function () {
+
+  it("connects, and holds its session, with a method for each remote method", async function () {
+    const world = started();
+    const store = clientStore();
+    const channel = link(world, store);
+    pump([channel]);
+    assert.ok(store.session instanceof store.SessionClass);
+    assert.equal(store.session.user, null);
+    assert.equal(typeof(store.session.shout), "function");
+    stocked(world);
+    const signedIn = store.session.signIn("alice", "a");
+    pump([channel]);
+    assert.equal(typeof(await signedIn), "string");
+    assert.ok(store.session.user instanceof store.User, "a stub of the user, of the built-in class");
+    assert.equal(store.world.meta(store.session.user).sync.loaded, "unloaded");
+  });
+
+  it("makes objects of the client's classes, and keeps them up to date, observably", async function () {
+    const world = started();
+    const { aliceCard, board: serverBoard } = stocked(world);
+    const { store, channel, board } = await member(world, "alice", "a");
+    assert.equal(board.name, "Board");
+    assert.equal(board.cards.length, 3);
+    const card = board.cards[0];
+    assert.ok(card instanceof store.Card);
+    assert.equal(store.model.identityOf(card), id(aliceCard));
+    assert.equal(store.world.meta(card).sync.subscriptions, 1);
+    assert.equal(store.world.meta(card).sync.loaded, "loaded");
+    const seen = [];
+    store.world.repeat(() => seen.push(card.text + "/" + board.cards.length));
+    transaction(() => {
+      aliceCard.text = "changed on the server";
+      serverBoard.cards.push(new Card(null, "added on the server"));
+    });
+    pump([channel]);
+    assert.deepEqual(seen, ["alice's/3", "changed on the server/4"], "one update, for one commit");
+    assert.equal(board.cards[0], card, "the same object (O4)");
+  });
+
+  it("turns what leaves into a stub, and fills the same object when it is back", async function () {
+    const world = started();
+    const { aliceCard } = stocked(world);
+    const { store, channel, board } = await member(world, "bob", "b");
+    const card = board.cards[0];
+    aliceCard.isPublic = false;
+    pump([channel]);
+    assert.equal(store.world.meta(card).sync.loaded, "unloaded");
+    assert.equal(card.text, undefined, "its fields are removed (S5)");
+    assert.equal(board.cards[0], card, "still referred to");
+    aliceCard.isPublic = true;
+    pump([channel]);
+    assert.equal(card.text, "alice's");
+    assert.equal(board.cards[0], card);
+  });
+});
+
+describe("the client store: writing", function () {
+
+  it("sends a transaction for the application's writes, and tracks them in metadata until confirmed", async function () {
+    const world = started();
+    const { shared } = stocked(world);
+    const alice = await member(world, "alice", "a");
+    const bob = await member(world, "bob", "b");
+    const card = alice.board.cards[2];
+    card.text = "edited by alice";
+    const meta = alice.store.world.meta(card, "text");
+    assert.equal(meta.saving, 1);
+    assert.equal(meta.saved, "anyone's");
+    assert.equal(alice.channel.toServer.at(-1).type, "transaction");
+    pump([alice.channel, bob.channel]);
+    assert.equal(shared.text, "edited by alice");
+    assert.equal(meta.saving, undefined, "confirmed");
+    assert.equal(meta.saved, undefined);
+    assert.equal(bob.board.cards[2].text, "edited by alice");
+  });
+
+  it("makes objects that the server names, and that stay the same objects", async function () {
+    const world = started();
+    const { board: serverBoard } = stocked(world);
+    const alice = await member(world, "alice", "a");
+    const bob = await member(world, "bob", "b");
+    const made = new alice.store.Card(null, "made by alice");
+    alice.board.cards.push(made);
+    assert.equal(alice.store.model.identityOf(made), undefined, "not named yet");
+    pump([alice.channel, bob.channel]);
+    assert.equal(typeof(alice.store.model.identityOf(made)), "string", "named, the same object (O5)");
+    assert.equal(alice.board.cards[3], made);
+    assert.equal(serverBoard.cards[3].text, "made by alice");
+    assert.equal(bob.board.cards[3].text, "made by alice");
+    assert.deepEqual(alice.store.refusals, []);
+  });
+
+  it("takes back a refused write, and says why in metadata", async function () {
+    const world = started();
+    const { aliceCard } = stocked(world);
+    const bob = await member(world, "bob", "b");
+    const card = bob.board.cards[0];
+    card.text = "bob was here";
+    pump([bob.channel]);
+    assert.equal(aliceCard.text, "alice's");
+    assert.equal(card.text, "alice's", "taken back");
+    assert.equal(bob.store.world.meta(card, "text").error, "authorization");
+    assert.equal(bob.store.world.meta(card, "text").saving, undefined);
+  });
+
+  it("keeps a pending value over an older one from the server (A1)", async function () {
+    const world = started();
+    const { shared } = stocked(world);
+    const alice = await member(world, "alice", "a");
+    const card = alice.board.cards[2];
+    card.text = "alice's pending";
+    shared.text = "the server's, older"; // committed before alice's arrives
+    pump([alice.channel]);
+    assert.equal(card.text, "alice's pending", "last write wins: hers came after");
+    assert.equal(shared.text, "alice's pending");
+  });
+
+  it("moves and removes elements of an array of objects, anchored, and splices one of values", async function () {
+    const world = started();
+    const { board: serverBoard } = stocked(world);
+    const alice = await member(world, "alice", "a");
+    const bob = await member(world, "bob", "b");
+    alice.store.world.transaction(() => {
+      const [first] = alice.board.cards.splice(0, 1);
+      alice.board.cards.push(first);
+      alice.board.tags.splice(1, 0, "alice");
+    });
+    bob.board.tags.push("bob");
+    const writes = alice.channel.toServer.at(-1).writes;
+    assert.ok(writes.some((write) => write.remove) && writes.some((write) => write.insert) && writes.some((write) => write.splice));
+    pump([alice.channel, bob.channel]);
+    assert.deepEqual(serverBoard.cards.map((card) => card.text), ["bob's", "anyone's", "alice's"]);
+    assert.deepEqual([...serverBoard.tags], ["a", "alice", "b", "bob"]);
+    for (const { board } of [alice, bob]) {
+      assert.deepEqual(board.cards.map((card) => card.text), ["bob's", "anyone's", "alice's"]);
+      assert.deepEqual([...board.tags], ["a", "alice", "b", "bob"]);
+    }
+  });
+
+  it("calls a remote method, whose effect is there when it resolves", async function () {
+    const world = started();
+    stocked(world);
+    const alice = await member(world, "alice", "a");
+    const card = alice.board.cards[2];
+    const result = alice.store.session.shout(card);
+    pump([alice.channel]);
+    assert.equal(await result, "ANYONE'S");
+    assert.equal(card.text, "ANYONE'S");
+  });
+});
+
+describe("the client store: reconnecting", function () {
+
+  it("sends what was written while away when it is back, and converges", async function () {
+    let world = started();
+    const { shared } = stocked(world);
+    const alice = await member(world, "alice", "a");
+    cut(alice.channel);
+    alice.board.cards[2].text = "written while away";
+    shared.isPublic = true;
+    world.well.root.board.tags.push("while away");
+    world = restarted(world);
+    const channel = link(world, alice.store);
+    pump([channel]);
+    assert.equal(world.well.root.board.cards[2].text, "written while away");
+    assert.deepEqual([...alice.board.tags], ["a", "b", "while away"]);
+    assert.equal(alice.store.pending.length, 0);
+    assert.deepEqual(alice.store.view(), world.fountain.clientView(channel.connection));
+  });
+});
+
+describe("the client store: the simulator", function () {
+
+  for (const seed of [61, 62, 63]) {
+    it("keeps client stores converged, with the application writing objects, through cuts and restarts (seed " + seed + ")", async function () {
+      this.timeout(60000);
+      const next = random(seed);
+      const pick = (list) => (list.length === 0 ? null : list[Math.floor(next() * list.length)]);
+      let world = started();
+      stocked(world);
+      const members = [];
+      for (const [name, password] of [["alice", "a"], ["bob", "b"], ["alice", "a"]]) members.push(await member(world, name, password));
+      const channels = members.map((m) => m.channel);
+      const done = { writes: 0, cuts: 0, restarts: 0 };
+      const reconnect = (i) => {
+        members[i].store.disconnected();
+        channels[i] = link(world, members[i].store);
+      };
+
+      for (let step = 0; step < 150; step++) {
+        const choice = next();
+        if (choice < 0.6) {
+          // The application writes its objects, as it would in a component.
+          const { store, board } = members[pick([0, 1, 2])];
+          if (store.world.meta(board).sync.loaded !== "loaded") continue;
+          store.world.transaction(() => {
+            const cards = [...board.cards].filter((card) => store.world.meta(card).sync && store.world.meta(card).sync.loaded === "loaded" || store.model.identityOf(card) === undefined);
+            const card = pick(cards);
+            const what = next();
+            if (what < 0.3 && card) card.text = "c" + step;
+            else if (what < 0.45) board.tags.splice(Math.floor(next() * (board.tags.length + 1)), 0, "g" + step);
+            else if (what < 0.55 && board.tags.length > 0) board.tags.splice(Math.floor(next() * board.tags.length), 1);
+            else if (what < 0.7) board.cards.splice(Math.floor(next() * (board.cards.length + 1)), 0, new store.Card(null, "new" + step));
+            else if (what < 0.8 && card) board.cards.splice(board.cards.indexOf(card), 1);
+            else if (what < 0.9 && card) {
+              board.cards.splice(board.cards.indexOf(card), 1);
+              board.cards.splice(Math.floor(next() * (board.cards.length + 1)), 0, card);
+            } else if (card) card.isPublic = next() < 0.7;
+          });
+          done.writes++;
+        } else if (choice < 0.75) {
+          const board = world.well.root.board;
+          transaction(() => {
+            const card = board.cards.length > 0 ? board.cards[Math.floor(next() * board.cards.length)] : null;
+            if (card && next() < 0.6) card.text = "server" + step;
+            else board.tags.push("s" + step);
+          });
+        } else if (choice < 0.9) {
+          const i = Math.floor(next() * members.length);
+          cut(channels[i]);
+          done.cuts++;
+          if (next() < 0.5) pump(channels, next);
+          reconnect(i);
+        } else {
+          pump(channels, next);
+          for (const channel of channels) cut(channel);
+          world = restarted(world);
+          members.forEach((m, i) => reconnect(i));
+          done.restarts++;
+        }
+        if (next() < 0.4) continue; // not quiet: messages stay in flight while the application goes on
+        pump(channels, next);
+
+        for (let i = 0; i < members.length; i++) {
+          const { store } = members[i];
+          const connection = channels[i].connection;
+          const where = "store " + i + ", step " + step;
+          assert.equal(store.pending.length, 0, "answered, " + where);
+          const view = world.fountain.clientView(connection);
+          const mine = store.view();
+          assert.deepEqual(new Set(mine.keys()), new Set(view.keys()), "what it holds (P1), " + where);
+          for (const [objectId, record] of view) assert.deepEqual(mine.get(objectId), record, "the record of " + objectId + " (P1), " + where);
+          assert.equal(store.savedFields.size + store.savedArrays.size, 0, "nothing saved apart, " + where);
+          for (const [objectId, subs] of world.fountain.membershipsOf(connection)) {
+            assert.equal(store.world.meta(store.objects.get(objectId)).sync.subscriptions, subs.length, "counts (P5), " + where);
+          }
+          assert.deepEqual(store.errors, [], where);
+        }
+      }
+      world.well.workUntilIdle();
+      assert.deepEqual(checkIntegrity(world.store, { quiescent: true }), []);
+      assert.ok(done.writes >= 50 && done.cuts >= 5 && done.restarts >= 2, "the simulation did what it is for: " + JSON.stringify(done));
+    });
+  }
+});

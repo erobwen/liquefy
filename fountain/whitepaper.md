@@ -1533,7 +1533,7 @@ Small binary data is a value: a `Uint8Array`, or a base64 string, in a field (se
 
 For larger data, the proposal is a blob: an immutable persistent object whose content is not delivered with a selection. A client that holds it has its identity, its type and its size, and fetches the content when it needs it, over HTTP, authorized by its session. Uploading is the reverse. Since a blob is an object, it is referred to, selected, protected, and reclaimed like any other; since it never changes, it can be cached without limit.
 
-Where the content is stored, in the object store or in files beside it, is an implementation matter.
+Where the content is stored, in the object store or in files beside it, is an implementation matter. Files beside it are a case of external resources (section 8.19).
 
 ## 8.18 Large selections
 
@@ -1542,6 +1542,44 @@ Where the content is stored, in the object store or in files beside it, is an im
 A client receives a whole selection before it uses any of it (section 3.4). For a document of tens of thousands of paragraphs that is slow.
 
 The model already has the means to avoid it: a selector that selects the outline, and further selectors for the parts, subscribed to as they are shown. What is missing is support for doing it smoothly: delivering a selection in order of priority, and letting code run on the part that has arrived, with the rest shown as loading through metadata (section 2.4).
+
+## 8.19 External resources: files and folders outside the store
+
+*Status: proposed.*
+
+Some data cannot live in the object store. A tool that converts hundreds of books keeps each book unpacked in a folder, and each conversion's output in files, because the programs that do the work, written in other languages and run as separate processes, need real paths. A blob (section 8.17) whose content is kept in a file is the same case.
+
+**Metadata in the store, bytes outside it**
+
+The proposal is to keep everything about such a file or folder in the object graph, and only its content outside. Each conversion is an object: its source, its target, its state, its progress, its errors, and references to the conversions made from it. A client subscribes to a tree of conversions and sees the work progress as it happens. What is on disk is represented by a proxy: a persistent object that stands for one file or one folder, and holds its path.
+
+**The collector deletes the files**
+
+Deleting thousands of files is slow, slow enough on some disks that it has to be moved to a background job, with its own queue and its own bookkeeping.
+
+A proxy makes that unnecessary. When a proxy is reclaimed, the file or folder it stands for is deleted. Removing a whole tree of conversions is then one write, which removes one reference. The collector finds what is no longer reachable, in the background, a bounded amount at a time (section 7), and the files go as their proxies do. This is lazy deletion without a job queue: a finalizer, made durable.
+
+What is alive is decided in one place, the object graph. A file is kept for exactly as long as something refers to its proxy, whatever that is: a conversion, a user's list of favourites, an undo history.
+
+**Which layer**
+
+- **Aquifer** stays a store of records, and knows nothing of files. What it gives is the hook: it reports what it reclaims, inside the collector's transaction and after it has been stored (section 2.6).
+- **Deepwell** gives the class: an external resource, with a method that is called when its object has been reclaimed. A file proxy and a folder proxy are two such classes; an application can write others, for anything that lives outside the store and must be released: a row in another database, an object in a cloud bucket.
+- **Fountain** adds nothing new. A proxy is an object, so it is selected, referred to and protected like any other, and its `canRead` decides who may fetch the content over HTTP (section 8.17).
+
+**What needs care**
+
+- **A crash between the commit and the deletion.** If the server stops after a reclaim is stored and before the file is deleted, the file is left behind for good. The reclaim therefore does not delete: in the same transaction, it records that the path is to be deleted. A worker deletes the file, and then removes the record. After a crash, the records that remain are what is left to do. Deleting a file that is already gone is not an error.
+- **A crash between the file and the commit.** The mirror case: a file written before its proxy is stored has no owner if the server stops in between. Either the intent is recorded first, in the same way, or the directory is swept now and then against the proxies in the store, and what no proxy claims is removed.
+- **Reclaiming is not prompt.** The space is freed when the collector reaches the proxy, not when the reference is removed. For a slow disk that is the point. An application that must have the space at once asks the collector to work until its backlog is done.
+- **One proxy for each path.** If two proxies stand for the same path, the first to be reclaimed deletes what the other still uses. A proxy therefore chooses its own path when it is made, under a directory that belongs to the store, and nothing else writes there. A folder proxy owns everything under its folder.
+- **Processes outside the server.** The workers that convert do not hold objects. They are given paths, and report what they have done, and the server writes the objects. Whether a worker reports over HTTP, through a queue, or as a client of the protocol in its own language, is open.
+
+**Open**
+
+- Whether the hook can read the record that is being reclaimed. It is given identities, and the proxy's path is in its record. The path may have to be recorded when the proxy is made, or the hook given the records.
+- Whether a folder's contents should be visible in the graph, each file an object, or only the folder as a whole. The first lets a client subscribe to a folder; the second costs nothing for a book of ten thousand files.
+- Moving and copying: a file that changes hands between proxies without being copied, and a copy that shares content until one side changes.
 
 ---
 
@@ -1675,6 +1713,7 @@ Test every index against one rebuilt from nothing.
 
 - Shared publications for large readerships (section 8.13).
 - Scaling beyond one server (section 8.7).
+- External resources: proxies for files and folders, deleted as the collector reclaims them (section 8.19).
 
 ---
 

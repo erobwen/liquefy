@@ -323,6 +323,16 @@ It is possible to do many changes at once, before cascade.reactive has a chance 
 
 Warning: A transaction should typically only write data, as reading data inside a transaction might result in reading non-updated data since all repeaters are frozen inside the transaction.
 
+## onEvent
+
+onEvent(listener) calls the listener with every event of the world - each set, delete and array change - as an onEventGlobal callback does, and returns a function that removes it:
+
+    const stop = onEvent((event) => noticeChange(event));
+    ...
+    stop();
+
+Unlike onEventGlobal, which is part of a world's configuration, it can be added to a world that already exists, and that others share: cascade.component's world, say, so that what components read and what a store watches is one world.
+
 ## onTransactionEnd
 
 onTransactionEnd(listener) calls the listener each time a transaction that changed something has ended, and returns a function that removes it:

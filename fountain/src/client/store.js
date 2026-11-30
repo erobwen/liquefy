@@ -94,13 +94,16 @@ export function createClientStore(options) {
 }
 
 export class ClientStore {
-  constructor({ code = null, client = randomId(), token = null, recover = null, onReload = null } = {}) {
+  constructor({ code = null, client = randomId(), token = null, recover = null, onReload = null, world = null } = {}) {
     this.code = code;
     this.client = recover !== null ? recover.client : client;
     this.token = recover !== null ? recover.token : token;
     this.onReload = onReload; // called with the store when the server says to reload (code-versions.md)
     this.generation = recover !== null ? (recover.generation || 0) + 1 : 0; // how many reloads it has come through
-    this.world = getWorld({ name: "fountain-client-" + (++stores), onEventGlobal: (event) => this.noticeEvent(event) });
+    // Its own world, or one it is given: cascade.component's, so that components observe its
+    // objects. One store to a world.
+    this.world = world !== null ? world : getWorld({ name: "fountain-client-" + (++stores) });
+    this.removeEventListener = this.world.onEvent((event) => this.noticeEvent(event));
     this.model = createDataModel(this.world);
     this.Synchronized = this.model.Synchronized;
     this.synchronized = this.model.synchronized;
@@ -146,9 +149,11 @@ export class ClientStore {
     this.nextSub = 1;
     this.nextCall = 1;
     this.calls = new Map();
+    this.live = this.world.observable({ session: null, connection: null }); // behind session and connection, so that they are observable
     this.session = null;
     this.connection = null; // this connection's object, with its list of presence objects
     this.restoring = []; // presence objects to put in the new connection's list
+    this.presence = this.world.observable([]); // the presence objects held, its own and others': observable
     this.methods = [];
     this.send = null;
     this.open = false;
@@ -232,6 +237,14 @@ export class ClientStore {
       for (const [key, value] of Object.entries(write.set || {})) object[unescapeKey(key)] = this.decode(value);
     }
   }
+
+  /** The session object, once it has arrived: observable. */
+  get session() { return this.live.session; }
+  set session(session) { if (this.live.session !== session) this.live.session = session; }
+
+  /** This connection's object, with its list of presence objects, once it has arrived: observable. */
+  get connection() { return this.live.connection; }
+  set connection(connection) { if (this.live.connection !== connection) this.live.connection = connection; }
 
   registerClasses(classes) {
     this.model.registerClasses(classes);
@@ -550,6 +563,8 @@ export class ClientStore {
         this.connection = null;
         for (const id of [...this.objects.keys()]) {
           if (!isVolatileId(id)) continue;
+          const object = this.objects.get(id);
+          if (object instanceof this.Presence) this.forgetPresence(object);
           this.objects.delete(id);
           this.held.delete(id);
         }
@@ -768,6 +783,13 @@ export class ClientStore {
     this.stubClasses.delete(id);
     const sync = this.syncOf(object);
     if (sync) sync.loaded = "loaded";
+    if (object instanceof this.Presence && !this.presence.includes(object)) this.presence.push(object);
+  }
+
+  /** A presence object is no longer held. */
+  forgetPresence(object) {
+    const at = this.presence.indexOf(object);
+    if (at !== -1) this.presence.splice(at, 1);
   }
 
   setSaved(object, field, value) {
@@ -876,6 +898,18 @@ export class ClientStore {
   drop(id) {
     const object = this.objects.get(id);
     if (object === undefined) return;
+    if (object instanceof this.Presence) {
+      this.forgetPresence(object);
+      if (this.sharedTimes.has(object)) {
+        // This store's own presence object, which has ended: local again, with its fields, so
+        // that the application can put it in the list again (presence.md PR7).
+        this.objects.delete(id);
+        this.held.delete(id);
+        this.model.clearIdentity(object);
+        this.tempOf.delete(object);
+        return;
+      }
+    }
     if (this.held.has(id)) this.leaveHeld(id, object);
     this.objects.delete(id);
     this.stubClasses.delete(id);
@@ -925,6 +959,7 @@ export class ClientStore {
       this.model.setIdentity(object, id);
       this.objects.set(id, object);
       this.held.add(id);
+      if (object instanceof this.Presence && !this.presence.includes(object)) this.presence.push(object);
       if (this.syncOf(object) === undefined) this.world.meta(object).sync = this.world.observable({ loaded: "loaded", subscriptions: 0, gated: false, left: false });
     }
     if (Object.keys(created).length > 0) for (const other of this.pending) other.message = resolveTemps(other.message, created);

@@ -80,6 +80,9 @@ serves the protocol over WebSockets; `connectWebSocket(store, url)`, from
 `@liquefy/fountain/client/websocket`, connects a store, and connects it again
 when the connection is lost.
 
+[The demo](../fountain.demo#readme) is a board of cards edited live from several
+tabs, with each other's cursors: `npm run fountain:demo`.
+
 ```console
 npm test -w @liquefy/fountain
 ```

@@ -182,6 +182,7 @@ function createWorld(configuration) {
     postponeInvalidations,
     continueInvalidations,
     onTransactionEnd,
+    onEvent,
 
     // Debugging and testing
     
@@ -347,6 +348,29 @@ function createWorld(configuration) {
    **********************************/
 
   const transactionEndListeners = [];
+
+  /**********************************
+   *
+   *   Event listeners
+   *
+   *   onEvent(listener) calls listener(event) for every event of the world,
+   *   as onEventGlobal does, and returns a function that removes it. Unlike
+   *   onEventGlobal, it can be added to a world that exists already - one
+   *   shared with others, such as cascade.component's.
+   *
+   **********************************/
+
+  const eventListeners = [];
+
+  function onEvent(listener) {
+    if (typeof(listener) !== "function") throw new Error("onEvent() expects a function.");
+    eventListeners.push(listener);
+    emitEvents = true;
+    return () => {
+      const index = eventListeners.indexOf(listener);
+      if (index !== -1) eventListeners.splice(index, 1);
+    };
+  }
 
   function onTransactionEnd(listener) {
     if (typeof(listener) !== "function") throw new Error("onTransactionEnd() expects a function.");
@@ -3858,6 +3882,7 @@ function createWorld(configuration) {
     if (onEventGlobal) {
       onEventGlobal(event);
     }
+    for (const listener of eventListeners.slice()) listener(event);
 
     if (sendEventsToObjects && typeof(handler.target.onChange) === 'function') { // Consider. Put on queue and fire on end of reaction? onReactionEnd onTransactionEnd
       handler.proxy.onChange(event);

@@ -138,7 +138,8 @@ In progress, not yet published: the user model (users, sessions, signing in,
 the session's remote methods, authorization) observation (what each
 session is to be sent after each commit), selections, the protocol
 with writes from clients, the client store in Cascade, presence, code versions,
-and a WebSocket transport run and are tested - see [fountain](fountain#readme), and the design in
+and a WebSocket transport run and are tested, with [a demo](fountain.demo#readme)
+of a board edited live from several tabs (`npm run fountain:demo`) - see [fountain](fountain#readme), and the design in
 [the whitepaper](fountain/whitepaper.md).
 
 ## Flow

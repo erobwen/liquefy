@@ -15,7 +15,14 @@ import { WebSocketServer, WebSocket } from "ws";
 
 export function serveWebSockets(fountain, { server, port, path = "/fountain", heartbeat = 30000, maxMessage = 1 << 20 } = {}) {
   if (server === undefined && port === undefined) throw new Error("serveWebSockets() takes an HTTP server to attach to, { server }, or a port, { port }.");
-  const sockets = new WebSocketServer({ server, port, path, maxPayload: maxMessage });
+  // Attached to an HTTP server, it takes the upgrades to its path only, and leaves the rest to
+  // whoever else listens, such as a development server's own socket.
+  const sockets = server !== undefined ? new WebSocketServer({ noServer: true, maxPayload: maxMessage }) : new WebSocketServer({ port, path, maxPayload: maxMessage });
+  const upgrade = (request, socket, head) => {
+    if (new URL(request.url, "http://localhost").pathname !== path) return;
+    sockets.handleUpgrade(request, socket, head, (accepted) => sockets.emit("connection", accepted, request));
+  };
+  if (server !== undefined) server.on("upgrade", upgrade);
   const alive = new WeakMap(); // socket → whether it answered the last ping
 
   sockets.on("connection", (socket) => {
@@ -60,12 +67,13 @@ export function serveWebSockets(fountain, { server, port, path = "/fountain", he
     sockets,
     /** The port it listens on, when it was given one of its own (0 chooses one). */
     get port() {
-      const address = sockets.address();
+      const address = server !== undefined ? server.address() : sockets.address();
       return address && typeof(address) === "object" ? address.port : undefined;
     },
     /** Closes every socket, and stops listening if it listens on a port of its own. */
     close() {
       clearInterval(beat);
+      if (server !== undefined) server.off("upgrade", upgrade);
       for (const socket of sockets.clients) socket.terminate();
       return new Promise((resolve) => sockets.close(() => resolve()));
     },

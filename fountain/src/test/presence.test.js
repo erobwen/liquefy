@@ -206,6 +206,8 @@ describe("presence", function () {
     alice.store.connection.presence.push(first, second);
     pump(channels);
     assert.equal(presenceIn(bob.store).length, 2);
+    assert.equal(bob.store.presence.length, 2, "the observable list of presence held");
+    assert.equal(alice.store.presence.length, 2);
 
     alice.store.connection.presence.splice(0, 1);
     pump(channels);
@@ -216,6 +218,7 @@ describe("presence", function () {
     cut(alice.channel);
     pump([bob.channel]);
     assert.deepEqual(presenceIn(bob.store), [], "gone with the connection");
+    assert.deepEqual([...bob.store.presence], [], "and from the observable list");
     assert.equal(world.fountain.presenceOwner.size, 0);
     converged(world, bob);
   });
@@ -226,13 +229,29 @@ describe("presence", function () {
     const alice = await member(world, "alice", "a");
     const bob = await member(world, "bob", "b");
     const channels = [alice.channel, bob.channel];
-    alice.store.connection.presence.push(new alice.store.Cursor(cardWith(alice.store, "anyone's")));
+    const cursor = new alice.store.Cursor(cardWith(alice.store, "anyone's"));
+    alice.store.connection.presence.push(cursor);
     pump(channels);
     assert.equal(presenceIn(bob.store).length, 1);
     alice.store.session.signOut();
     pump(channels);
     assert.deepEqual(presenceIn(bob.store), []);
     assert.deepEqual([...alice.store.connection.presence], []);
+    converged(world, alice);
+    converged(world, bob);
+
+    // The same object is local again, with its fields, and can be put in the list again.
+    assert.equal(clientId(alice.store, cursor), undefined);
+    assert.ok(cursor.at !== undefined);
+    const signedIn = alice.store.session.signIn("alice", "a");
+    pump(channels);
+    await signedIn;
+    alice.store.subscribe(alice.store.session.home, "cards");
+    pump(channels);
+    alice.store.connection.presence.push(cursor);
+    pump(channels);
+    assert.deepEqual(presenceIn(bob.store), [clientId(alice.store, cursor)]);
+    assert.deepEqual(alice.store.refusals, []);
     converged(world, alice);
     converged(world, bob);
   });

@@ -21,7 +21,7 @@ transport.close();
 
 `transport.status` is observable: a user interface that shows whether it is connected reads it, and is updated as it changes. It also has `attempts`, the attempts to connect since the last that succeeded, and `closedWith`, the server's `reload` or `refused` message, if it sent one.
 
-The server's side uses the `ws` package. The client's uses the environment's `WebSocket`, or one given as `{ WebSocket }`.
+Attached to an HTTP server, the server's side takes the upgrades to its path only, and leaves others, such as a development server's own socket, to whoever else listens. It uses the `ws` package. The client's uses the environment's `WebSocket`, or one given as `{ WebSocket }`.
 
 ---
 

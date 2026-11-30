@@ -29,9 +29,9 @@ store.subscribe(store.session.home, "notebook", () => {
 
 Any transport that carries JSON messages in order will do: `store.connect(send)`, `store.receive(message)` and `store.disconnected()` are what [the WebSocket transport](websocket.md) calls.
 
-The store makes its own Cascade world, `store.world`, and its own data model; classes extend `store.Synchronized`, and are registered on the store under the names the server registers them by. It depends on cascade.reactive and Deepwell's data model only, and uses nothing of Node: it runs in a browser.
+The store makes its own Cascade world, `store.world`, or uses one it is given, `createClientStore({ world })`: cascade.component's, so that components observe its objects (one store to a world). It has its own data model; classes extend `store.Synchronized`, and are registered on the store under the names the server registers them by. It depends on cascade.reactive and Deepwell's data model only, and uses nothing of Node: it runs in a browser.
 
-`store.session` is the session object, of a built-in class that has a method for each of the session's remote methods, which returns a promise of the result. `store.connection` is the connection object, whose `presence` list holds the client's presence objects, of classes that extend `store.Presence` ([presence](presence.md)). `store.User` is the class of users. `store.subscribe(start, selector, action)` subscribes from an object the server has named, and runs `action` once the selection has arrived. `store.call(method, args)` calls a remote method by name.
+`store.session` is the session object, of a built-in class that has a method for each of the session's remote methods, which returns a promise of the result. `store.connection` is the connection object, whose `presence` list holds the client's presence objects, of classes that extend `store.Presence` ([presence](presence.md)). `store.session` and `store.connection` are observable, so that a page follows them as they arrive. `store.presence` is an observable list of the presence objects the store holds, its own and others'. `store.User` is the class of users. `store.subscribe(start, selector, action)` subscribes from an object the server has named, and runs `action` once the selection has arrived. `store.call(method, args)` calls a remote method by name.
 
 ---
 

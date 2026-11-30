@@ -93,6 +93,7 @@ export class ServerConnection {
   constructor(fountain, send) {
     this.fountain = fountain;
     this.transmit = send;
+    this.onClose = null; // called once when the connection closes, from either side: the transport closes
     this.phase = "hello"; // "hello", "open", "closed"
     this.view = null;
     this.client = null;
@@ -142,6 +143,7 @@ export class ServerConnection {
     this.phase = "closed";
     if (this.removeDeliveryListener) this.removeDeliveryListener();
     if (this.view !== null) this.fountain.closeConnection(this);
+    if (this.onClose !== null) this.onClose();
   }
 
   /*------------------------------------------------------------------

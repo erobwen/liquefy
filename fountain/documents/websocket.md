@@ -1,0 +1,51 @@
+# The WebSocket transport
+
+*Specification, draft. Part of [Fountain](../README.md). It carries [the protocol](protocol.md) over WebSockets, which give what the protocol asks of a transport (section 3: T1 to T3). The server's side is `src/websocket.js`, published as `@liquefy/fountain/websocket`; the client's is `src/client/websocket.js`, published as `@liquefy/fountain/client/websocket`.*
+
+---
+
+# 1. The interface
+
+```javascript
+// The server, attached to an HTTP server, or on a port of its own ({ port: 8080 }):
+import { serveWebSockets } from "@liquefy/fountain/websocket";
+const sockets = serveWebSockets(fountain, { server: http, path: "/fountain" });
+await sockets.close();
+
+// The client, in a browser or in Node 22 and later:
+import { connectWebSocket } from "@liquefy/fountain/client/websocket";
+const transport = connectWebSocket(store, "wss://example.com/fountain");
+transport.status.state;   // "connecting", "open", "waiting", "reload" or "closed"
+transport.close();
+```
+
+`transport.status` is observable: a user interface that shows whether it is connected reads it, and is updated as it changes. It also has `attempts`, the attempts to connect since the last that succeeded, and `closedWith`, the server's `reload` or `refused` message, if it sent one.
+
+The server's side uses the `ws` package. The client's uses the environment's `WebSocket`, or one given as `{ WebSocket }`.
+
+---
+
+# 2. Rules
+
+**WS1. One socket is one connection.** Each WebSocket the server accepts is a connection of the protocol (`fountain.connect`), and each message is one protocol message, as JSON text. A message that is binary, or not JSON, is answered with `protocolError`, and the connection is closed. A message larger than `maxMessage`, a megabyte by default, closes the socket.
+*Verified by:* a test that sends text that is not JSON.
+
+**WS2. Closing goes both ways.** When the socket closes, the connection closes: its subscriptions end and its presence ends. When the server closes the connection, after `reload`, `refused` or `protocolError`, the socket is closed, after what was sent before it.
+*Verified by:* the tests of a deploy and of a message that is not JSON.
+
+**WS3. A silent socket is closed** (protocol T3). The server pings every socket each `heartbeat`, thirty seconds by default, and closes one that has not answered the last ping. Browsers answer pings by themselves. The client sends the protocol's `ping` each `heartbeat`, fifteen seconds by default, and takes the connection as lost when it has heard nothing for `timeout`, twice that.
+*Verified by:* a test with a socket that does not answer pings, and one with a server that stops sending.
+
+**WS4. The client connects again.** When the connection is lost, the client store is told, and the transport connects again, after a wait that starts at `minDelay`, a quarter of a second, and doubles at each attempt, up to `maxDelay`, ten seconds, with some randomness, so that clients that lost a server together do not all return at once. The store then resumes (protocol section 11): its subscriptions, its pending transactions, and writes made while away. `transport.retry()` connects at once.
+*Verified by:* a test where the server drops every socket, a client writes while away, and another client sees the write once both are back.
+
+**WS5. A reload stops it.** After `reload`, the transport does not connect again: the application reloads, through the store's `onReload` ([code versions](code-versions.md)). After `refused` for a token that is no longer good, it connects again without the token, as an anonymous session. After any other `refused`, it stops.
+*Verified by:* a test that deploys new code while a client is connected.
+
+---
+
+# 3. Not done
+
+- **Origin checks and limits** on the server: which origins may connect, how many sockets a client may open, and how many messages it may send. An HTTP server in front can check the origin; `serveWebSockets` takes `server` for that.
+- **Compression** of messages (`permessage-deflate`).
+- **Back pressure.** A client that reads slowly is sent everything, and the server buffers it.

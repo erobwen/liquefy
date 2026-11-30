@@ -1,6 +1,6 @@
 # Fountain
 
-*In progress - the user model is implemented: users, the super user, sessions, signing in with a password or through an external login service, the session's remote methods, and authorization through `canRead` and `canWrite`; observation: change sets, observers, and what each session is to be sent after each commit; selections: named selectors, parts that come along, which subscriptions hold what, and incremental selections tested against whole ones; and the protocol: connections, subscriptions, changes, calls, reconnecting, and writes from clients, all or nothing, applied once; the client store, which does the client's side in a Cascade world; presence: cursors and the like, shared with whoever holds what they are at, and gone with their connection; and code versions: clients of old code are told to reload, and keep their subscriptions and unconfirmed writes across it.*
+*In progress - the user model is implemented: users, the super user, sessions, signing in with a password or through an external login service, the session's remote methods, and authorization through `canRead` and `canWrite`; observation: change sets, observers, and what each session is to be sent after each commit; selections: named selectors, parts that come along, which subscriptions hold what, and incremental selections tested against whole ones; and the protocol: connections, subscriptions, changes, calls, reconnecting, and writes from clients, all or nothing, applied once; the client store, which does the client's side in a Cascade world; presence: cursors and the like, shared with whoever holds what they are at, and gone with their connection; code versions: clients of old code are told to reload, and keep their subscriptions and unconfirmed writes across it; and a WebSocket transport, which connects again when the connection is lost.*
 
 Fountain is the server Liquefy is heading toward: full stack reactivity, with
 persistent JavaScript objects as the one model shared by the database, the
@@ -75,6 +75,11 @@ deployed, `fountain.setCode(code)` tells clients of the old code to reload; the
 store saves what it has with `saveState()`, and the new page takes it up with
 `createClientStore({ recover })`.
 
+`serveWebSockets(fountain, { server })`, from `@liquefy/fountain/websocket`,
+serves the protocol over WebSockets; `connectWebSocket(store, url)`, from
+`@liquefy/fountain/client/websocket`, connects a store, and connects it again
+when the connection is lost.
+
 ```console
 npm test -w @liquefy/fountain
 ```
@@ -89,8 +94,9 @@ time before each is built, are in [documents](documents):
 [selections](documents/selections.md) and
 [the protocol](documents/protocol.md), with [its status](documents/protocol-status.md), and
 [the client store](documents/client-store.md),
-[presence](documents/presence.md) and
-[code versions](documents/code-versions.md), here, on
+[presence](documents/presence.md),
+[code versions](documents/code-versions.md) and
+[the WebSocket transport](documents/websocket.md), here, on
 [the data model](../deepwell/documents/data-model.md), which is Deepwell's. The storage and garbage collection layer
 was built first, in Aquifer, and is described in
 [its own documents](../aquifer/documents/persistent-garbage-collection.md).

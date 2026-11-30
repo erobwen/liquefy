@@ -137,8 +137,8 @@ change, with users and authorization per object built in from the start.
 In progress, not yet published: the user model (users, sessions, signing in,
 the session's remote methods, authorization) observation (what each
 session is to be sent after each commit), selections, the protocol
-with writes from clients, the client store in Cascade, presence, and code versions run and are tested;
-there is no WebSocket transport yet - see [fountain](fountain#readme), and the design in
+with writes from clients, the client store in Cascade, presence, code versions,
+and a WebSocket transport run and are tested - see [fountain](fountain#readme), and the design in
 [the whitepaper](fountain/whitepaper.md).
 
 ## Flow

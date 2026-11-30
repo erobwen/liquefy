@@ -19,15 +19,15 @@ class Note extends store.Synchronized {
 }
 store.registerClasses({ Note });
 
-store.connect((message) => socket.send(JSON.stringify(message)));
-socket.onmessage = (event) => store.receive(JSON.parse(event.data));
-socket.onclose = () => store.disconnected();
+connectWebSocket(store, "wss://example.com/fountain");   // from @liquefy/fountain/client/websocket
 
 await store.session.signIn("alice", password);         // a remote method of the session
 store.subscribe(store.session.home, "notebook", () => {
     store.session.home.notes.push(new Note("Hello"));  // sent at the end of the transaction
 });
 ```
+
+Any transport that carries JSON messages in order will do: `store.connect(send)`, `store.receive(message)` and `store.disconnected()` are what [the WebSocket transport](websocket.md) calls.
 
 The store makes its own Cascade world, `store.world`, and its own data model; classes extend `store.Synchronized`, and are registered on the store under the names the server registers them by. It depends on cascade.reactive and Deepwell's data model only, and uses nothing of Node: it runs in a browser.
 
@@ -100,4 +100,3 @@ Across a reload, with new code, the store keeps its subscriptions and pending tr
 - **Reading a field of a stub** is not reported (data model S3).
 - **A client-side repeater that writes a shared object** is not reported in development (protocol W1); its writes are sent.
 - **A call's arguments** refer only to objects the server has named (protocol section 9, `create`).
-- **A WebSocket transport**, which is the four lines of section 1.

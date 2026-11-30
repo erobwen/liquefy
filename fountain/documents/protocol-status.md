@@ -8,7 +8,7 @@ socket.on("message", (text) => connection.receive(JSON.parse(text)));
 socket.on("close", () => connection.close());
 ```
 
-The server takes any transport that delivers JSON messages in order. A WebSocket server is not part of Fountain yet; the lines above are all it takes.
+The server takes any transport that delivers JSON messages in order. [The WebSocket transport](websocket.md) is `serveWebSockets(fountain, { server })`, with `connectWebSocket(store, url)` on the client.
 
 `PlainClient` (`src/plainClient.js`) is a client that keeps plain records, with no Cascade world. It keeps the server's state as far as it knows it, and the transactions it has sent and not had answered; what the application sees is the first with the second applied on top, made again after every message. It is what the simulators check the server against, what a script can use, and the reference for [the client store](client-store.md), which does the same inside a Cascade world.
 
@@ -62,6 +62,5 @@ Writes have a simulator of their own: three clients of two users write what they
 - **Gated subscriptions** (sections 6.1 and 7.5).
 - **Throttling presence** (VO6).
 - **`reclaimed` during a connection.** Reclaims are reported only on resuming.
-- **Heartbeat timeouts** (T3), which are the transport's.
 - **`create` in calls:** a call's arguments are values and references to what the client knows of.
 - **Metadata on the client** (section 13), which is the client store's.

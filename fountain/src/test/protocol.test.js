@@ -342,19 +342,6 @@ describe("protocol: calls", function () {
     pump([channel]);
     assert.equal(client.lastCommit, world.well.lastCommit);
   });
-
-  it("does not take writes yet: clients are read-only", function () {
-    const world = started();
-    const { channel } = connectClient(world);
-    pump([channel]);
-    const sent = [];
-    const receive = channel.client.receive.bind(channel.client);
-    channel.client.receive = (message) => { sent.push(message.type); receive(message); };
-    channel.toServer.push({ type: "transaction", tx: "x.1", writes: [] });
-    pump([channel]);
-    assert.deepEqual(sent, ["protocolError"]);
-    assert.equal(channel.connection.phase, "open");
-  });
 });
 
 describe("protocol: reconnecting", function () {

@@ -21,6 +21,7 @@ import { AuthenticationError, DEFAULT_SCRYPT, hashPassword, verifyPassword, newT
 import { ChangeSet, ALL, recordReads, touches, makeDelivery, applyDelivery, clientRecord } from "./observation.js";
 import { isPart, withParts, wholeSelection } from "./selections.js";
 import { ServerConnection, PROTOCOL, classesDigest } from "./protocol.js";
+import { transactionClasses, AppliedTransaction, TempIdentity, AppliedByTx, TempsByClient, SpliceHistory } from "./transactions.js";
 
 export { AuthenticationError, jwtVerifier, ChangeSet, ALL, applyDelivery, ServerConnection, PROTOCOL, classesDigest };
 
@@ -137,6 +138,8 @@ class FountainState extends Synchronized {
     this.accounts = new AccountsByName();
     this.identities = new IdentitiesBySubject();
     this.tokens = new TokensByHash();
+    this.applied = new AppliedByTx(); // the table of applied transactions (protocol section 10)
+    this.temps = new TempsByClient();
   }
 }
 
@@ -395,7 +398,7 @@ export class Fountain {
     if (!registered) {
       registerClasses({ "Fountain.User": User, "Fountain.Account": Account, "Fountain.Identity": Identity, "Fountain.Token": Token,
         "Fountain.AccountsByName": AccountsByName, "Fountain.IdentitiesBySubject": IdentitiesBySubject, "Fountain.TokensByHash": TokensByHash,
-        "Fountain.State": FountainState, "Fountain.Session": Session });
+        "Fountain.State": FountainState, "Fountain.Session": Session, ...transactionClasses });
       registered = true;
     }
     // The application's session class is registered like any class, under a name of its own.
@@ -444,6 +447,17 @@ export class Fountain {
       });
     }
     this.state = well.root.fountain;
+    if (this.state.applied === undefined) {
+      well.atomic(() => {
+        this.state.applied = new AppliedByTx();
+        this.state.temps = new TempsByClient();
+      });
+    }
+    // Writes from clients (protocol section 7): who is writing, the splices of positional
+    // arrays since this Fountain started, and the arrays of refused transactions, by client.
+    this.writingClient = null;
+    this.spliceHistory = new SpliceHistory(well.lastCommit);
+    this.refused = new Map();
     this.removeCheck = well.checkWrites((write) => this.checkWrite(write));
   }
 
@@ -504,6 +518,47 @@ export class Fountain {
     return this.well.objectFor(id);
   }
 
+  /*------------------------------------------------------------------
+   *  Writes from clients (protocol section 7)
+   *-----------------------------------------------------------------*/
+
+  /** Runs a client's writes as its user (`as`), noting which client writes, for the splice history. */
+  applyAs(target, client, action) {
+    const writing = this.writingClient;
+    this.writingClient = client;
+    try {
+      return this.as(target, action);
+    } finally {
+      this.writingClient = writing;
+    }
+  }
+
+  /** What a transaction was answered, if it was applied or refused before, or null (O1). */
+  appliedTransaction(tx) {
+    return this.state.applied.get(tx)[0] || null;
+  }
+
+  /** The identity given to an object a client made, by its temporary identity, or null (W2). */
+  tempIdentity(client, temp) {
+    const entry = this.state.temps.get([client, temp])[0];
+    return entry === undefined ? null : entry.id;
+  }
+
+  /** The arrays that refused transactions of a client spliced (protocol section 7.3). */
+  refusedArrays(client) {
+    if (!this.refused.has(client)) this.refused.set(client, new Set());
+    return this.refused.get(client);
+  }
+
+  /** Records a transaction in the table of applied transactions, as the system. */
+  recordApplied(tx, client, commit, ids, created, refused) {
+    const freeze = (value) => JSON.parse(JSON.stringify(value), (key, item) => (item !== null && typeof(item) === "object" ? Object.freeze(item) : item));
+    this.well.atomic(() => {
+      this.state.applied.add(new AppliedTransaction(tx, client, commit, freeze(ids), refused === null ? null : freeze(refused)));
+      for (const [temp, id] of Object.entries(ids)) this.state.temps.add(new TempIdentity(client, temp, id));
+    });
+  }
+
   /** Makes an object a root that a client may name: a session's method returned it (whitepaper section 4.5). */
   give(target, object) {
     stateOf(viewOf(target).session).given.add(object);
@@ -514,6 +569,15 @@ export class Fountain {
    *-----------------------------------------------------------------*/
 
   committed(change) {
+    // The splices of arrays, for transforming the positional splices of clients (protocol 7.3).
+    if (change.commit !== null) {
+      for (const event of change.events) {
+        if (event.type !== "splice" || !Array.isArray(event.object)) continue;
+        const id = model.identityOf(event.object);
+        if (id === undefined) continue;
+        this.spliceHistory.record(id, { commit: change.commit, client: this.writingClient, at: Number(event.index), remove: (event.removed || []).length, insert: (event.added || []).length });
+      }
+    }
     const eventsByState = new Map(); // state → Map(object → its events in this commit)
     for (const event of change.events) {
       const states = this.watchers.get(event.object);

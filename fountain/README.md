@@ -1,6 +1,6 @@
 # Fountain
 
-*In progress - the user model is implemented: users, the super user, sessions, signing in with a password or through an external login service, the session's remote methods, and authorization through `canRead` and `canWrite`; observation: change sets, observers, and what each session is to be sent after each commit; selections: named selectors, parts that come along, which subscriptions hold what, and incremental selections tested against whole ones; and the protocol, for read-only clients: connections, subscriptions, changes, calls and reconnecting. Clients cannot write yet.*
+*In progress - the user model is implemented: users, the super user, sessions, signing in with a password or through an external login service, the session's remote methods, and authorization through `canRead` and `canWrite`; observation: change sets, observers, and what each session is to be sent after each commit; selections: named selectors, parts that come along, which subscriptions hold what, and incremental selections tested against whole ones; and the protocol: connections, subscriptions, changes, calls, reconnecting, and writes from clients, all or nothing, applied once. The client store, in a Cascade world, is next.*
 
 Fountain is the server Liquefy is heading toward: full stack reactivity, with
 persistent JavaScript objects as the one model shared by the database, the
@@ -60,8 +60,9 @@ computation again when a commit writes what it read.
 
 `fountain.connect(send)` opens a connection of the protocol, over any transport
 that carries JSON messages in order; `PlainClient` is a client of it that keeps
-plain records. A simulator cuts connections and restarts the server, and checks
-that clients converge.
+plain records, and writes. Simulators cut connections and restart the server,
+with clients reading and writing, and check that they converge, and that every
+transaction is applied once.
 
 ```console
 npm test -w @liquefy/fountain

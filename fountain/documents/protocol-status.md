@@ -1,6 +1,6 @@
 # The protocol: what is implemented
 
-*Part of [Fountain](../README.md). [The protocol](protocol.md) is the specification; this document says how much of it the server implements, in `src/protocol.js`, and where the implementation differs from it. It covers the seventh step of [the whitepaper](../whitepaper.md)'s roadmap: authenticated connections, subscribing, receiving a selection and its changes, and reconnecting, for read-only clients.*
+*Part of [Fountain](../README.md). [The protocol](protocol.md) is the specification; this document says how much of it the server implements, in `src/protocol.js` and `src/transactions.js`, and where the implementation differs from it. It covers the seventh step of [the whitepaper](../whitepaper.md)'s roadmap: authenticated connections, subscribing, receiving a selection and its changes, and reconnecting; and the server's half of the eighth: writes from clients.*
 
 ```javascript
 const connection = fountain.connect((message) => socket.send(JSON.stringify(message)));
@@ -10,7 +10,7 @@ socket.on("close", () => connection.close());
 
 The server takes any transport that delivers JSON messages in order. A WebSocket server is not part of Fountain yet; the lines above are all it takes.
 
-`PlainClient` (`src/plainClient.js`) is a client that keeps plain records, with no Cascade world. It is what the simulator checks the server against, and what a script can use. The client store of step 8 does the same inside a Cascade world.
+`PlainClient` (`src/plainClient.js`) is a client that keeps plain records, with no Cascade world. It keeps the server's state as far as it knows it, and the transactions it has sent and not had answered; what the application sees is the first with the second applied on top, made again after every message. It is what the simulators check the server against, what a script can use, and the reference for the client store of step 8, which does the same inside a Cascade world.
 
 ---
 
@@ -25,11 +25,18 @@ The server takes any transport that delivers JSON messages in order. A WebSocket
 | 6.3 | `unsubscribe`, answered with `left` and the identities that left every selection. |
 | 8.1 | `commit` messages: `changes` as `set`, `delete`, `insert`, `remove` and `splice`, in order; `objects`; `stubs`; and `joined` and `left` per subscription. In increasing order (C1), only for commits that concern the client. |
 | 8.4 | `pong` carries the latest commit. |
+| 7.1, 7.2 | `transaction`: `create`, and the writes `set`, `delete`, `insert` and `remove` (anchored, by identity) and `splice` (positional). Temporary identities are resolved within the transaction, and from earlier transactions of the same client through the table of applied transactions (W2), as references and as the objects written. |
+| 7.3 | Applied in one Deepwell transaction, as the client's user: every write is asked about against the state the writes before it left (W5: `canWrite`, holding, and referring only to what the client may name), and a refusal takes back everything (W4). Anchored inserts are placed after `after`, else before `before`, else at `at`; inserting an element that is there moves it. Positional splices are moved past the splices committed to the array since the transaction's `base` by other clients. A later splice of an array that a refused transaction of the same client spliced is refused. |
+| 7.4 | `refused`, with the reasons `authorization`, `value` and `missing`, the first write that failed under `at`, and the server's current values of what the transaction wrote under `current`, `{ "$absent": true }` for a field that is not there. |
+| 8.1 | The commit of a client's own transaction carries `tx` and `created`, and leaves out the fields it wrote whose value is still what it wrote (C2); array changes come resolved, its own among them. A transaction that changed nothing the client holds is answered with a commit message with no changes, or a `volatile` message if it made no commit. |
 | 9 | `call`, answered with `result` or `error`. Effects arrive before the result (M1). A failed call says only what the method chose to say, through `RemoteError`, `AuthorizationError` or `AuthenticationError`; any other error is "The call failed." (M3). A reference that a method returns is a root that the client may subscribe from. |
 | 11 | `resume`: the subscriptions are made again, each answered with a `selection` whose `objects` hold only the members the client does not hold, or that changed since its last commit, by Aquifer's `lastChanged`; what was reclaimed meanwhile is listed under `reclaimed`. |
+| 10 | The table of applied transactions, stored: a transaction that arrives again, on any connection, also after a restart, is answered as before, in the short form, without being applied again (O1). |
 | 12 | Changes to the session travel in `volatile` messages, to every connection of the session. |
 
 **Verified by** tests of each message, and a simulator (section 14): three clients of two users, over channels that copy each message through JSON, deliver in random order across connections, and can be cut. The world changes notes, rights and owners at random; clients rename notes through calls, subscribe and unsubscribe, lose their connections and reconnect with `resume`; and the server restarts on the same store. At every quiet point it checks P1 (every record the client holds equals the server's), P2 (each subscription's members equal the selection computed from nothing, and every reference resolves), P3 (no record or change was sent of an object that an independent oracle says the user may not read, at the moment it was sent), P5 (what the client counts equals the server's memberships) and P7 (commits in order). Each run must have made at least five cuts, two restarts, five calls and a hundred commit messages.
+
+Writes have a simulator of their own: three clients of two users write what they see, setting fields, splicing a positional array, making objects and inserting, moving and removing them in an anchored one, and giving and taking away rights, while the server writes too; connections are cut with messages in flight, and the server restarts. Messages are delivered only partly between some steps, so that transactions cross commits and each other. At every quiet point, with nothing in flight, every transaction is answered (P4) and each client's records equal the server's (P1, A1, A2). At the end, every transaction has been answered exactly once, whatever was resent, and Aquifer's invariants hold. A run makes some ninety transactions, of which a few are refused, with some twenty cuts and seven restarts.
 
 ---
 
@@ -38,7 +45,10 @@ The server takes any transport that delivers JSON messages in order. A WebSocket
 - **Roots after reconnecting.** A root that a session method returned is remembered by the session, for as long as it lives. After a restart, the session is made anew from the token, and only what its fields refer to is known. An application sets those fields in `session.signedIn()`, which is called each time the session is bound to a user, also when a token is taken up again. A resumed subscription whose start the client may no longer name is refused with `missing`.
 - **A commit message without a new commit.** Selections can change in a transaction that changed only volatile objects. What that changed of stored objects is sent as a `commit` message carrying the last commit number sent, so commit numbers never decrease, though they can repeat (C1 says increasing).
 - **Stubs in more messages.** `volatile` and `result` messages carry `stubs`, for references to objects the client does not know: the session's user, and what a method returned.
-- **`protocolError`.** A message that cannot be understood, or one sent before `hello`, is answered with `{ "type": "protocolError", "message": ... }`, and the connection is closed. A `transaction` is answered with `protocolError`, and the connection stays open: clients are read-only.
+- **`protocolError`.** A message that cannot be understood, or one sent before `hello`, is answered with `{ "type": "protocolError", "message": ... }`, and the connection is closed.
+- **The table of applied transactions is written after the commit**, in a transaction of its own, not in the same Aquifer transaction (section 10): the identities of the objects a transaction made are known only once it has been stored. A crash between the two would leave a transaction applied and not recorded, and a resend would apply it again.
+- **The splices of positional arrays are kept in memory**, the last five hundred of each array. After a restart, or beyond them, a splice whose `base` is older than what is kept, on an array that has changed since, is refused with `missing`. The transformation is the one of section 7.3, with the server's order breaking ties; a splice that removes a range into which another inserted removes the inserted elements too.
+- **An object a refused transaction removed from the client's selection** is not given back by `current`; the client takes back its own writes, and what is sent of the selection as usual.
 - **No connection object.** The session is delivered alone; the volatile connection object of section 4.3 does not exist yet.
 - **`at`** is sent only to carry `reclaimed` after resuming, when no selection did.
 
@@ -46,7 +56,8 @@ The server takes any transport that delivers JSON messages in order. A WebSocket
 
 # Not done
 
-- **Writes from clients** (section 7): the `transaction` message, temporary identities, refusals, and the table of applied transactions (section 10). Step 8 of the roadmap.
+- **The client store** (step 8): the protocol's client in a Cascade world, with saved values and pending counts in metadata (section 13).
+- **`limit`**, as a reason for refusing a transaction.
 - **Gated subscriptions** (sections 6.1 and 7.5).
 - **Presence objects** (section 12, VO4 to VO6).
 - **`reclaimed` during a connection.** Reclaims are reported only on resuming.

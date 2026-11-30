@@ -13,6 +13,7 @@
 import { createHash } from "node:crypto";
 import { model } from "@liquefy/deepwell";
 import { recordReferences } from "./observation.js";
+import { applyTransaction, createdIds, resolveTemps, ABSENT } from "./transactions.js";
 
 export const PROTOCOL = 1;
 
@@ -70,6 +71,7 @@ export class ServerConnection {
     this.answering = null; // deliveries gathered while a subscription is answered
     this.removeDeliveryListener = null;
     this.reclaimed = null; // what resume found gone, for the first selection after it
+    this.currentTx = null; // the client's transaction being applied, whose commit message is to carry it
   }
 
   /** The connection's view, so that the Fountain's functions take a connection as they take a session. */
@@ -95,7 +97,7 @@ export class ServerConnection {
         case "subscribe": return this.subscribe(message);
         case "unsubscribe": return this.unsubscribe(message);
         case "call": return this.call(message);
-        case "transaction": return this.send({ type: "protocolError", message: "Writes from clients are not implemented yet: clients are read-only (protocol-status.md)." });
+        case "transaction": return applyTransaction(this, message);
         default: throw new Error("No message of type \"" + message.type + "\".");
       }
     } catch (error) {
@@ -209,11 +211,43 @@ export class ServerConnection {
     return { joined, left };
   }
 
+  /**
+   * The changes of the commit of the client's own transaction, without the fields it wrote
+   * itself, which it has (protocol C2): those whose value is still what it wrote.
+   */
+  withoutOwnWrites(changes, tx) {
+    const ids = createdIds(tx.created);
+    return changes.filter((change) => {
+      const wrote = tx.written.get(change.id);
+      if (wrote === undefined || (change.set === undefined && change.delete === undefined)) return true;
+      if (change.set !== undefined) {
+        const set = { ...change.set };
+        for (const key of Object.keys(set)) {
+          const value = wrote.get(key);
+          if (value !== undefined && value !== ABSENT && JSON.stringify(resolveTemps(value, ids)) === JSON.stringify(set[key])) delete set[key];
+        }
+        if (Object.keys(set).length > 0) change.set = set;
+        else delete change.set;
+      }
+      if (change.delete !== undefined) {
+        const remaining = change.delete.filter((key) => wrote.get(key) !== ABSENT);
+        if (remaining.length > 0) change.delete = remaining;
+        else delete change.delete;
+      }
+      return change.set !== undefined || change.delete !== undefined;
+    });
+  }
+
   sendDelivery(delivery) {
+    const tx = this.currentTx !== null && !this.currentTx.answered ? this.currentTx : null;
     const storedObjects = delivery.joined.filter(({ id }) => !isVolatileId(id)).map(({ id, record }) => ({ id, ...record }));
     const volatileObjects = delivery.joined.filter(({ id }) => isVolatileId(id)).map(({ id, record }) => ({ id, ...record }));
-    const storedChanges = this.changesOf(delivery, false);
-    const volatileChanges = this.changesOf(delivery, true);
+    let storedChanges = this.changesOf(delivery, false);
+    let volatileChanges = this.changesOf(delivery, true);
+    if (tx !== null) {
+      storedChanges = this.withoutOwnWrites(storedChanges, tx);
+      volatileChanges = this.withoutOwnWrites(volatileChanges, tx);
+    }
     const { joined, left } = this.membershipChanges(delivery);
     const stubs = this.newStubs(delivery.stubs);
     const volatileLeft = delivery.left.filter(isVolatileId);
@@ -224,6 +258,11 @@ export class ServerConnection {
       const commit = delivery.commit === null ? this.lastCommit : Math.max(delivery.commit, this.lastCommit);
       this.lastCommit = commit;
       const message = { type: "commit", commit, changes: storedChanges, objects: storedObjects, stubs, joined, left };
+      if (tx !== null && delivery.commit !== null) {
+        message.tx = tx.tx;
+        message.created = createdIds(tx.created);
+        tx.answered = true;
+      }
       this.send(message);
     } else if (Object.keys(stubs).length > 0 && volatileObjects.length === 0 && volatileChanges.length === 0) {
       this.send({ type: "volatile", objects: [], changes: [], left: [], stubs });
@@ -232,6 +271,11 @@ export class ServerConnection {
     if (volatileObjects.length > 0 || volatileChanges.length > 0 || volatileLeft.length > 0) {
       const message = { type: "volatile", objects: volatileObjects, changes: volatileChanges, left: volatileLeft };
       if (storedObjects.length === 0 && storedChanges.length === 0) message.stubs = stubs;
+      if (tx !== null && !tx.answered && delivery.commit === null) {
+        message.tx = tx.tx;
+        message.created = createdIds(tx.created);
+        tx.answered = true;
+      }
       this.send(message);
     }
   }

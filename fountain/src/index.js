@@ -525,7 +525,8 @@ export class Fountain {
    * (Deepwell's `work`), a few steps at a time between the messages of clients, and the release
    * of external resources, such as the directories of reclaimed objects, several at once.
    *
-   *   steps     steps of work in one turn, before messages are let in again (8)
+   *   steps     at most this many steps of work in one turn (64)
+   *   budget    milliseconds a turn may take: it stops after the step that passes it (8)
    *   idle      milliseconds between turns when nothing is left to do (200)
    *   releases  how many external resources are released at once (4)
    *   onError   called with what went wrong in a step or a release
@@ -533,7 +534,7 @@ export class Fountain {
    * Returns `{ stop(), settled() }`; `settled()` is a promise of the moment nothing is left to
    * do. Stopped when the Fountain is closed.
    */
-  startWork({ steps = 8, idle = 200, releases = 4, onError = () => {} } = {}) {
+  startWork({ steps = 64, budget = 8, idle = 200, releases = 4, onError = () => {} } = {}) {
     if (this.worker !== undefined && this.worker !== null) return this.worker;
     const well = this.well;
     let stopped = false;
@@ -574,9 +575,17 @@ export class Fountain {
       lastCommit = well.lastCommit;
       let progressed = false;
       try {
-        const result = well.work(steps, { flush: quiet });
-        remaining = result.remaining;
-        progressed = result.steps > 0;
+        // One step at a time, until the turn has taken its time, or done its steps: steps differ
+        // much in what they cost, and a turn is bounded by how long clients wait (B1).
+        const deadline = performance.now() + budget;
+        let done = 0;
+        for (;;) {
+          const result = well.work(1, { flush: quiet });
+          remaining = result.remaining;
+          done += result.steps;
+          if (!remaining || result.steps === 0 || done >= steps || performance.now() >= deadline) break;
+        }
+        progressed = done > 0;
       } catch (error) {
         remaining = false;
         onError(error);

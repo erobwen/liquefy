@@ -24,6 +24,13 @@ What is left to do on the store, the collector and the visualizer, from a review
   - LMDB measured with durable commits (below).
   - Visualizer: click a region or meta-region to see its record; only the selected cluster's flags are drawn, and flags between meta-regions only on request; ticks for application transactions on the timeline.
 
+- **From the picture library's bench** (2026-12-01, `fountain.pictures`), what made removing thousands of objects slow:
+  - The edge index is kept in a second order, by target (invariant Y2), and `referrersOf` reads only the edges into the objects it is asked about (`referrersByIndex`, `referrersIn`), one range for all of them in each region. A flag under which none is found is marked unverified for a scrub, instead of being proved stale by reading all the region's edges. Stores made before get the second order when opened.
+  - The barrier finds the referrers of all the cuts of a transaction in one search, and each quick swap verifies its candidate.
+  - The scheduler reads keys for the active and the ready cohorts (invariant K1), not every cohort record, in each step.
+  - `LmdbStore` uses shared structures: reading a record about four times faster.
+  - Still open: a structure task that splits a big region is one step, which can take a second; a region filled a hundred objects at a time grows far past its cap before it splits.
+
 ## Suggested order for the rest
 
 1. The application interface: volatile roots, chunked collections. See "The interface upward" below.

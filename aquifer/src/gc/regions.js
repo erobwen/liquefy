@@ -261,7 +261,10 @@ export function runScrubTask(gc, region) {
       continue;
     }
     members ??= new Set(gc.regionMembers(region));
-    const real = gc.edgesOfRegion(source).some((edge) => members.has(edge.target));
+    // With the edge index, the edges into each member are read, not all of the source's (Y2).
+    const real = gc.options.edgeIndex
+      ? [...members].some((member) => gc.referencedFrom(source, member))
+      : gc.edgesOfRegion(source).some((edge) => members.has(edge.target));
     if (real) gc.tx.put(key, true);
     else gc.deleteFlag(region, source);
     gc.scheduleScrub(region);

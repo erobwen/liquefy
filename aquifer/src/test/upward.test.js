@@ -327,3 +327,26 @@ describe("tombstones", function () {
     assertIntegrity(db);
   });
 });
+
+describe("the edge index in two orders", function () {
+
+  it("is given to a store made before it had the second order, when the store is opened (Y2)", function () {
+    const store = new MemoryStore();
+    const db = new Database({ store, options: { regionCap: 6 } });
+    db.transaction((tx) => {
+      const shared = tx.create({ name: "shared" });
+      for (let i = 0; i < 20; i++) tx.set(ROOT, "f" + i, ref(tx.create({ i, shared: ref(shared) })));
+    });
+    collectAll(db);
+    const reverse = store.keys("Y/").length;
+    assert.ok(reverse > 20);
+    // As a store made before: no second order.
+    for (const key of store.keys("Y/")) store.deleteCommitted(key);
+    store.deleteCommitted("meta/reverseEdgeIndex");
+    assert.ok(checkIntegrity(store).some((problem) => problem.startsWith("Y2")), "the oracle sees it missing");
+    new Database({ store });
+    assert.equal(store.keys("Y/").length, reverse);
+    assert.equal(store.get("meta/reverseEdgeIndex"), true);
+    assertIntegrity({ store });
+  });
+});

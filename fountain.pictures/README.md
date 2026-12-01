@@ -73,12 +73,25 @@ or network:
   from 2.1 s to 0.5 s. One changed field: from 26 ms to 4 ms.
 - **Fixed: the background loop spun** on empty collector transactions while a deferred cut was
   not yet due ([background work](../fountain/documents/background.md), B1).
-- **Open: removing is slow, and slower the larger the library.** A call that removes 100
-  pictures takes 0.9 s with 1,000 pictures and 10 s with 5,000. Each picture cut from the tree
-  makes Aquifer's collector look for another referrer (`quickSwap`), which reads every edge of the
-  picture's region and of every region flagged on it, and filters them by target. An index of the
-  edges ordered by target, within each region, would make that read only the edges into the
-  picture.
+- **Fixed: removing was slow, and slower the larger the library.** Each picture cut from the
+  tree makes Aquifer's collector look for another referrer (`quickSwap`), which read every edge of
+  the picture's region and of every region flagged on it. The edge index is now kept ordered by
+  target too (Aquifer's invariant Y2), the barrier looks up the referrers of all the cuts of a
+  transaction together, and a region is read once for all of them. In one process, a call that
+  removes 100 pictures: from 0.9 s to 64 ms with 1,000 pictures, from 10 s to 0.6 s with 5,000. In
+  the server on LMDB, with 3,000 pictures: from 0.5 s to 0.19 s a call (median).
+- **Fixed: every collector step read every cohort's record** to choose what to do; removing
+  thousands of pictures makes thousands of cohorts. It reads keys that say which cohorts are
+  active and which are ready now (Aquifer's invariant K1).
+- **Fixed: reading a record from LMDB** rebuilt its structure each time; shared structures make
+  it about four times faster.
+- **Fixed: a background turn ran up to eight steps whatever they cost.** It stops after 8 ms.
+- **Open: splitting a region is one step, and can take a second.** An import that adds a hundred
+  pictures to one region at a time makes it far bigger than its cap, and each split works over it
+  again. Splitting in smaller steps, or placing new objects in a region of their own when one
+  fills, would bound it.
+- **Open: collecting what was removed is slow.** Three thousand pictures removed take minutes to
+  collect in the background; the server answers meanwhile, but space comes back late.
 - **Open: each transaction waits for the disk.** LMDB's commits are synchronous and durable;
   without flushing to disk, the server's answers are about twice as fast. Committing
   asynchronously, or grouping commits, is a question for the store.

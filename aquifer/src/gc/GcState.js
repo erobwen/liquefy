@@ -8,6 +8,8 @@
  *   o/<obj>                 the object record (application data)
  *   g/<obj>                 { region, treeParent, cohort, shared, deferred }: GC metadata
  *   t/<parent>/<child>      spanning-tree child edges
+ *   k/<cohort>              the cohort is active: it has a record and is not merged (invariant K1)
+ *   K/<cohort>              the cohort is active and ready: nothing to expand or mark (K1)
  *   c/<cohort>              cohort record: state, merge links, the sizes of its worklists
  *   w/<cohort>/<list>/<item> a worklist item of a root cohort; list is expand, mark or check
  *   C/<cohort>/<obj>        cohort membership, under the cohort id the object joined
@@ -27,6 +29,8 @@
  *   P/<to>/<from>           mirror of T/<from>/<to>: where cluster to hangs from
  *   y/<region>/<src>/<tgt>  with the edgeIndex option: how many times src, in that level-0
  *                           region, references tgt strongly (§5.5, implementation B)
+ *   Y/<region>/<tgt>/<src>  the same edges, ordered by target: the referrers of tgt in that
+ *                           region, read without reading the region's other edges (invariant Y2)
  *   s/<cluster>             pending structure task: re-evaluate the cluster
  *   x/<cluster>             pending re-home task: does all of it hang from one place? (§6.7)
  *   meta/nextId             id counter
@@ -73,6 +77,8 @@ const metaKey = (id) => `g/${id}`;
 const treeKey = (parent, child) => `t/${parent}/${child}`;
 const treePrefix = (parent) => `t/${parent}/`;
 const cohortKey = (id) => `c/${id}`;
+const activeKey = (id) => `k/${id}`;
+const readyKey = (id) => `K/${id}`;
 const memberKey = (cohort, id) => `C/${cohort}/${id}`;
 const memberPrefix = (cohort) => `C/${cohort}/`;
 const workKey = (cohort, list, item) => `w/${cohort}/${list}/${item}`;
@@ -88,6 +94,8 @@ const suspendedKey = (cohort, region) => `S/${cohort}/${region}`;
 const suspendedPrefix = (cohort) => `S/${cohort}/`;
 const edgeKey = (region, source, target) => `y/${region}/${source}/${target}`;
 const edgePrefix = (region, source) => (source === undefined ? `y/${region}/` : `y/${region}/${source}/`);
+const reverseKey = (region, target, source) => `Y/${region}/${target}/${source}`;
+const reversePrefix = (region, target) => (target === undefined ? `Y/${region}/` : `Y/${region}/${target}/`);
 const topKey = (cluster) => `R/${cluster}`;
 const rehomeKey = (cluster) => `x/${cluster}`;
 const scrubKey = (region) => `z/${region}`;
@@ -100,9 +108,9 @@ const treeInPrefix = (to) => `P/${to}/`;
 const deferralKey = (deferred, id) => `${deferred.kind === "ms" ? "h" : "d"}/${String(deferred.at).padStart(16, "0")}/${id}`;
 
 export const keys = {
-  objectKey, versionKey, tombstoneKey, tombstonePrefix: TOMBSTONE_PREFIX, metaKey, treeKey, treePrefix, cohortKey, memberKey, memberPrefix, deferralKey,
+  objectKey, versionKey, activeKey, readyKey, tombstoneKey, tombstonePrefix: TOMBSTONE_PREFIX, metaKey, treeKey, treePrefix, cohortKey, memberKey, memberPrefix, deferralKey,
   regionKey, regionMemberKey, regionMemberPrefix, flagKey, flagPrefix, structureKey,
-  suspendedKey, suspendedPrefix, edgeKey, edgePrefix, topKey, rehomeKey, scrubKey, workKey, workPrefix, mirrorKey, mirrorPrefix, treeOutKey, treeOutPrefix,
+  suspendedKey, suspendedPrefix, edgeKey, edgePrefix, reverseKey, reversePrefix, topKey, rehomeKey, scrubKey, workKey, workPrefix, mirrorKey, mirrorPrefix, treeOutKey, treeOutPrefix,
   treeInKey, treeInPrefix,
 };
 
@@ -300,7 +308,12 @@ export class GcState {
     if (meta.cohort !== null) this.tx.delete(memberKey(meta.cohort, id));
     const outgoing = this.outgoing(id);
     this.addWeight(meta.region, -1 - outgoing.length);
-    if (this.options.edgeIndex) for (const target of outgoing) this.tx.delete(edgeKey(meta.region, id, target));
+    if (this.options.edgeIndex) {
+      for (const target of outgoing) {
+        this.tx.delete(edgeKey(meta.region, id, target));
+        this.tx.delete(reverseKey(meta.region, target, id));
+      }
+    }
     this.bury(id);
     this.tx.delete(objectKey(id));
     this.tx.delete(versionKey(id));
@@ -343,6 +356,7 @@ export class GcState {
    * exists, has its flag deleted: the scan was complete, in this transaction.
    */
   referrersOf(ids) {
+    if (this.options.edgeIndex) return this.referrersByIndex(ids);
     const referrers = new Map();
     const targetsByRegion = new Map();
     for (const id of ids) {
@@ -381,6 +395,86 @@ export class GcState {
   }
 
   /**
+   * The referrers of objects, with the edge index ordered by target (invariant Y2): for each
+   * region that can hold one, only the edges into each object are read, however many other
+   * edges the region has. The regions are the same as without it: the target's own, and those
+   * flagged on it (invariant G2).
+   *
+   * A flag under which no referrer of these objects was found may still be real, for another
+   * object of the target's region; that is not known here without reading all the region's
+   * edges, which is what this avoids. Such a flag is marked as unverified instead, and a scrub
+   * verifies it later (regions.js), as it does a flag copied in a move.
+   */
+  referrersByIndex(ids) {
+    const referrers = new Map();
+    const targetsByRegion = new Map();
+    for (const id of ids) {
+      const meta = this.meta(id);
+      if (!meta) continue;
+      referrers.set(id, []);
+      if (!targetsByRegion.has(meta.region)) targetsByRegion.set(meta.region, []);
+      targetsByRegion.get(meta.region).push(id);
+    }
+    for (const [target, targetIds] of targetsByRegion) {
+      for (const source of [target, ...this.flagSources(target)]) {
+        if (source !== target && !this.regionExists(source)) {
+          this.deleteFlag(target, source);
+          continue;
+        }
+        let found = false;
+        for (const region of this.levelZeroRegions(source)) {
+          for (const [id, referrer] of this.referrersIn(region, targetIds)) {
+            referrers.get(id).push(referrer);
+            found = true;
+          }
+        }
+        if (source !== target && !found) this.markUnverified(target, source);
+      }
+    }
+    return referrers;
+  }
+
+  /**
+   * The edges into some objects from one level-0 region, as [target, source] pairs, from the edge
+   * index ordered by target. Several targets are read with one range, from the first to the last
+   * of them, since each range read costs a cursor: objects that go together, as the hundred of a
+   * page, have identities next to each other.
+   */
+  referrersIn(region, targets) {
+    const pairs = [];
+    if (targets.length <= 2) {
+      for (const id of targets) {
+        const prefix = reversePrefix(region, id);
+        for (const key of this.tx.keys(prefix)) pairs.push([id, key.slice(prefix.length)]);
+      }
+      return pairs;
+    }
+    const sorted = [...targets].sort();
+    const wanted = new Set(sorted);
+    const base = reversePrefix(region);
+    for (const key of this.tx.keysBetween(reversePrefix(region, sorted[0]), reversePrefix(region, sorted.at(-1)) + "\uffff")) {
+      const rest = key.slice(base.length);
+      const slash = rest.indexOf("/");
+      const target = rest.slice(0, slash);
+      if (wanted.has(target)) pairs.push([target, rest.slice(slash + 1)]);
+    }
+    return pairs;
+  }
+
+  /** Marks a flag as one that may be stale, for a scrub to verify (regions.js). */
+  markUnverified(target, source) {
+    const key = flagKey(target, source);
+    if (this.tx.get(key) !== true) return;
+    this.tx.put(key, "copy");
+    this.scheduleScrub(target);
+  }
+
+  /** Whether anything in a level-0 region references an object strongly, from the edge index ordered by target. */
+  referencedFrom(region, id) {
+    return this.tx.first(reversePrefix(region, id)) !== undefined;
+  }
+
+  /**
    * All strong edges whose source is in the region (design §5.5): one range read of the edge
    * index (implementation B), or, without it, the records of the region's members (A).
    */
@@ -411,9 +505,16 @@ export class GcState {
    */
   indexEdge(source, target, count) {
     if (!this.options.edgeIndex) return;
-    const key = edgeKey(this.regionOf(source), source, target);
-    if (count > 0) this.tx.put(key, count);
-    else this.tx.delete(key);
+    const region = this.regionOf(source);
+    const key = edgeKey(region, source, target);
+    const reverse = reverseKey(region, target, source);
+    if (count > 0) {
+      this.tx.put(key, count);
+      this.tx.put(reverse, count);
+    } else {
+      this.tx.delete(key);
+      this.tx.delete(reverse);
+    }
   }
 
   // ---- Regions ----
@@ -444,8 +545,11 @@ export class GcState {
       // The edge index is clustered by the source's region: the object's edge keys follow it.
       if (this.options.edgeIndex) {
         for (const [key, count] of this.tx.range(edgePrefix(previous, id))) {
+          const target = key.slice(edgePrefix(previous, id).length);
           this.tx.delete(key);
-          this.tx.put(edgeKey(region, id, key.slice(edgePrefix(previous, id).length)), count);
+          this.tx.put(edgeKey(region, id, target), count);
+          this.tx.delete(reverseKey(previous, target, id));
+          this.tx.put(reverseKey(region, target, id), count);
         }
       }
     }
@@ -631,8 +735,36 @@ export class GcState {
     return this.tx.get(cohortKey(id));
   }
 
+  /**
+   * Writes a cohort's record, and the keys that say whether it is active and whether it is
+   * ready (K1): the scheduler reads those, and no record, to choose what to do.
+   */
   saveCohort(cohort) {
     this.tx.put(cohortKey(cohort.id), cohort);
+    const active = !cohort.mergedInto;
+    const ready = active && cohort.pending.expand === 0 && cohort.pending.mark === 0;
+    if (active) this.tx.put(activeKey(cohort.id), true);
+    else this.tx.delete(activeKey(cohort.id));
+    if (ready) this.tx.put(readyKey(cohort.id), true);
+    else this.tx.delete(readyKey(cohort.id));
+  }
+
+  /** Deletes a cohort's record, and its keys. */
+  deleteCohort(id) {
+    this.tx.delete(cohortKey(id));
+    this.tx.delete(activeKey(id));
+    this.tx.delete(readyKey(id));
+  }
+
+  /** The identities of the active cohorts, in order, read from their keys: no record is read. */
+  activeCohortIds() {
+    return this.tx.keys("k/").map((key) => key.slice(2));
+  }
+
+  /** The first active cohort that is ready, or null. */
+  readyCohort() {
+    const key = this.tx.first("K/");
+    return key === undefined ? null : this.cohort(key.slice(2));
   }
 
   findCohort(id) {
@@ -741,12 +873,9 @@ export class GcState {
     return [rootId, ...this.cohort(rootId).absorbed];
   }
 
-  /** Active, unmerged cohorts, in id order. */
+  /** Active, unmerged cohorts, in id order. Reads every one of their records: for tools and the backlog, not for each step. */
   activeCohorts() {
-    return this.tx
-      .range("c/")
-      .map(([, cohort]) => cohort)
-      .filter((cohort) => !cohort.mergedInto);
+    return this.activeCohortIds().map((id) => this.cohort(id));
   }
 
   // ---- Deferred cuts ----
@@ -847,10 +976,13 @@ export class GcState {
     return null;
   }
 
-  /** Quick swap (§9.2): re-parent a shared object under another verified referrer. */
-  quickSwap(id) {
+  /**
+   * Quick swap (§9.2): re-parent a shared object under another verified referrer. `referrers`
+   * are its referrers when they have been found already, with others', in one search (barrier.js).
+   */
+  quickSwap(id, referrers = undefined) {
     if (!this.meta(id).shared) return false;
-    const parent = this.findVerifiedReferrer(id);
+    const parent = referrers === undefined ? this.findVerifiedReferrer(id) : this.findVerifiedReferrer(id, referrers);
     if (parent === null) return false;
     this.reparent(id, parent);
     return true;
@@ -1178,7 +1310,10 @@ export class GcState {
         this.tx.delete(regionMemberKey(id, member));
       }
       this.dropFlags(id);
-      if (level === 0 && this.options.edgeIndex) for (const key of this.tx.keys(edgePrefix(id))) this.tx.delete(key);
+      if (level === 0 && this.options.edgeIndex) {
+        for (const key of this.tx.keys(edgePrefix(id))) this.tx.delete(key);
+        for (const key of this.tx.keys(reversePrefix(id))) this.tx.delete(key);
+      }
       for (const key of this.tx.keys(treeOutPrefix(id))) this.tx.delete(key);
       for (const key of this.tx.keys(treeInPrefix(id))) this.tx.delete(key);
       this.tx.delete(structureKey(id));

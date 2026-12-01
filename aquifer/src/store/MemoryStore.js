@@ -96,6 +96,18 @@ export class MemoryStore {
     return result;
   }
 
+  /** Committed keys from `start`, included, to `end`, not included, in order. */
+  keysBetween(start, end) {
+    const result = [];
+    for (let i = lowerBound(this.sortedKeys, start); i < this.sortedKeys.length; i++) {
+      const key = this.sortedKeys[i];
+      if (key >= end) break;
+      if (this.observers.length > 0) this.notifyRead(key);
+      result.push(key);
+    }
+    return result;
+  }
+
   get size() {
     return this.sortedKeys.length;
   }
@@ -173,6 +185,17 @@ export class Transaction {
 
   keys(prefix) {
     return this.range(prefix).map(([key]) => key);
+  }
+
+  /** Keys from `start`, included, to `end`, not included, seen through this transaction's writes. */
+  keysBetween(start, end) {
+    const merged = new Set(this.store.keysBetween(start, end));
+    for (const [key, value] of this.writes) {
+      if (key < start || key >= end) continue;
+      if (value === DELETED) merged.delete(key);
+      else merged.add(key);
+    }
+    return [...merged].sort();
   }
 
   /** The first key starting with `prefix`, seen through this transaction's writes. */

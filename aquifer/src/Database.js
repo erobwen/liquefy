@@ -56,14 +56,33 @@ export class Database {
     this.options = options;
     this.store = store;
     store.transaction((tx) => {
-      if (tx.has(keys.objectKey(ROOT))) return;
+      if (tx.has(keys.objectKey(ROOT))) {
+        // A store made before cohorts had keys for the scheduler is given them, once (K1).
+        if (!tx.get("meta/cohortKeys")) {
+          for (const [, cohort] of tx.range("c/")) new GcState(tx, options).saveCohort(cohort);
+          tx.put("meta/cohortKeys", true);
+        }
+        // A store made before the edge index had its second order is given it, once (Y2).
+        if (tx.get("meta/edgeIndex") && !tx.get("meta/reverseEdgeIndex")) {
+          for (const [key, count] of tx.range("y/")) {
+            const [, region, source, target] = key.split("/");
+            tx.put(keys.reverseKey(region, target, source), count);
+          }
+          tx.put("meta/reverseEdgeIndex", true);
+        }
+        return;
+      }
       tx.put(keys.objectKey(ROOT), {});
       tx.put(keys.metaKey(ROOT), { region: ROOT_REGION, treeParent: null, cohort: null, shared: false, deferred: null });
       tx.put(keys.regionKey(ROOT_REGION), { ...clusterRecord(ROOT_REGION, 0, null), objects: 1, weight: 1 });
       tx.put(keys.topKey(ROOT_REGION), true);
       // Says that this store has the edge index, for tools that check it (the oracle).
-      if (new GcState(tx, options).options.edgeIndex) tx.put("meta/edgeIndex", true);
+      if (new GcState(tx, options).options.edgeIndex) {
+        tx.put("meta/edgeIndex", true);
+        tx.put("meta/reverseEdgeIndex", true);
+      }
       tx.put(keys.regionMemberKey(ROOT_REGION, ROOT), true);
+      tx.put("meta/cohortKeys", true);
     });
     this.collector = new Collector(store, { onReclaim, onReclaimed, options });
     /** The commit number of the last application transaction run through this object. */

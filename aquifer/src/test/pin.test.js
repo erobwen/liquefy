@@ -52,7 +52,8 @@ const members = (db, region) => db.store.keys(`m/${region}/`).map((key) => key.s
 /** Deletes the note, and returns how many regions' edges its collection scanned. */
 function regionsScannedToDeleteNote(db, ids) {
   const scanned = new Set();
-  const stop = db.store.observe({ read: (key) => key.startsWith("y/") && scanned.add(key.split("/")[1]) });
+  // The edge index, in either order (Y1, Y2): a region whose edges are read, by source or by target.
+  const stop = db.store.observe({ read: (key) => (key.startsWith("y/") || key.startsWith("Y/")) && scanned.add(key.split("/")[1]) });
   db.transaction((tx) => tx.delete(ROOT, "note"));
   db.collector.runUntilIdle();
   stop(); // before the integrity check, which reads everything

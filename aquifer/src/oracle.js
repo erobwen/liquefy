@@ -32,6 +32,20 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
   const objectIds = new Set(store.keys("o/").map((key) => key.slice(2)));
   // Cohort records, with their worklists read from the w/ keys.
   const cohorts = new Map(store.range("c/").map(([, cohort]) => [cohort.id, { ...cohort, expand: [], mark: [], check: [] }]));
+  // K1: k/<id> exactly for the active cohorts, K/<id> exactly for the active ones that are ready.
+  {
+    const active = new Set(store.keys("k/").map((key) => key.slice(2)));
+    const ready = new Set(store.keys("K/").map((key) => key.slice(2)));
+    for (const [id, cohort] of cohorts) {
+      const isActive = !cohort.mergedInto;
+      const isReady = isActive && cohort.pending.expand === 0 && cohort.pending.mark === 0;
+      if (active.has(id) !== isActive) problems.push(`K1: cohort ${id} is ${isActive ? "" : "not "}active, and k/${id} ${active.has(id) ? "exists" : "does not"}`);
+      if (ready.has(id) !== isReady) problems.push(`K1: cohort ${id} is ${isReady ? "" : "not "}ready, and K/${id} ${ready.has(id) ? "exists" : "does not"}`);
+      active.delete(id);
+      ready.delete(id);
+    }
+    for (const id of [...active, ...ready]) problems.push(`K1: a key for cohort ${id}, which has no record`);
+  }
   for (const key of store.keys("w/")) {
     const [, cohortId, list, item] = key.split("/");
     const cohort = cohorts.get(cohortId);
@@ -209,7 +223,18 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
       expected.delete(key);
     }
     for (const [key, count] of expected) problems.push(`Y1: no ${key} for ${count} references`);
-  } else if (store.keys("y/").length > 0) problems.push("Y1: edge keys in a store without the edge index");
+    // Y2: Y/<region>/<target>/<source> holds the same edges, ordered by target.
+    const reverse = new Map();
+    for (const [key, count] of store.range("y/")) {
+      const [, region, source, target] = key.split("/");
+      reverse.set(keys.reverseKey(region, target, source), count);
+    }
+    for (const [key, count] of store.range("Y/")) {
+      if (reverse.get(key) !== count) problems.push(`Y2: ${key} is ${count}, the edge index says ${reverse.get(key) ?? 0}`);
+      reverse.delete(key);
+    }
+    for (const [key, count] of reverse) problems.push(`Y2: no ${key} for ${count} references`);
+  } else if (store.keys("y/").length > 0 || store.keys("Y/").length > 0) problems.push("Y1: edge keys in a store without the edge index");
 
   // A3: a level-0 region's weight is its objects plus their outgoing strong edges.
   const weights = new Map();

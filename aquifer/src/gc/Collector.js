@@ -66,7 +66,7 @@ export class Collector {
   /** True when there is no active cohort and no pending deferral. */
   isIdle() {
     return (
-      this.store.range("c/").every(([, cohort]) => cohort.mergedInto) &&
+      this.store.first("k/") === undefined &&
       ["d/", "h/", "s/", "x/", "z/"].every((prefix) => this.store.first(prefix) === undefined)
     );
   }
@@ -126,9 +126,8 @@ export class Collector {
     this.lastStep = null;
     return this.store.transaction((tx) => {
       const gc = this.gc(tx);
-      const cohorts = gc.activeCohorts();
-
-      const ready = cohorts.find((cohort) => cohort.pending.expand === 0 && cohort.pending.mark === 0);
+      // What to do is chosen from keys alone (K1): no cohort record is read but the one chosen.
+      const ready = gc.readyCohort();
       if (ready) {
         this.stats.steps++;
         this.finish(gc, ready);
@@ -146,6 +145,7 @@ export class Collector {
       // Re-home tasks, and then flag scrubs, wait until no other structure task is pending:
       // they are the lazy ones.
       const structure = gc.tx.first("s/") ?? gc.tx.first("x/") ?? gc.tx.first("z/");
+      const cohorts = gc.activeCohortIds();
       if (structure !== undefined && (cohorts.length === 0 || previous !== "structure")) {
         this.stats.steps++;
         const run = { s: runStructureTask, x: runRehomeTask, z: runScrubTask }[structure[0]];
@@ -156,10 +156,10 @@ export class Collector {
       }
 
       if (cohorts.length === 0) return false;
-      const next = cohorts.find((cohort) => this.lastCohort === null || cohort.id > this.lastCohort) ?? cohorts[0];
-      this.lastCohort = next.id;
+      const next = cohorts.find((id) => this.lastCohort === null || id > this.lastCohort) ?? cohorts[0];
+      this.lastCohort = next;
       this.stats.steps++;
-      this.ladder(gc, next.id);
+      this.ladder(gc, next);
       return true;
     });
   }
@@ -577,7 +577,7 @@ export class Collector {
 
     this.onReclaim?.(doomed);
     this.reclaimedInStep.push(...doomed);
-    if (!more) for (const familyId of family) gc.tx.delete(keys.cohortKey(familyId));
+    if (!more) for (const familyId of family) gc.deleteCohort(familyId);
     this.stats.reclaimed += doomed.length;
     this.stats.regionsReclaimed += finished.length;
     if (this.lastStep) {

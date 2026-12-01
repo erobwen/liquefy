@@ -28,6 +28,21 @@ for (const [name, create] of Object.entries(stores)) {
     beforeEach(() => ({ store, close } = create()));
     afterEach(() => close());
 
+    it("reads the keys between two keys, also through a transaction's writes", () => {
+      store.transaction((tx) => {
+        for (const key of ["Y/r1/a/x", "Y/r1/b/x", "Y/r1/b/y", "Y/r1/c/x", "Y/r1/d/x", "Y/r2/a/x"]) tx.put(key, 1);
+      });
+      assert.deepEqual(store.keysBetween("Y/r1/b/", "Y/r1/c/￿"), ["Y/r1/b/x", "Y/r1/b/y", "Y/r1/c/x"]);
+      assert.deepEqual(store.keysBetween("Y/r1/e/", "Y/r1/f/"), []);
+      store.transaction((tx) => {
+        tx.delete("Y/r1/b/y");
+        tx.put("Y/r1/bb/z", 1);
+        tx.put("Y/r1/e/x", 1);
+        assert.deepEqual(tx.keysBetween("Y/r1/b/", "Y/r1/c/￿"), ["Y/r1/b/x", "Y/r1/bb/z", "Y/r1/c/x"]);
+      });
+      assert.deepEqual(store.keysBetween("Y/r1/b/", "Y/r1/c/￿"), ["Y/r1/b/x", "Y/r1/bb/z", "Y/r1/c/x"]);
+    });
+
     it("keeps keys ordered and reads prefix ranges", () => {
       store.transaction((tx) => {
         tx.put("b/2", 2);

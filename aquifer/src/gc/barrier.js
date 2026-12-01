@@ -108,13 +108,22 @@ export function applyBarrier(tx, { created, added, removed, counts = [], holds =
   // cut starts a cohort at once.
   // A hold on an object whose tree edge is not cut here has no effect: the object is still
   // attached, and which of its references is the tree edge is not the application's concern.
+  // The referrers of every shared object whose tree edge is cut are found in one search: each
+  // region that may hold one is read once for all of them, not once for each (invariant Y2).
+  // They are candidates only; each quick swap verifies the one it takes, against the state the
+  // swaps before it have left.
+  const cut = removed.filter(({ source, target }) => {
+    const meta = gc.meta(target);
+    return meta && meta.treeParent === source && meta.shared && !gc.isImplicit(target);
+  }).map(({ target }) => target);
+  const candidates = cut.length > 1 ? gc.referrersOf(cut) : new Map();
   for (const { source, target } of removed) {
     const meta = gc.meta(target);
     if (!meta || meta.treeParent !== source) continue;
     // A tree edge inside a suspended cluster: the cluster's tree changes, so it is materialized
     // first, and the cut is then handled like any other (§8.2).
     if (gc.isImplicit(target)) gc.materialize(gc.suspensionOf(meta.region).cluster);
-    if (gc.quickSwap(target)) continue;
+    if (gc.quickSwap(target, candidates.get(target))) continue;
     if (gc.options.deferCuts) gc.defer(target, gc.deferralFor(holds.get(target)));
     else gc.makeUnstable(target, gc.newCohort());
   }

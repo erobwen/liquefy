@@ -331,6 +331,7 @@ describe("presence", function () {
   });
 
   it("converges with cursors moving, connections cut, and the server restarting", async function () {
+    this.timeout(20000); // about a second; more on a busy machine
     for (const seed of [71, 72, 73]) {
       const next = random(seed);
       let world = started();

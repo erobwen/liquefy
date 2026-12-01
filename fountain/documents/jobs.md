@@ -1,0 +1,74 @@
+# Jobs
+
+*Specification, draft. Part of [Fountain](../README.md). It is how a server does work that takes time, such as running an external program, without holding up its clients, and lets them follow it. It is implemented in `src/jobs.js` and `src/index.js`.*
+
+A session method is synchronous: it runs as one transaction, and its client waits for the answer ([whitepaper](../whitepaper.md) section 4.5). Converting a picture with an external program takes seconds, and a batch of hundreds takes minutes. Such work is a job: the method queues it and answers at once, and the work is done afterwards, outside every transaction. A job is a stored object, so what a client sees of it, it sees as it sees everything else: through its subscriptions.
+
+---
+
+# 1. The interface
+
+```javascript
+import { Job, runProcess } from "@liquefy/fountain";
+
+class PictureSession extends Session {
+    convert(picture, format) {                       // a remote method: answered at once
+        const conversion = new Conversion(picture, format);
+        picture.conversions.push(conversion);
+        conversion.job = this.fountain.enqueue(new Job("convert", { target: conversion }));
+    }
+}
+
+const runner = fountain.startJobs({
+    concurrency: 4,
+    handlers: {
+        convert: async (job, { signal, update }) => {
+            const conversion = job.target;
+            await runProcess("php", ["convert.php", input, outputDirectory], { signal });
+            update(() => { conversion.file = "result.bmp"; });
+        },
+    },
+});
+```
+
+A job has a `kind`, which names its handler; a `state`, which is `queued`, `running`, `done`, `failed` or `cancelled`; `progress`, from 0 to 1, for handlers that can tell; `error`, the message of what failed it; and `attempts`. An application gives it fields of its own, here `target`, or extends `Job`.
+
+`runProcess(command, args, { signal, cwd, env, timeout, input })` runs a program and waits for it. It resolves with `{ code, stdout, stderr }` when the program exits with code 0, and rejects otherwise, with the end of what the program wrote to stderr.
+
+On a client, a job is an object of the built-in class `store.Job`, with those fields. A selector selects it like any object: `Conversion: (conversion, selection) => selection.add(conversion.job)`.
+
+---
+
+# 2. Rules
+
+**J1. Queuing is part of the transaction that asks for it.** `fountain.enqueue(job)` gives the job its place in the queue and stores it, in the transaction that is under way. If that transaction is not stored, the job is not queued. A job runs only after the transaction that queued it has been stored.
+*Verified by:* a test in which a call queues a job and is answered while the job has not run.
+
+**J2. Jobs run in the order they were queued, a bounded number at once.** The runner takes the first job that is queued whenever fewer than `concurrency` are running. The queue is an index in the database, so that a queue of thousands costs no more for each job than a queue of ten.
+*Verified by:* a test with ten jobs, three at once.
+
+**J3. A handler runs outside every transaction, and reports through the store.** The handler of a job's kind is awaited. What it writes, it writes as transactions of their own: `update(action)` makes one of several writes. Clients that hold what it writes are sent each as it is stored. The job's own state is written by the runner: `running` when it starts, and `done` when the handler returns. A handler that throws fails its job, with the error's message in `error`; the jobs after it run. A job of a kind without a handler fails.
+*Verified by:* tests of a client following a job from queued to done; of an external program that succeeds, and one that exits with an error; and of a kind without a handler.
+
+**J4. A job that was running when the server stopped is queued again.** The queue and the jobs' states are stored. When jobs are started, every job in the queue that is `running` is made `queued`, and runs again, from the beginning, in its place. A handler must therefore do no harm when run twice: a converter that writes its result into a directory of the job's own does none.
+*Verified by:* a test that stops the server with two jobs running and one queued, and starts it again on the same store.
+
+**J5. A job can be cancelled.** `fountain.cancelJob(job)` makes a queued job `cancelled`, and it never runs. For a running job it aborts the handler's `signal`, which `runProcess` answers by stopping the program; the job is `cancelled` when the handler has returned or thrown.
+*Verified by:* a test that cancels a queued job, and a running one whose program would have taken five seconds.
+
+**J6. Only the server writes a job.** A job's `canWrite` refuses every client. A client asks for work, and for its cancelling, through session methods, which decide whether it may.
+
+**J7. A job lives as long as something refers to it.** The queue refers to a job while it is queued or running. Afterwards it is kept by whatever the application made refer to it, such as the conversion it worked on, and reclaimed with that.
+
+**J8. Clients are answered while jobs run.** Nothing of a job is done in a client's call, and each of a handler's writes is a small transaction among the others.
+*Verified by:* a test with a batch of two hundred jobs, eight at once, and a client that calls the server all the while: no call waits, and the client is told of every job's end.
+
+---
+
+# 3. Not done
+
+- **Workers in other processes or on other machines.** Handlers run in the server's process, and start programs from there. The queue being in the database, a worker elsewhere could take jobs from it as a client of the protocol; nothing does.
+- **Retrying.** A failed job stays failed. An application queues a new one.
+- **Priorities, and fairness between users.** The queue is in order of arrival. One user's batch of a thousand is ahead of everyone who comes after.
+- **Progress from an external program.** `runProcess` gives what the program wrote when it has ended. A program that reports how far it is, a line at a time, needs its output as it comes.
+- **Limits** on how much a session may queue.

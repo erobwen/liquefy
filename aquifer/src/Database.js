@@ -23,6 +23,8 @@
  *   tx.commit, db.lastCommit, db.commit()        the commit number of a transaction
  *   tx.lastChanged(id), db.lastChanged(id)       the commit that last changed an object
  *   onReclaimed(ids)                             called after a collector step has committed
+ *   tombstone(id, fields), db.tombstones(),      what to keep of a reclaimed object, written
+ *   db.clearTombstone(id)                        in the transaction that deletes it
  *   db.collector.backlog()                       how much collector work is pending
  */
 
@@ -48,7 +50,9 @@ function pinBucket(id) {
 }
 
 export class Database {
-  constructor({ store = new MemoryStore(), onReclaim, onReclaimed, options = {} } = {}) {
+  constructor({ store = new MemoryStore(), onReclaim, onReclaimed, tombstone, options = {} } = {}) {
+    // A tombstone hook is given to the collector with its options: it is asked as a record is deleted.
+    if (typeof(tombstone) === "function") options = { ...options, tombstone };
     this.options = options;
     this.store = store;
     store.transaction((tx) => {
@@ -128,6 +132,34 @@ export class Database {
       if (record !== undefined) records.set(id, record);
     }
     return records;
+  }
+
+  /**
+   * The tombstones not yet cleared, oldest identities first: `[{ id, value }]`, at most `limit`.
+   *
+   * A tombstone is what the `tombstone(id, fields)` hook returned when the collector deleted an
+   * object: it is written in the same transaction as the deletion, so that neither happens
+   * without the other, and stays until `clearTombstone(id)`. The layer above uses it to release
+   * what the object stood for outside the database, such as a file: it does the work, then
+   * clears the tombstone, and after a crash finds what is left to do.
+   */
+  tombstones(limit = Infinity) {
+    const result = [];
+    for (const key of this.store.keys(keys.tombstonePrefix)) {
+      if (result.length >= limit) break;
+      result.push({ id: key.slice(keys.tombstonePrefix.length), value: this.store.get(key) });
+    }
+    return result;
+  }
+
+  /** Whether any tombstone is left. */
+  hasTombstones() {
+    return this.store.first(keys.tombstonePrefix) !== undefined;
+  }
+
+  /** Clears a tombstone: what it stood for has been released. */
+  clearTombstone(id) {
+    this.store.transaction((tx) => tx.delete(keys.tombstoneKey(id)));
   }
 
   /** Ids of all stored objects. */

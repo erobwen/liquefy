@@ -80,6 +80,19 @@ serves the protocol over WebSockets; `connectWebSocket(store, url)`, from
 `@liquefy/fountain/client/websocket`, connects a store, and connects it again
 when the connection is lost.
 
+`fountain.startWork()` runs the server's background work between the messages
+of clients: the collector, a few bounded steps at a time, and the release of
+what reclaimed objects owned outside the database, such as directories, several
+at once. Removing a thousand pictures is one write; their files go afterwards,
+and no client waits for the disk.
+
+Work that takes time is a job: a session method queues it with
+`fountain.enqueue(new Job(kind, fields))` and answers at once, and
+`fountain.startJobs({ handlers })` runs the queue, a bounded number at a time,
+outside transactions. `runProcess` runs an external program for a handler. A
+job is a stored object, so clients follow its state through their
+subscriptions, and what was running when the server stopped is queued again.
+
 [The demo](../fountain.demo#readme) is a board of cards edited live from several
 tabs, with each other's cursors: `npm run fountain:demo`.
 
@@ -98,8 +111,10 @@ time before each is built, are in [documents](documents):
 [the protocol](documents/protocol.md), with [its status](documents/protocol-status.md), and
 [the client store](documents/client-store.md),
 [presence](documents/presence.md),
-[code versions](documents/code-versions.md) and
-[the WebSocket transport](documents/websocket.md), here, on
+[code versions](documents/code-versions.md),
+[the WebSocket transport](documents/websocket.md),
+[background work](documents/background.md) and
+[jobs](documents/jobs.md), here, on
 [the data model](../deepwell/documents/data-model.md), which is Deepwell's. The storage and garbage collection layer
 was built first, in Aquifer, and is described in
 [its own documents](../aquifer/documents/persistent-garbage-collection.md).

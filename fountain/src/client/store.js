@@ -20,7 +20,7 @@
  * It depends on cascade.reactive and Deepwell's data model only, and runs in a browser.
  */
 
-import getWorld from "@liquefy/cascade.reactive";
+import { newWorld } from "@liquefy/cascade.reactive";
 import { createDataModel } from "@liquefy/deepwell/dataModel";
 
 const PROTOCOL = 1;
@@ -102,7 +102,8 @@ export class ClientStore {
     this.generation = recover !== null ? (recover.generation || 0) + 1 : 0; // how many reloads it has come through
     // Its own world, or one it is given: cascade.component's, so that components observe its
     // objects. One store to a world.
-    this.world = world !== null ? world : getWorld({ name: "fountain-client-" + (++stores) });
+    // A world of its own is a new one, which nothing else keeps: it goes when the store does.
+    this.world = world !== null ? world : newWorld({ name: "fountain-client-" + (++stores) });
     this.removeEventListener = this.world.onEvent((event) => this.noticeEvent(event));
     this.model = createDataModel(this.world);
     this.Synchronized = this.model.Synchronized;
@@ -126,6 +127,10 @@ export class ClientStore {
     this.model.registerClass(ClientSession, { name: "Fountain.Session" });
     this.model.registerClass(ClientConnection, { name: "Fountain.Connection" });
     this.model.registerClass(Presence, { name: "Fountain.Presence" });
+    // A job on the server (jobs.md), as a client sees it: its kind, its state, how far it is.
+    class Job extends this.model.Synchronized {}
+    this.model.registerClass(Job, { name: "Fountain.Job" });
+    this.Job = Job;
     this.User = User;
     this.SessionClass = ClientSession;
     this.Connection = ClientConnection;
@@ -161,7 +166,7 @@ export class ClientStore {
     this.resuming = new Set();
     this.errors = []; // what could not be applied, such as an unknown class (data model C4)
     this.refusals = []; // { tx, reason, at }: the client's refused transactions
-    this.world.onTransactionEnd(() => this.transactionEnded());
+    this.removeTransactionEndListener = this.world.onTransactionEnd(() => this.transactionEnded());
     this.recovered = null; // what the application kept across a reload, from saveState(local)
     if (recover !== null) this.recover(recover);
   }
@@ -236,6 +241,17 @@ export class ClientStore {
       for (const key of write.delete || []) delete object[unescapeKey(key)];
       for (const [key, value] of Object.entries(write.set || {})) object[unescapeKey(key)] = this.decode(value);
     }
+  }
+
+  /**
+   * Ends the store: it no longer listens to its world. For a store on a world it was given,
+   * which lives on; a store with a world of its own is gone when nothing refers to it.
+   */
+  close() {
+    this.removeEventListener();
+    this.removeTransactionEndListener();
+    this.send = null;
+    this.open = false;
   }
 
   /** The session object, once it has arrived: observable. */
@@ -722,7 +738,9 @@ export class ClientStore {
       try {
         entry = this.model.classByName(name);
       } catch (error) {
-        this.errors.push("Unknown class \"" + name + "\" of " + id + " (data model C4).");
+        // A record of a class this client does not have is an error (data model C4). A stub of
+        // one is not: it is what a reference to an object of a server-only class looks like.
+        if (className !== null) this.errors.push("Unknown class \"" + name + "\" of " + id + " (data model C4).");
       }
       target = Object.create(entry ? entry.Class.prototype : Object.prototype);
     }

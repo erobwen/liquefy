@@ -64,6 +64,13 @@ stored. A class with `static version` and `static migrations` has its older
 objects migrated as they are loaded, each in a transaction of its own;
 `well.completeMigrations()` finishes the rest in the background.
 
+An object can own something outside the store. A class with a static
+`release(fields, well)` has it called, in the background, for each of its
+objects that the collector reclaims; what is left to release survives a crash.
+`@liquefy/deepwell/files` has `Directory`, on that: an object that owns a
+directory under a root of the store's, deleted when the object is reclaimed
+([design](documents/design.md), section 9.5).
+
 **Indexes** (`src/indexes.js`, specified in [documents/indexes.md](documents/indexes.md)):
 a class that extends `Index` and defines `keyOf(member)` is a B-tree of
 persistent objects. `index.add(product)` files a member under its key; a write

@@ -26,6 +26,10 @@ the whole database:
 
 Stores: `MemoryStore`, and `LmdbStore` on [LMDB](https://github.com/kriszyp/lmdb-js).
 
+A `tombstone(id, fields)` hook is asked as each record is reclaimed, and what it
+returns is kept, in the same transaction, until it is cleared: how the layer
+above releases what an object stood for outside the database, such as a file.
+
 ```console
 npm test -w @liquefy/aquifer
 ```

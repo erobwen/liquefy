@@ -117,7 +117,17 @@ export class Well {
     this.suspendFlush = 0; // a migration is running: its changes are written when it is whole
     this.migrationScan = null; // the background pass that completes migrations
 
-    this.db = new Database({ store, options: options.aquifer || {}, onReclaimed: (ids) => this.reclaimed(ids) });
+    // External resources (design section 9.5): what is to be released, and how it went.
+    this.releasing = new Set(); // identities whose release is under way
+    this.releaseFailures = new Map(); // identity → { error, at }: tried again after a while
+    this.releaseRetry = options.releaseRetry ?? 5000;
+
+    this.db = new Database({
+      store,
+      options: options.aquifer || {},
+      onReclaimed: (ids) => this.reclaimed(ids),
+      tombstone: (id, record) => this.tombstoneFor(record),
+    });
     this.lastCommit = this.db.commit();
     this.direct++;
     this.root = this.objectFor(ROOT);
@@ -931,6 +941,89 @@ export class Well {
     }
   }
 
+  /*------------------------------------------------------------------
+   *  External resources (design section 9.5)
+   *-----------------------------------------------------------------*/
+
+  /**
+   * What is kept of a record that the collector deletes: for an object of a class with a static
+   * `release`, its class and its record, so that what it stood for outside the database can be
+   * released afterwards. Written by Aquifer in the transaction that deletes the record.
+   */
+  tombstoneFor(record) {
+    const name = record && record.$class;
+    if (typeof(name) !== "string") return undefined;
+    let entry;
+    try {
+      entry = this.model.classByName(name);
+    } catch (error) {
+      return undefined;
+    }
+    if (!entry || typeof(entry.Class.release) !== "function") return undefined;
+    const { $indexes, $dependents, ...kept } = record;
+    return { record: kept };
+  }
+
+  /** Whether anything is waiting to be released, or being released. */
+  hasReleases() {
+    return this.releasing.size > 0 || this.db.hasTombstones();
+  }
+
+  /**
+   * Releases the next external resource that is waiting, if any: calls the static
+   * `release(fields, well)` of its class, with the fields the object had when it was reclaimed,
+   * and clears its tombstone when that has finished. Returns a promise of the identity
+   * released, or null if nothing is waiting that is not under way already.
+   *
+   * `release` may take its time: it runs outside every transaction, and several can be under
+   * way at once. It must do no harm when called again for what is released already, since a
+   * crash after the work and before the tombstone is cleared makes it run again. If it throws,
+   * the tombstone stays, and it is tried again after a while (`options.releaseRetry`).
+   */
+  releaseNext() {
+    const now = Date.now();
+    let next = null;
+    for (const { id, value } of this.db.tombstones(this.releasing.size + this.releaseFailures.size + 1)) {
+      const failure = this.releaseFailures.get(id);
+      if (this.releasing.has(id) || (failure !== undefined && now - failure.at < this.releaseRetry)) continue;
+      next = { id, value };
+      break;
+    }
+    if (next === null) return null;
+    const { id, value } = next;
+    this.releasing.add(id);
+    const run = async () => {
+      const record = value.record;
+      const Class = this.model.classByName(record.$class).Class;
+      const fields = {};
+      for (const key of Object.keys(record)) {
+        if (key === "$class" || key === "$version") continue;
+        // References are not followed: what they named may be gone too.
+        fields[unescapeKey(key)] = this.model.decodeValue(record[key], { strong: () => null, weak: () => null });
+      }
+      await Class.release(fields, this);
+      this.db.clearTombstone(id);
+      this.releaseFailures.delete(id);
+      return id;
+    };
+    return run().catch((error) => {
+      this.releaseFailures.set(id, { error, at: Date.now() });
+      throw error;
+    }).finally(() => this.releasing.delete(id));
+  }
+
+  /** Releases everything that is waiting, one at a time. Returns how many were released. For tests and tools. */
+  async releaseAll() {
+    let released = 0;
+    for (;;) {
+      this.releaseFailures.clear();
+      const next = this.releaseNext();
+      if (next === null) return released;
+      await next;
+      released++;
+    }
+  }
+
   /** One step of an index's background work (indexes.md D3). True if a step was made. */
   indexStep() {
     this.direct++;
@@ -945,8 +1038,10 @@ export class Well {
    * Runs up to `steps` steps of background work, and reports how much is left: the collector's
    * work, migrations being completed, and the keys of indexes that are to be computed again.
    */
-  work(steps = 1) {
-    let done = this.db.collector.run(steps);
+  work(steps = 1, { flush = false } = {}) {
+    // With `flush`, cuts that are deferred are taken up without waiting for their time: for a
+    // store that is otherwise idle, where no later transaction would bring it.
+    let done = this.db.collector.run(steps, { flush });
     // Indexes that are stale get as many steps as the collector was offered.
     for (let step = 0; step < steps && this.indexStep(); step++) done++;
     // Migrations being completed get as many steps as the collector was offered.
@@ -958,7 +1053,7 @@ export class Well {
     const migrating = this.migrationScan !== null;
     const indexing = this.indexes.hasWork(this);
     const remaining = migrating || indexing || backlog.cohorts + backlog.items + backlog.structureTasks + backlog.deferrals > 0;
-    return { steps: done, remaining, pressure: false, backlog, migrating, indexing };
+    return { steps: done, remaining, pressure: false, backlog, migrating, indexing, releases: this.hasReleases() };
   }
 
   /** Runs background work until none is left, including deferred cuts that are not yet due. */

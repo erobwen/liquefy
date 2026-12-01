@@ -22,8 +22,9 @@ import { ChangeSet, ALL, recordReads, touches, makeDelivery, applyDelivery, clie
 import { isPart, withParts, wholeSelection } from "./selections.js";
 import { ServerConnection, PROTOCOL, classesDigest } from "./protocol.js";
 import { transactionClasses, AppliedTransaction, TempIdentity, AppliedByTx, TempsByClient, SpliceHistory } from "./transactions.js";
+import { Job, JobsBySequence, JobRunner, jobClasses, runProcess } from "./jobs.js";
 
-export { AuthenticationError, jwtVerifier, ChangeSet, ALL, applyDelivery, ServerConnection, PROTOCOL, classesDigest };
+export { AuthenticationError, jwtVerifier, ChangeSet, ALL, applyDelivery, ServerConnection, PROTOCOL, classesDigest, Job, runProcess };
 
 export class AuthorizationError extends Error {
   constructor(message) {
@@ -140,6 +141,8 @@ class FountainState extends Synchronized {
     this.tokens = new TokensByHash();
     this.applied = new AppliedByTx(); // the table of applied transactions (protocol section 10)
     this.temps = new TempsByClient();
+    this.jobs = new JobsBySequence(); // the jobs that are queued or running (jobs.md)
+    this.nextJob = 1;
   }
 }
 
@@ -435,7 +438,7 @@ export class Fountain {
       registerClasses({ "Fountain.User": User, "Fountain.Account": Account, "Fountain.Identity": Identity, "Fountain.Token": Token,
         "Fountain.AccountsByName": AccountsByName, "Fountain.IdentitiesBySubject": IdentitiesBySubject, "Fountain.TokensByHash": TokensByHash,
         "Fountain.State": FountainState, "Fountain.Session": Session, "Fountain.Connection": Connection, "Fountain.Presence": Presence,
-        ...transactionClasses });
+        ...transactionClasses, ...jobClasses });
       registered = true;
     }
     // The application's session class is registered like any class, under a name of its own.
@@ -498,6 +501,13 @@ export class Fountain {
         this.state.temps = new TempsByClient();
       });
     }
+    if (this.state.jobs === undefined) {
+      well.atomic(() => {
+        this.state.jobs = new JobsBySequence();
+        this.state.nextJob = 1;
+      });
+    }
+    this.jobRunner = null;
     // Writes from clients (protocol section 7): who is writing, the splices of positional
     // arrays since this Fountain started, and the arrays of refused transactions, by client.
     this.writingClient = null;
@@ -506,7 +516,140 @@ export class Fountain {
     this.removeCheck = well.checkWrites((write) => this.checkWrite(write));
   }
 
+  /*------------------------------------------------------------------
+   *  Background work (background.md)
+   *-----------------------------------------------------------------*/
+
+  /**
+   * Starts the background work of the server: the collector, indexes and migrations
+   * (Deepwell's `work`), a few steps at a time between the messages of clients, and the release
+   * of external resources, such as the directories of reclaimed objects, several at once.
+   *
+   *   steps     steps of work in one turn, before messages are let in again (8)
+   *   idle      milliseconds between turns when nothing is left to do (200)
+   *   releases  how many external resources are released at once (4)
+   *   onError   called with what went wrong in a step or a release
+   *
+   * Returns `{ stop(), settled() }`; `settled()` is a promise of the moment nothing is left to
+   * do. Stopped when the Fountain is closed.
+   */
+  startWork({ steps = 8, idle = 200, releases = 4, onError = () => {} } = {}) {
+    if (this.worker !== undefined && this.worker !== null) return this.worker;
+    const well = this.well;
+    let stopped = false;
+    let timer = null;
+    let underWay = 0;
+    let lastCommit = well.lastCommit;
+    let waiting = []; // resolvers of settled()
+    let remaining = true;
+
+    const settle = () => {
+      if (remaining || underWay > 0 || well.hasReleases()) return;
+      for (const resolve of waiting.splice(0)) resolve();
+    };
+    const release = () => {
+      while (!stopped && underWay < releases) {
+        let next;
+        try {
+          next = well.releaseNext();
+        } catch (error) {
+          onError(error);
+          return;
+        }
+        if (next === null) return;
+        underWay++;
+        next.catch(onError).finally(() => {
+          underWay--;
+          release();
+          settle();
+        });
+      }
+    };
+    const turn = () => {
+      timer = null;
+      if (stopped) return;
+      // A cut is deferred for a few transactions, in case what was cut is attached again. When
+      // no transaction has come since the last turn, there is nothing to wait for.
+      const quiet = well.lastCommit === lastCommit;
+      lastCommit = well.lastCommit;
+      try {
+        remaining = well.work(steps, { flush: quiet }).remaining;
+      } catch (error) {
+        remaining = false;
+        onError(error);
+      }
+      release();
+      settle();
+      // More to do: after the messages that are waiting. Nothing: after a while.
+      timer = remaining ? setTimeout(turn, 0) : setTimeout(turn, idle);
+      if (typeof(timer.unref) === "function") timer.unref();
+    };
+    this.worker = {
+      stop: () => {
+        stopped = true;
+        if (timer !== null) clearTimeout(timer);
+        timer = null;
+        this.worker = null;
+        for (const resolve of waiting.splice(0)) resolve();
+      },
+      /** A promise of the moment the collector has nothing left to do and nothing is being released. */
+      settled: () => new Promise((resolve) => {
+        if (stopped) return resolve();
+        waiting.push(resolve);
+        remaining = true; // not known until the next turn
+        if (timer !== null) clearTimeout(timer);
+        timer = setTimeout(turn, 0);
+      }),
+    };
+    timer = setTimeout(turn, 0);
+    if (typeof(timer.unref) === "function") timer.unref();
+    return this.worker;
+  }
+
+  /*------------------------------------------------------------------
+   *  Jobs (jobs.md)
+   *-----------------------------------------------------------------*/
+
+  /**
+   * Queues a job, in the transaction that is under way: it runs once that is stored, when its
+   * turn comes. Returns the job, for the object it works for to refer to.
+   */
+  enqueue(job) {
+    if (!(job instanceof Job)) throw new Error("enqueue() takes a Job.");
+    if (job.sequence !== null && job.sequence !== undefined) throw new Error("This job is queued already.");
+    return this.well.atomic(() => {
+      job.sequence = this.state.nextJob;
+      this.state.nextJob = job.sequence + 1;
+      job.state = "queued";
+      this.state.jobs.add(job);
+      return job;
+    });
+  }
+
+  /**
+   * Starts running jobs: `handlers` has an asynchronous function for each kind of job, called
+   * with the job and `{ signal, update, fountain, well }`; `concurrency` is how many run at
+   * once (4). Returns the runner: `{ settled(), cancel(job), stop() }`.
+   */
+  startJobs(options = {}) {
+    if (this.jobRunner !== null) return this.jobRunner;
+    this.jobRunner = new JobRunner(this, options);
+    return this.jobRunner;
+  }
+
+  /** Cancels a job that is queued or running. */
+  cancelJob(job) {
+    if (this.jobRunner !== null) return this.jobRunner.cancel(job);
+    if (job.state !== "queued") return;
+    this.well.atomic(() => {
+      job.state = "cancelled";
+      if (this.state.jobs.has(job)) this.state.jobs.delete(job);
+    });
+  }
+
   close() {
+    if (this.jobRunner) this.jobRunner.stop();
+    if (this.worker) this.worker.stop();
     for (const connection of [...this.connections]) connection.close();
     for (const view of [...this.views]) this.closeView(view);
     this.removeCheck();

@@ -263,3 +263,67 @@ describe("reading many objects in one call", function () {
     assert.equal(records.get(ROOT)[PINS_FIELD], undefined, "the root's reserved field is left out, as by get");
   });
 });
+
+describe("tombstones", function () {
+
+  it("are written as an object is reclaimed, with what the hook kept, and stay until cleared", function () {
+    const store = new MemoryStore();
+    const asked = [];
+    const db = new Database({
+      store,
+      tombstone: (id, fields) => {
+        asked.push(id);
+        return fields.path === undefined ? undefined : { path: fields.path };
+      },
+    });
+    let folder, plain, inner;
+    db.transaction((tx) => {
+      inner = tx.create({ path: "a/b" });
+      folder = tx.create({ path: "a", inner: ref(inner) });
+      plain = tx.create({ name: "no path" });
+      tx.set(ROOT, "folder", ref(folder));
+      tx.set(ROOT, "plain", ref(plain));
+    });
+    assert.deepEqual(db.tombstones(), []);
+    db.transaction((tx) => {
+      tx.delete(ROOT, "folder");
+      tx.delete(ROOT, "plain");
+    });
+    collectAll(db);
+    assert.deepEqual(asked.sort(), [folder, inner, plain].sort(), "asked about every reclaimed object");
+    assert.deepEqual(db.tombstones().map(({ id, value }) => [id, value.path]).sort(), [[folder, "a"], [inner, "a/b"]].sort());
+    assert.equal(db.get(folder), undefined);
+    assert.equal(db.hasTombstones(), true);
+    assertIntegrity(db);
+
+    // They are in the store: a database opened on it again still has them.
+    const again = new Database({ store });
+    assert.equal(again.tombstones(1).length, 1);
+    again.clearTombstone(folder);
+    again.clearTombstone(inner);
+    assert.deepEqual(again.tombstones(), []);
+    assert.equal(again.hasTombstones(), false);
+  });
+
+  it("are written for the objects of a region reclaimed whole", function () {
+    const paths = [];
+    const db = new Database({ tombstone: (id, fields) => (fields.path ? fields.path : undefined), options: { regionCap: 6 } });
+    let top;
+    db.transaction((tx) => {
+      top = tx.create({ path: "top" });
+      tx.set(ROOT, "top", ref(top));
+      for (let i = 0; i < 30; i++) {
+        const child = tx.create({ path: "c" + i });
+        tx.set(top, "c" + i, ref(child));
+        for (let j = 0; j < 3; j++) tx.set(child, "g" + j, ref(tx.create({ path: "c" + i + "/g" + j })));
+      }
+    });
+    collectAll(db);
+    db.transaction((tx) => tx.delete(ROOT, "top"));
+    collectAll(db);
+    for (const { value } of db.tombstones()) paths.push(value);
+    assert.equal(paths.length, 1 + 30 + 90, "one for every object that had a path");
+    assert.ok(db.collector.stats.regionsReclaimed > 0, "some were reclaimed as whole regions");
+    assertIntegrity(db);
+  });
+});

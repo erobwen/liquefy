@@ -6415,4 +6415,15 @@ export function getWorld(configuration) {
   return worlds[signature];
 }
 
+/**
+ * A new world that nobody else can get, and that getWorld() does not keep:
+ * it is gone, with everything in it, when nothing refers to it any longer.
+ * For a world that lives shorter than the program - one made for each of
+ * many stores, say, or for each test. getWorld() keeps every world it has
+ * made, by its configuration, for as long as the program runs.
+ */
+export function newWorld(configuration) {
+  return createWorld({...defaultConfiguration, ...(configuration || {})});
+}
+
 export default getWorld;

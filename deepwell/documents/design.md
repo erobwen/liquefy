@@ -132,6 +132,8 @@ The identity map must still give the same object for the same identity for as lo
 
 For that to work, the objects in memory must not hold each other strongly through their stored references. A field that holds one reference therefore stays an accessor for as long as it is not written: each read looks the object up in the identity map, and makes it from its record if it is not there. An object is kept in memory by a load that holds it, by a JavaScript variable, by a repeater that has read it, by an array that contains it (an array's elements are resolved when it is made), and by a field written in memory since it was loaded; by nothing else. When none of these holds it, it is unloaded, and made again from its record when it is next read. Its metadata goes with it.
 
+**Nothing is unloaded in the middle of a task.** JavaScript keeps the target of a `WeakRef` alive until the task that made it, or read it, has ended. Every object that a piece of synchronous code touches therefore stays in memory until that code returns to the event loop, however little refers to it. A loop that imports a hundred thousand objects in one go holds them all; the same loop, giving way between batches, holds a batch. It was measured (2026-12-01): a store opened, used and closed three hundred times in one task keeps all three hundred in memory, and with a pause between them, none. Long work on the server is therefore done in steps, as background work and jobs are.
+
 **Open.** Whether weak holding by the JavaScript engine is enough, or whether memory must also be bounded explicitly, by dropping the fields of unheld objects that have not been used for a while. The earlier attempts kept a list of the least recently used objects for this.
 
 ## 3.5 An object in memory whose record is reclaimed
@@ -499,11 +501,34 @@ const result = well.work(steps);   // { steps, remaining, pressure }
 
 **Pressure, in the rare case.** When `work` reports pressure, the program may stop taking new requests and call `work` until the pressure is gone. That is a decision for the program, which knows what stalling costs; Deepwell only reports.
 
-Used alone, Deepwell's application decides the ratio. Under Fountain, Fountain's main loop does (whitepaper section 2.6).
+Used alone, Deepwell's application decides the ratio. Under Fountain, Fountain's main loop does (whitepaper section 2.6): it is `fountain.startWork()`, described in [background work](../../fountain/documents/background.md).
+
+`work(steps, { flush: true })` also takes up cuts that the collector has deferred, without waiting for their time: for a store that is otherwise quiet, where no later transaction would bring it. The result also says whether external resources are waiting to be released (`releases`, section 9.5), which is work of another kind: asynchronous, and not done by `work`.
 
 **Open.** The defaults: the ratio, the backlog size that counts as pressure, and how memory is measured. To be set from measurements.
 
 ---
+
+## 9.5 External resources
+
+Some of what an application keeps cannot live in the store: files and directories that other programs work on ([whitepaper](../../fountain/whitepaper.md) section 8.19). An object in the store stands for such a resource, and the resource is released when the object is reclaimed.
+
+**A class with a static `release` owns something outside the store.** When the collector deletes the record of an object of such a class, Deepwell leaves a tombstone for it, through Aquifer, in the transaction that deletes it: the class and the record. Neither happens without the other.
+
+**Releasing is done afterwards, outside every transaction.** `well.releaseNext()` takes a tombstone that is not under way, calls `Class.release(fields, well)` with the fields the object had, and clears the tombstone when that has finished. `release` may take its time, and several may be under way at once. It must do no harm when run again for what is gone already: after a crash between the work and the clearing, it runs again. If it throws, the tombstone stays, and it is tried again after a while. `well.hasReleases()` says whether anything is left, and `work()` reports it.
+
+The object itself is not there when its resource is released, and may never have been in memory. `release` is therefore static, and is given the record's fields, with references read as `null`.
+
+**Directories.** `@liquefy/deepwell/files` (Node only) has the one class that is built: `Directory`, whose objects each stand for a directory under a root given to the store with `fileRoot(well, directory)`.
+
+- A Directory's path is chosen for it, by `files.directory(label)` or `files.inside(parent, label)`, so that no two objects stand for the same directory. The second makes a directory inside another's, with an owner of its own: it goes when its own object is reclaimed, and also when the directory around it does.
+- `files.ensure(object)` makes the directory on disk, and gives its absolute path, which is what an external program is handed.
+- A path that is not inside the root is refused, when it is asked for and when it is to be deleted.
+- `Directory` is the server's only. A client that holds an object referring to one has a stub of a class it does not know, which is not an error.
+
+*Verified by:* tests that remove one of an object's two directories and then the object; that stop the store between the collector's commit and the deletion, and open it again; that fail a deletion and try again; that run three deletions at once; and that try a path outside the root.
+
+**Not done.** A directory that was made on disk for an object that was never stored, because its transaction failed or the server stopped, has no owner and stays. It needs either a record of the intent, written first, or a sweep of the root against the Directory objects in the store. And a tombstone whose release can never succeed stays for ever, and is tried again and again; there is no way yet to give one up.
 
 # 10. Open questions
 

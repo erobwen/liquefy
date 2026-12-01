@@ -1541,13 +1541,17 @@ Where the content is stored, in the object store or in files beside it, is an im
 
 A client receives a whole selection before it uses any of it (section 3.4). For a document of tens of thousands of paragraphs that is slow.
 
-The model already has the means to avoid it: a selector that selects the outline, and further selectors for the parts, subscribed to as they are shown. What is missing is support for doing it smoothly: delivering a selection in order of priority, and letting code run on the part that has arrived, with the rest shown as loading through metadata (section 2.4).
+The model already has the means to avoid it: a selector that selects the outline, and further selectors for the parts, subscribed to as they are shown. A selector selects whole objects, so what is to be loaded later is kept in an object of its own, under the first: a picture's thumbnail, its details, its conversions. That is also what security is decided by.
+
+What is missing is support for doing it smoothly, and the proposal is a selection that is populated gradually. The server says of a selection that it is not yet whole, and sends it in parts: first the identities and classes of its members, as stubs, then their records, a bounded number at a time, between other messages. The client knows of every member from the start, and each has `loaded` in its metadata (section 2.4), false until its record has arrived, so that a user interface shows the whole list at once and lets its placeholders fill in as the wave of loading passes. The selection itself says when it is whole. Changes to members that have arrived are delivered as usual meanwhile; a member that changes before it has arrived is simply sent as it then is.
+
+Whether it is needed, and at what size, is to be measured with the test bench of section 8.19: a list of thousands of pictures.
 
 ## 8.19 External resources: files and folders outside the store
 
-*Status: proposed.*
+*Status: proposed; the core is built.* Directories owned by objects, deleted in the background as the collector reclaims them, with a record of what is left to delete that survives a crash, are implemented: in [Deepwell's design](../deepwell/documents/design.md), section 9.5, and [background work](documents/background.md). Programs outside the server are run as [jobs](documents/jobs.md). Files, the sweep for directories without an owner, and workers in other processes are not built.
 
-Some data cannot live in the object store. A tool that converts hundreds of books keeps each book unpacked in a folder, and each conversion's output in files, because the programs that do the work, written in other languages and run as separate processes, need real paths. A blob (section 8.17) whose content is kept in a file is the same case.
+Some data cannot live in the object store. A tool that converts thousands of pictures between formats keeps each picture's working files in a folder, and each conversion's output in files, because the programs that do the work, written in other languages and run as separate processes, need real paths. A blob (section 8.17) whose content is kept in a file is the same case.
 
 **Metadata in the store, bytes outside it**
 
@@ -1577,8 +1581,8 @@ What is alive is decided in one place, the object graph. A file is kept for exac
 
 **Open**
 
-- Whether the hook can read the record that is being reclaimed. It is given identities, and the proxy's path is in its record. The path may have to be recorded when the proxy is made, or the hook given the records.
-- Whether a folder's contents should be visible in the graph, each file an object, or only the folder as a whole. The first lets a client subscribe to a folder; the second costs nothing for a book of ten thousand files.
+- Settled: whether the hook can read the record that is being reclaimed. Aquifer asks the layer above as it deletes each record, with the record's fields, and writes what is to be kept of it, a tombstone, in the same transaction.
+- Whether a folder's contents should be visible in the graph, each file an object, or only the folder as a whole. The first lets a client subscribe to a folder; the second costs nothing for a folder of ten thousand files.
 - Moving and copying: a file that changes hands between proxies without being copied, and a copy that shares content until one side changes.
 
 ---

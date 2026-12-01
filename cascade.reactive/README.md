@@ -59,6 +59,11 @@ It is possible to create several instances of cascade.reactive, called worlds, e
 
 Calling getWorld multiple times with the same unique name given in the configuration, will return the same world object. Only the options given the first time will be considered. For consequtive calls with the same world name, the options will be ignored.
 
+getWorld keeps every world it has made for as long as the program runs. For a world that lives shorter than the program, one for each of many stores or for each test, use newWorld, which gives a world of your own that is gone when nothing refers to it any longer:
+
+    import { newWorld } from "@liquefy/cascade.reactive";
+    let mine = newWorld({ name: "mine" }); // never the same world twice, and not kept
+
 
 # Quick Example
 

@@ -19,6 +19,7 @@
   },
   "exports": {
     ".": "./src/index.js",
-    "./dataModel": "./src/dataModel.js"
+    "./dataModel": "./src/dataModel.js",
+    "./files": "./src/files.js"
   }
 }

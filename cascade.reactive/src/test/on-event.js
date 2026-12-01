@@ -1,4 +1,4 @@
-import { getWorld } from "../cascade.js";
+import { getWorld, newWorld } from "../cascade.js";
 import assert from "assert";
 
 // A world of its own, made without onEventGlobal: listeners are added afterwards.
@@ -36,5 +36,25 @@ describe("onEvent()", function () {
     assert.equal(events[0].object, object);
     assert.equal(events[0].oldValue, 1);
     assert.equal(events[0].newValue, 5);
+  });
+});
+
+describe("newWorld()", function () {
+
+  it("gives a world of its own each time, apart from those of getWorld()", function () {
+    const first = newWorld({ name: "same name" });
+    const second = newWorld({ name: "same name" });
+    assert.notEqual(first, second);
+    assert.notEqual(getWorld({ name: "same name" }), first);
+    assert.equal(getWorld({ name: "same name" }), getWorld({ name: "same name" }));
+    // They work, and do not see each other.
+    const object = first.observable({ a: 1 });
+    const seen = [];
+    second.onEvent((event) => seen.push(event));
+    let runs = 0;
+    first.repeat(() => { runs++; return object.a; });
+    object.a = 2;
+    assert.equal(runs, 2);
+    assert.deepEqual(seen, []);
   });
 });

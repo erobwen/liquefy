@@ -7,6 +7,11 @@
  * data and classes. The layout (fcose, which understands regions as compound nodes) runs only
  * when the graph's structure changed, starting from the current positions, so that stepping
  * through a timeline moves as little as possible.
+ *
+ * With `treeLayout`, the spanning tree is drawn as a strict tree, top to bottom from the root
+ * (view/treeLayout.js): its objects are fixed where the tree puts them, and the layout places
+ * only the rest, which floats around it. Subtrees cut from the root keep their shape, each
+ * child below its parent, and float as wholes.
  */
 
 import cytoscape from "cytoscape";
@@ -15,6 +20,7 @@ import { BubbleSetsPlugin } from "cytoscape-bubblesets";
 import { layers } from "cytoscape-layers";
 import { DOMNodeComponent } from "@liquefy/cascade.dom";
 import { cohortColor, colors } from "./colors.js";
+import { treeLayout, layoutSignature, LEVEL_GAP, SIBLING_GAP } from "../view/treeLayout.js";
 
 cytoscape.use(fcose);
 
@@ -89,6 +95,10 @@ const style = [
     },
   },
   { selector: "edge.tree", style: { width: 2.5, "line-color": colors.tree, "target-arrow-color": colors.tree } },
+  // In a tree layout, the tree's edges are straight lines, as in a drawn tree.
+  { selector: "edge.tree.strict", style: { "curve-style": "straight" } },
+  // Where a cut object used to hang: not an edge of the database, only of the picture.
+  { selector: "edge.former", style: { width: 1.5, "line-style": "dashed", "line-dash-pattern": [3, 4], "line-color": colors.tree, "target-arrow-color": colors.tree, "curve-style": "straight", opacity: 0.4 } },
   { selector: "edge.weak", style: { "line-style": "dotted", "line-color": colors.weak, "target-arrow-color": colors.weak } },
   { selector: "edge.flag", style: { width: 1.5, "line-style": "dashed", "line-color": colors.flag, "target-arrow-color": colors.flag, opacity: 0.8 } },
   { selector: "edge.flag.copied", style: { "line-style": "dotted", opacity: 0.45 } },
@@ -98,7 +108,7 @@ const style = [
 ];
 
 /** The Cytoscape elements for a view, as a Map from id to { group, data, classes }. */
-function elementsOf(view, { selected, showFlags, metaFlags, showWeak, cohortColors }) {
+function elementsOf(view, { selected, showFlags, metaFlags, showWeak, cohortColors, strictTree }) {
   const elements = new Map();
   const { highlight } = view;
   // A selected cluster, or the region of a selected object: only its flags are shown.
@@ -155,9 +165,14 @@ function elementsOf(view, { selected, showFlags, metaFlags, showWeak, cohortColo
       classes: classes.join(" "),
     });
   }
+  // Where cut objects used to hang: drawn with the tree layout, which they explain.
+  for (const edge of strictTree ? view.formerEdges ?? [] : []) {
+    elements.set(edge.id, { group: "edges", data: { id: edge.id, source: edge.source, target: edge.target, label: edge.label }, classes: "former" });
+  }
   for (const edge of view.edges) {
     if (edge.kind === "weak" && !showWeak) continue;
     const classes = [edge.kind];
+    if (strictTree && edge.kind === "tree") classes.push("strict");
     if (selected !== null && selectedCluster === null) classes.push(edge.source === selected || edge.target === selected ? "selected" : "dimmed");
     elements.set(edge.id, { group: "edges", data: { id: edge.id, source: edge.source, target: edge.target, label: edge.label }, classes: classes.join(" ") });
   }
@@ -173,7 +188,8 @@ function elementsOf(view, { selected, showFlags, metaFlags, showWeak, cohortColo
 }
 
 export class GraphView extends DOMNodeComponent {
-  setProperties({ view, recordingId, selected = null, onSelect = null, showFlags = true, metaFlags = false, showWeak = true, cohortColors = false, cohortOutlines = true, fitRequest = 0 }) {
+  setProperties({ view, recordingId, selected = null, onSelect = null, showFlags = true, metaFlags = false, showWeak = true, cohortColors = false, cohortOutlines = true, treeLayout = false, fitRequest = 0 }) {
+    this.treeLayout = treeLayout;
     this.cohortColors = cohortColors;
     this.cohortOutlines = cohortOutlines;
     this.view = view;
@@ -219,8 +235,15 @@ export class GraphView extends DOMNodeComponent {
     const { cy } = u;
     const fresh = u.recordingId !== this.recordingId;
     u.recordingId = this.recordingId;
-    const wanted = elementsOf(this.view, { selected: this.selected, showFlags: this.showFlags, metaFlags: this.metaFlags, showWeak: this.showWeak, cohortColors: this.cohortColors });
+    const wanted = elementsOf(this.view, { selected: this.selected, showFlags: this.showFlags, metaFlags: this.metaFlags, showWeak: this.showWeak, cohortColors: this.cohortColors, strictTree: this.treeLayout });
     let structureChanged = fresh;
+    // The tree, when it is drawn as one: a change of it, such as a new parent, is a change of
+    // the layout though no element came or went.
+    const tree = this.treeLayout ? treeLayout(this.view.objects) : null;
+    const signature = tree === null ? null : layoutSignature(tree);
+    if (signature !== u.treeSignature) structureChanged = true;
+    u.treeSignature = signature;
+    u.tree = tree;
 
     cy.batch(() => {
       if (fresh) {
@@ -324,7 +347,21 @@ export class GraphView extends DOMNodeComponent {
 
   runLayout(u, fresh) {
     u.layout?.stop();
+    // The tree's objects are fixed where the tree puts them; the layout places the rest.
+    const constraints = {};
+    if (u.tree !== null && u.tree !== undefined) {
+      const present = (id) => u.cy.getElementById(id).nonempty();
+      const fixed = [...u.tree.positions].filter(([id]) => present(id)).map(([nodeId, position]) => ({ nodeId, position: { ...position } }));
+      const hanging = u.tree.hanging.filter(({ top, bottom }) => present(top) && present(bottom)).map(({ top, bottom }) => ({ top, bottom, gap: LEVEL_GAP }));
+      // The children of an object that floats: on one line, in order.
+      const rows = u.tree.rows.map((row) => row.filter(present)).filter((row) => row.length > 1);
+      for (const row of rows) for (let i = 1; i < row.length; i++) hanging.push({ left: row[i - 1], right: row[i], gap: SIBLING_GAP });
+      if (fixed.length > 0) constraints.fixedNodeConstraint = fixed;
+      if (hanging.length > 0) constraints.relativePlacementConstraint = hanging;
+      if (rows.length > 0) constraints.alignmentConstraint = { horizontal: rows };
+    }
     u.layout = u.cy.layout({
+      ...constraints,
       name: "fcose",
       quality: fresh ? "proof" : "default",
       randomize: fresh,

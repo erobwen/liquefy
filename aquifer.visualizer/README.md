@@ -40,6 +40,12 @@ Every **frame** is one committed store transaction: a user transaction, or one c
   color until "Cohort colors" is turned on, which gives each cohort its own.
 - **Edges**: the spanning tree is bold, other strong references thin, weak references dotted,
   and entry flags between regions dashed orange.
+- **Tree layout** (on by default) draws the spanning tree as a strict tree, top to bottom from
+  the root, with every other edge across it. An object that the collector has cut from the tree
+  stays where it hung, with what hangs from it, joined to its former parent by a faint dashed
+  line, while the collector decides about it; the ghost of a reclaimed object stays in place
+  too. A step that gives an object a new tree parent shows as the object moving in the tree.
+  Turned off, the whole graph is laid out by force.
 - **This step's work**: the step's subject is yellow, records it read are blue, objects it wrote
   green. A region with a pending structure task has a dashed orange border.
 - The **side panel** has three tabs. **Step** says what the step did and why, lists every
@@ -71,6 +77,12 @@ scenario script ──► Recorder ──► Timeline (frames) ──► describ
   store's keys (`o/`, `g/`, `c/`, `r/`, `e/`, `s/`, ...), never the collector.
 - [GraphView](src/components/GraphView.js) owns a Cytoscape instance and diffs each frame into
   it. The fcose layout reruns only when the structure changed, starting from current positions.
+- [treeLayout](src/view/treeLayout.js) places the objects on the spanning tree, as a pure
+  function of the view. GraphView gives those positions to fcose as fixed, so that it places
+  only the rest; subtrees not under the root get constraints that keep each child below its
+  parent and siblings on a line.
+- [formerParents](src/view/formerParents.js) finds, from the recording, the last tree parent of
+  each object that has none now. It is for the picture only: the database does not keep it.
 - [scenarios](src/recording/scenarios.js) are short scripts against the database API, with
   captions. The random scenario replays the fuzzer's transactions for any seed.
 

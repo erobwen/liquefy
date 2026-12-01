@@ -167,6 +167,7 @@ function legend(view, cohortColors) {
     regionItem({ border: `1px dotted ${colors.regionBorder}`, opacity: 0.5 }, "deleted, still shown"),
     legendHeading("Edges"),
     edgeItem({ borderTop: `3px solid ${colors.tree}` }, "spanning tree"),
+    edgeItem({ borderTop: `2px dashed ${colors.tree}`, opacity: 0.4 }, "where a cut object hung (tree layout: it stays in place)"),
     edgeItem({ borderTop: `1px solid ${colors.edge}` }, "reference"),
     edgeItem({ borderTop: `2px dotted ${colors.weak}` }, "weak reference"),
     edgeItem({ borderTop: `2px dashed ${colors.flag}` }, "entry flag (regions)"),
@@ -234,6 +235,7 @@ export class VisualizerApp extends Component {
                 showWeak: model.showWeak,
                 cohortColors: model.cohortColors,
                 cohortOutlines: model.cohortOutlines,
+                treeLayout: model.treeLayout,
                 fitRequest: model.fitRequest,
               })
             : div({ style: { padding: "20px", color: colors.reclaimed } }, pre(text(model.error ?? "Nothing loaded"))),
@@ -472,6 +474,7 @@ export class VisualizerApp extends Component {
       checkbox({ label: "Cohort outlines", checked: model.cohortOutlines, onChange: callback("cohortOutlines", (checked) => { model.cohortOutlines = checked; }) }),
       checkbox({ label: "Cohort colors", checked: model.cohortColors, onChange: callback("cohortColors", (checked) => { model.cohortColors = checked; }) }),
       checkbox({ label: "Weak", checked: model.showWeak, onChange: callback("weak", (checked) => { model.showWeak = checked; }) }),
+      checkbox({ label: "Tree layout", checked: model.treeLayout, onChange: callback("treeLayout", (checked) => { model.treeLayout = checked; }) }),
       control("fit_screen", "Fit the graph", callback("fit", () => { model.fitRequest++; })),
     );
   }

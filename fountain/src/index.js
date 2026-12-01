@@ -572,16 +572,20 @@ export class Fountain {
       // no transaction has come since the last turn, there is nothing to wait for.
       const quiet = well.lastCommit === lastCommit;
       lastCommit = well.lastCommit;
+      let progressed = false;
       try {
-        remaining = well.work(steps, { flush: quiet }).remaining;
+        const result = well.work(steps, { flush: quiet });
+        remaining = result.remaining;
+        progressed = result.steps > 0;
       } catch (error) {
         remaining = false;
         onError(error);
       }
       release();
       settle();
-      // More to do: after the messages that are waiting. Nothing: after a while.
-      timer = remaining ? setTimeout(turn, 0) : setTimeout(turn, idle);
+      // More to do: after the messages that are waiting. Nothing to do now, such as a cut that
+      // is deferred and not yet due: after a while, as when nothing is left (B1).
+      timer = remaining && progressed ? setTimeout(turn, 0) : setTimeout(turn, idle);
       if (typeof(timer.unref) === "function") timer.unref();
     };
     this.worker = {
@@ -629,7 +633,9 @@ export class Fountain {
   /**
    * Starts running jobs: `handlers` has an asynchronous function for each kind of job, called
    * with the job and `{ signal, update, fountain, well }`; `concurrency` is how many run at
-   * once (4). Returns the runner: `{ settled(), cancel(job), stop() }`.
+   * once (4); `onChange(job, from, to)` is called in each transaction that changes a job's
+   * state after it was queued, for counts that clients see. Returns the runner:
+   * `{ settled(), cancel(job), stop() }`.
    */
   startJobs(options = {}) {
     if (this.jobRunner !== null) return this.jobRunner;

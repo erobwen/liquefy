@@ -143,11 +143,13 @@ describe("jobs", function () {
 
   it("runs jobs in the order they were queued, a bounded number at once", async function () {
     started(10);
+    const changes = [];
     const startedOrder = [];
     let running = 0;
     let most = 0;
     const runner = world.fountain.startJobs({
       concurrency: 3,
+      onChange: (job, from, to) => changes.push(from + ">" + to),
       handlers: {
         develop: async (job) => {
           startedOrder.push(job.target.name);
@@ -162,6 +164,8 @@ describe("jobs", function () {
     await runner.settled();
     assert.deepEqual(startedOrder, ["p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9"]);
     assert.equal(most, 3);
+    assert.equal(changes.filter((change) => change === "queued>running").length, 10, "told of each change of state");
+    assert.equal(changes.filter((change) => change === "running>done").length, 10);
     for (const picture of world.well.root.album.pictures) {
       assert.equal(picture.job.state, "done");
       assert.equal(picture.job.attempts, 1);

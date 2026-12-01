@@ -48,9 +48,13 @@ function inside(root, relative) {
 export class Directory extends Synchronized {
   static serverOnly = true;
 
-  constructor(path) {
+  constructor(path, parent = null) {
     super();
     this.path = path;
+    // The directory this one is inside, if any. The reference keeps that one's object, and so
+    // its directory, for as long as this one lives: a directory is never deleted from around
+    // one that is still in use.
+    this.parent = parent;
   }
 
   /** Called when a Directory has been reclaimed: deletes the directory. Deleting what is gone is no error. */
@@ -64,7 +68,10 @@ export class Directory extends Synchronized {
 registerClasses({ "Deepwell.Directory": Directory });
 
 const clean = (label) => String(label).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+/, "").slice(0, 60);
-const unique = (label) => (label ? clean(label) + "-" : "") + randomBytes(6).toString("hex");
+// A name that is never given twice: the label is for people, the random part is what makes it
+// unique (96 bits: no two alike among any number of directories a disk can hold). A path is
+// therefore never used again, also not while the directory that had it is still being deleted.
+const unique = (label) => (label ? clean(label) + "-" : "") + randomBytes(12).toString("hex");
 
 /**
  * Gives a store its file root: the directory under which its Directory objects live. Nothing
@@ -82,11 +89,12 @@ export function fileRoot(well, directory, { remove = (path) => rm(path, { recurs
       return new Directory(unique(label));
     },
     /**
-     * A new Directory object for a directory inside another's. It has an owner of its own: it
-     * goes when its object is reclaimed, and also when the directory around it does.
+     * A new Directory object for a directory inside another's. It has an owner of its own, and
+     * goes when its object is reclaimed. It refers to the directory around it, which therefore
+     * stays for as long as this one does: the outer one goes last, or both go together.
      */
     inside(parent, label = "") {
-      return new Directory(parent.path + "/" + unique(label));
+      return new Directory(parent.path + "/" + unique(label), parent);
     },
     /** The absolute path of a Directory object. */
     pathOf(object) {

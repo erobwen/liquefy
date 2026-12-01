@@ -89,6 +89,36 @@ describe("directories owned by objects", function () {
     assert.deepEqual(checkIntegrity(store), []);
   });
 
+  it("keeps the directory around one that is still in use", async function () {
+    const picture = hung("one");
+    const work = files.pathOf(picture.work);
+    const preview = files.pathOf(picture.preview);
+    // Something else comes to refer to the inner directory, and the picture goes.
+    well.atomic(() => {
+      well.root.kept = picture.preview;
+      delete well.root.one;
+    });
+    well.workUntilIdle();
+    assert.equal(await well.releaseAll(), 0, "nothing is released: the inner one is in use, and keeps the outer");
+    assert.ok(existsSync(join(preview, "thumbnail.bmp")));
+    assert.ok(existsSync(work));
+    // When the inner one goes too, both do.
+    well.atomic(() => { delete well.root.kept; });
+    well.workUntilIdle();
+    assert.equal(await well.releaseAll(), 2);
+    assert.ok(!existsSync(work));
+    assert.deepEqual(readdirSync(files.root), []);
+  });
+
+  it("never gives a path twice", function () {
+    const paths = new Set();
+    for (let i = 0; i < 2000; i++) paths.add(files.directory("same").path);
+    assert.equal(paths.size, 2000);
+    const outer = files.directory("outer");
+    assert.ok(files.inside(outer, "in").path !== files.inside(outer, "in").path);
+    assert.equal(files.inside(outer, "in").parent, outer);
+  });
+
   it("releases after a crash what was reclaimed before it", async function () {
     const picture = hung("one");
     const work = files.pathOf(picture.work);

@@ -1,0 +1,96 @@
+# Pictures
+
+A picture library on the whole liquefy stack: thousands of pictures, imported from a directory of
+originals, previewed and converted between formats by an external program, with every client
+following the work as it goes. It is the example application of
+[the guide](../documents/full-stack-guide.md), and the test bench of
+[the Fountain whitepaper](../fountain/whitepaper.md), section 8.19.
+
+```console
+npm run fountain:pictures
+```
+
+Open http://localhost:5191, and sign in as `ann`, `ben` or `cy`. Import the originals (three
+hundred are made the first time, in `originals`), open a page, select pictures by clicking them,
+and make previews or convert them. Click a picture's name to see everything converted from it,
+and convert a conversion further. Open a second tab as someone else: it shows the same work, as it
+happens. Remove pictures: they are gone at once, in every tab, and their files go in the
+background.
+
+The database is on LMDB, in `data`; remove the directory to start over. `DELAY` makes each
+conversion take at least that many milliseconds (300 by default), `CONCURRENCY` sets how many run
+at once (4).
+
+## How it is made
+
+- `shared/classes.js` - the model, the same on both sides: a library of pages of up to a hundred
+  pictures, pictures and conversions (both nodes, each owning a work directory), thumbnails, and
+  the counts every client shows. And the selectors: the library, a page's thumbnails, and one
+  node with everything converted from it.
+- `server.js` - the session's methods, each answered at once (import, preview, convert, remove,
+  drop a preview, cancel), and the job handlers that do the work with the converter.
+- `converter/` - the external program: `convert.js` reads one picture (BMP, PPM or PGM) and
+  writes one result into an output directory, as a real converter would; `generate.js` makes the
+  originals, one in a hundred broken.
+- `src/state.js` - the client store on Cascade's world, and the subscriptions, which follow what
+  the page shows.
+- `src/loading.js` - the loading wrapper that every view of a shared object goes through.
+- `src/App.js` - the page.
+
+What it does not have: no API routes, no serialization, no deletion code, no polling, no cache.
+
+## Measuring
+
+```console
+npm run bench -w @liquefy/fountain.pictures -- --pictures=1000 --previews=300
+```
+
+runs the server in a process of its own, on LMDB, and measures from other connections how long
+the server takes to answer while it imports, makes previews and removes everything, how long a
+client is busy with one message, and how long a client that arrives later waits for the whole
+library.
+
+### What it has found (2026-12-01)
+
+On a laptop with performance and efficiency cores, where timings vary by up to two times between
+runs. At 1,000 pictures:
+
+| | |
+|---|---|
+| a new client: the whole library | 0.3 s, 0.4 MB, the longest message 110 ms to apply |
+| 300 previews, 8 at once | 16.5 s; the server answers in 78 ms (median), 330 ms at most |
+| removing all, 100 at a time | answered in 3.7 s; the slowest call 770 ms |
+| deleting the 300 directories, 20 ms each | in the background; the server answers in 6 ms meanwhile |
+
+Clients never freeze: no message took them more than 110 ms. The server does, while it works:
+it should answer in milliseconds. Found so far, measured in one process without disk, converters
+or network:
+
+- **Fixed: every selection was walked once for each object a transaction changed.** A rule that
+  ran again settled its selection at once. Now a selection is settled once, at the end of the
+  transaction, and not at all when a rule that ran again gives what it gave before, which is what
+  most changes are. A call that gives 100 pictures a job, with 5,000 pictures and two clients:
+  from 2.1 s to 0.5 s. One changed field: from 26 ms to 4 ms.
+- **Fixed: the background loop spun** on empty collector transactions while a deferred cut was
+  not yet due ([background work](../fountain/documents/background.md), B1).
+- **Open: removing is slow, and slower the larger the library.** A call that removes 100
+  pictures takes 0.9 s with 1,000 pictures and 10 s with 5,000. Each picture cut from the tree
+  makes Aquifer's collector look for another referrer (`quickSwap`), which reads every edge of the
+  picture's region and of every region flagged on it, and filters them by target. An index of the
+  edges ordered by target, within each region, would make that read only the edges into the
+  picture.
+- **Open: each transaction waits for the disk.** LMDB's commits are synchronous and durable;
+  without flushing to disk, the server's answers are about twice as fast. Committing
+  asynchronously, or grouping commits, is a question for the store.
+- **Open: a selection is still walked whole when what a rule selects does change**, as when a
+  hundred pictures are given jobs. That is linear in the size of the selection, once per
+  transaction.
+- **Open: subscribing pins every object selected**, and the pins are kept in 64 records that are
+  rewritten as they grow: a subscription of 5,000 objects writes them over and over.
+
+```console
+npm test -w @liquefy/fountain.pictures
+```
+
+imports, previews, converts, chains conversions, fails on a broken picture, removes, and lets a
+preview go, against a running server, with a client over a WebSocket.

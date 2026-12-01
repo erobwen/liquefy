@@ -106,6 +106,7 @@ export class Well {
     // stood in for. With it, a reference is followed only to what is in memory.
     this.wait = options.wait || null;
     this.inRule = 0; // a rule is running: a reference to what is not in memory reads as a stub
+    this.pendingSettles = new Set(); // selections to settle at the end of the transaction under way
     this.direct = 0; // a read that may go to the store though the store waits
     this.arrived = new Map(); // identity → record, of what a read brought and is being made
     this.gone = new Set(); // identities asked for that have no record
@@ -481,6 +482,9 @@ export class Well {
    * Aquifer transaction.
    */
   flush() {
+    // Selections whose rules ran again in this transaction are brought up to date first, each
+    // once, before what changed is stored and their changes are reported (ruleLoad.js).
+    this.settleLoads();
     if (this.suspendFlush > 0) return;
     const migration = this.migrating > 0;
 
@@ -781,6 +785,15 @@ export class Well {
     }
     this.flush();
     return result;
+  }
+
+  /** Settles the selections that asked for it, until none is left: settling one may change another. */
+  settleLoads() {
+    while (this.pendingSettles.size > 0) {
+      const loads = [...this.pendingSettles];
+      this.pendingSettles.clear();
+      for (const load of loads) load.settle();
+    }
   }
 
   /** Calls `listener({ commit, created, changed, events })` after each commit. Returns a remover. */

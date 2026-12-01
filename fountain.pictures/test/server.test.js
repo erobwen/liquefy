@@ -1,0 +1,152 @@
+import assert from "assert";
+import { mkdtempSync, rmSync, existsSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createClientStore } from "@liquefy/fountain/client";
+import { connectWebSocket } from "@liquefy/fountain/client/websocket";
+import { startServer, PASSWORD } from "../server.js";
+import { defineClasses, CODE } from "../shared/classes.js";
+import { generateOriginals } from "../converter/generate.js";
+
+/** Waits until `condition()` is true, or fails after a while. */
+async function until(condition, what, ms = 15000) {
+  const end = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > end) throw new Error("Timed out waiting for " + what + ".");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+describe("the picture library", function () {
+  this.timeout(60000);
+  let base;
+  let server;
+  let client;
+
+  before(async function () {
+    base = mkdtempSync(join(tmpdir(), "pictures-test-"));
+    generateOriginals(join(base, "originals"), 120); // the hundredth is broken
+    server = await startServer({ port: 0, vite: false, originals: join(base, "originals") });
+    const store = createClientStore({ code: CODE });
+    store.registerClasses(defineClasses(store));
+    const transport = connectWebSocket(store, "ws://127.0.0.1:" + server.port + "/fountain", { minDelay: 20 });
+    await until(() => store.session !== null, "the session");
+    store.token = await store.session.signIn("ann", PASSWORD);
+    await until(() => store.session.home, "the library");
+    let arrived = false;
+    store.subscribe(store.session.home, "library", () => { arrived = true; });
+    await until(() => arrived, "the library's selection");
+    client = { store, transport, library: store.session.home };
+  });
+
+  after(async function () {
+    client.transport.close();
+    await server.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  const pictures = () => client.library.pages.flatMap((page) => [...page.pictures]);
+  const named = (name) => pictures().find((picture) => picture.name === name);
+
+  it("imports the originals, a page at a time, and every client sees them arrive", async function () {
+    const counts = [];
+    client.store.world.repeat(() => counts.push(client.library.stats.pictures));
+    assert.equal(await client.store.session.importOriginals(), true);
+    await until(() => client.library.stats.pictures === 120 && pictures().length === 120, "the import");
+    assert.equal(client.library.pages.length, 2);
+    assert.equal(client.library.pages[0].pictures.length, 100);
+    assert.ok(counts.includes(100) && counts.at(-1) === 120, "the count grew as pages were added: " + counts.join(","));
+    await until(() => client.library.importJob.state === "done", "the import job to end");
+    const broken = named("valley-00099");
+    assert.equal(broken.broken, true);
+    assert.equal(named("harbour-00000").format, "bmp");
+    assert.ok(named("meadow-00001").width >= 64);
+    // Each picture owns a work directory: an object, a stub on the client, made on disk when needed.
+    assert.ok(named("harbour-00000").work !== null);
+  });
+
+  it("makes previews, and a page's thumbnails arrive when the page is subscribed to", async function () {
+    const first = client.library.pages[0];
+    const three = [...first.pictures].slice(0, 3);
+    assert.equal(await client.store.session.preview(...three), 3);
+    assert.ok(three.every((picture) => picture.job.state === "queued" || picture.job.state === "running"), "at once: queued");
+    await until(() => three.every((picture) => picture.job.state === "done"), "the previews");
+    assert.ok(three[0].thumbnail !== null);
+    assert.equal(client.store.world.meta(three[0].thumbnail).sync.loaded, "unloaded", "not loaded until the page is shown");
+    let shown = false;
+    const subscription = client.store.subscribe(first, "thumbnails", () => { shown = true; });
+    await until(() => shown, "the page's thumbnails");
+    const thumbnail = three[0].thumbnail;
+    assert.equal(client.store.world.meta(thumbnail).sync.loaded, "loaded");
+    assert.ok(thumbnail.data instanceof Uint8Array && thumbnail.data[0] === 0x42 && thumbnail.data[1] === 0x4d, "a BMP");
+    assert.ok(thumbnail.width <= 32 && thumbnail.height <= 32);
+    subscription.release();
+  });
+
+  it("converts at once into a new conversion, which fills in, and can be converted further", async function () {
+    const picture = named("lantern-00002");
+    const node = client.store.subscribe(picture, "node");
+    assert.equal(await client.store.session.convert("ppm", "gray", picture), 1);
+    const conversion = picture.conversions[0];
+    assert.equal(conversion.format, "ppm");
+    assert.equal(conversion.operation, "gray");
+    assert.equal(conversion.file, null, "the conversion is there before its result");
+    await until(() => conversion.job && conversion.job.state === "done", "the conversion");
+    await until(() => conversion.thumbnail && client.store.world.meta(conversion.thumbnail).sync.loaded === "loaded", "its thumbnail");
+    assert.equal(conversion.file, "result.ppm");
+    assert.equal(conversion.width, picture.width);
+
+    // A conversion of a conversion: its directory is inside its source's.
+    assert.equal(await client.store.session.convert("bmp", "half", conversion), 1);
+    const second = conversion.conversions[0];
+    await until(() => second.job && second.job.state === "done", "the second conversion");
+    assert.equal(second.width, Math.max(1, picture.width >> 1));
+    const serverPicture = server.well.root.library.pages[0].pictures.find((each) => each.name === "lantern-00002");
+    const secondDirectory = server.files.pathOf(serverPicture.conversions[0].conversions[0].work);
+    assert.ok(secondDirectory.startsWith(server.files.pathOf(serverPicture.conversions[0].work)));
+    assert.ok(existsSync(join(secondDirectory, "result.bmp")));
+    node.release();
+  });
+
+  it("fails the conversion of a broken picture, and counts it", async function () {
+    const broken = named("valley-00099");
+    const node = client.store.subscribe(broken, "node"); // a conversion is a stub until it is subscribed to
+    const failedBefore = client.library.stats.failed;
+    await client.store.session.convert("bmp", "none", broken);
+    const conversion = broken.conversions[0];
+    await until(() => conversion.job && conversion.job.state === "failed", "the failure");
+    assert.match(conversion.job.error, /too short/);
+    assert.equal(client.library.stats.failed, failedBefore + 1);
+    node.release();
+  });
+
+  it("removes at once, and deletes what was removed in the background", async function () {
+    const picture = named("lantern-00002");
+    const serverPicture = server.well.root.library.pages[0].pictures.find((each) => each.name === "lantern-00002");
+    const work = server.files.pathOf(serverPicture.work);
+    assert.ok(existsSync(work));
+    const others = readdirSync(server.files.root).length;
+    const before = client.library.stats.pictures;
+    assert.equal(await client.store.session.remove(picture), 1);
+    assert.equal(named("lantern-00002"), undefined, "gone from the client at once");
+    assert.equal(client.library.stats.pictures, before - 1);
+    await server.work.settled();
+    assert.ok(!existsSync(work), "its directory, with its conversions', is deleted");
+    assert.equal(readdirSync(server.files.root).length, others - 1, "and nothing else");
+  });
+
+  it("lets a preview go, and keeps the picture", async function () {
+    const picture = client.library.pages[0].pictures[0]; // previewed above
+    const serverPicture = server.well.root.library.pages[0].pictures[0];
+    const preview = server.files.pathOf(serverPicture.preview);
+    assert.ok(existsSync(join(preview, "full.bmp")));
+    await client.store.session.dropPreview(picture);
+    assert.equal(picture.thumbnail, null);
+    await server.work.settled();
+    assert.ok(!existsSync(preview));
+    assert.ok(existsSync(server.files.pathOf(serverPicture.work)));
+    assert.deepEqual(client.store.errors, []);
+    const stats = client.library.stats;
+    assert.equal(stats.queued + stats.running, 0);
+  });
+});

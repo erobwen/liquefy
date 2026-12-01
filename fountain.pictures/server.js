@@ -1,0 +1,339 @@
+/**
+ * The picture library's server: a Fountain with a library of pictures imported from a directory
+ * of originals, converted between formats by an external program, run as jobs. It serves the
+ * protocol over WebSockets at /fountain and, in development, the page through Vite, on one port.
+ *
+ *   npm start -w @liquefy/fountain.pictures      → http://localhost:5191
+ *
+ * Environment: PORT, DATA (the database and the work directories; ./data), ORIGINALS (the
+ * pictures to import; ./originals, made with 300 pictures if it is missing), DELAY (how long
+ * each conversion takes at least, in milliseconds), CONCURRENCY (conversions at once), VITE=0 (serve
+ * the protocol only), REMOVE_DELAY (milliseconds added to deleting each directory: a slow disk).
+ */
+
+import { createServer } from "node:http";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { openSync, readSync, closeSync, readdirSync, readFileSync, mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { MemoryStore } from "@liquefy/aquifer";
+import { LmdbStore } from "@liquefy/aquifer/src/store/LmdbStore.js";
+import { open, registerClasses, Synchronized, synchronized } from "@liquefy/deepwell";
+import { fileRoot } from "@liquefy/deepwell/files";
+import { createFountain, Session, Job, runProcess, RemoteError } from "@liquefy/fountain";
+import { serveWebSockets } from "@liquefy/fountain/websocket";
+import { defineClasses, selectors, CODE, FORMATS, OPERATIONS, PAGE_SIZE } from "./shared/classes.js";
+import { infoOf } from "./converter/images.js";
+import { generateOriginals } from "./converter/generate.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const CONVERTER = join(here, "converter", "convert.js");
+
+const classes = defineClasses({ Synchronized, synchronized });
+registerClasses(classes);
+const { PicturesLibrary: Library, PicturesPage: Page, PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail } = classes;
+
+export const USERS = ["ann", "ben", "cy"];
+export const PASSWORD = "pictures";
+
+/** What a running server knows besides its database: where the files are, and how to convert. */
+const contexts = new WeakMap(); // fountain → { files, originals, delay }
+
+/**
+ * The session: every method here is a remote method. Each is answered at once: it changes the
+ * shared objects and queues jobs, and the work is done afterwards (guide, section 2.2).
+ */
+class PicturesSession extends Session {
+  signedIn() {
+    this.home = this.fountain.well.root.library;
+    // The user's name, on the session that every client of it holds: the user object itself is
+    // in no selection, and would be a stub (guide, section 2.3).
+    this.userName = this.user.name;
+  }
+
+  get library() {
+    return this.fountain.well.root.library;
+  }
+
+  /** Imports what is new among the originals: one job, which adds pictures a page at a time. */
+  importOriginals() {
+    signedInOnly(this);
+    const library = this.library;
+    if (library.importJob && (library.importJob.state === "queued" || library.importJob.state === "running")) return false;
+    library.importJob = this.fountain.enqueue(new Job("import", { target: library, progress: 0 }));
+    library.stats.queued++;
+    return true;
+  }
+
+  /** Makes a preview of each picture: the picture decoded, and its thumbnail, in a directory inside its work directory. */
+  preview(...nodes) {
+    signedInOnly(this);
+    const { files } = contexts.get(this.fountain);
+    let queued = 0;
+    for (const node of nodes) {
+      if (!(node instanceof Picture) || busy(node)) continue;
+      if (node.preview === null) node.preview = files.inside(node.work, "preview");
+      node.job = this.fountain.enqueue(new Job("preview", { target: node }));
+      this.library.stats.queued++;
+      queued++;
+    }
+    return queued;
+  }
+
+  /** Converts each node to a format, with an operation: a new conversion under it, at once, and a job that fills it in. */
+  convert(format, operation, ...nodes) {
+    signedInOnly(this);
+    if (!FORMATS.includes(format)) throw new RemoteError("No format \"" + format + "\".");
+    if (!OPERATIONS.includes(operation)) throw new RemoteError("No operation \"" + operation + "\".");
+    const { files } = contexts.get(this.fountain);
+    let queued = 0;
+    for (const node of nodes) {
+      // A conversion is converted further once its own result is there.
+      if (node instanceof Conversion && node.file === null) continue;
+      if (!(node instanceof Picture) && !(node instanceof Conversion)) continue;
+      const conversion = new Conversion(node, format, operation);
+      conversion.work = files.inside(node.work, format + "-" + operation);
+      node.conversions.push(conversion);
+      conversion.job = this.fountain.enqueue(new Job("convert", { target: conversion }));
+      this.library.stats.queued++;
+      queued++;
+    }
+    return queued;
+  }
+
+  /**
+   * Removes pictures and conversions: each is taken out of where it is, and that is all. What it
+   * owned, its conversions, thumbnails and directories, goes in the background (guide, section 2.1).
+   */
+  remove(...nodes) {
+    signedInOnly(this);
+    let removed = 0;
+    for (const node of nodes) {
+      const list = node instanceof Picture ? node.page.pictures : node instanceof Conversion ? node.source.conversions : null;
+      const at = list === null ? -1 : list.indexOf(node);
+      if (at === -1) continue;
+      list.splice(at, 1);
+      if (node instanceof Picture) this.library.stats.pictures--;
+      removed++;
+    }
+    return removed;
+  }
+
+  /** Lets the previews of pictures go: their directories are deleted in the background, the pictures stay. */
+  dropPreview(...nodes) {
+    signedInOnly(this);
+    for (const node of nodes) {
+      if (!(node instanceof Picture) || busy(node)) continue;
+      node.preview = null;
+      node.thumbnail = null;
+    }
+  }
+
+  /** Cancels the jobs of nodes. */
+  cancel(...nodes) {
+    signedInOnly(this);
+    for (const node of nodes) if (node.job && busy(node)) this.fountain.cancelJob(node.job);
+  }
+}
+
+/** Not a method: every method of the session class is one that clients can call. */
+function signedInOnly(session) {
+  if (session.user === null) throw new RemoteError("Sign in first.");
+}
+
+const busy = (node) => node.job !== null && (node.job.state === "queued" || node.job.state === "running");
+
+/** Counts of jobs, kept in the stats that every client shows, in the transaction that changes each job. */
+function countJob(stats, from, to) {
+  if (from === "queued" || from === "running") stats[from]--;
+  if (to === "queued" || to === "running" || to === "done" || to === "failed") stats[to]++;
+}
+
+/** The format and size of a picture, from the first bytes of its file. */
+function headerOf(path) {
+  const handle = openSync(path, "r");
+  try {
+    const buffer = Buffer.alloc(256);
+    const length = readSync(handle, buffer, 0, buffer.length, 0);
+    return infoOf(buffer.subarray(0, length));
+  } finally {
+    closeSync(handle);
+  }
+}
+
+const pause = () => new Promise((resolve) => setImmediate(resolve));
+
+/** Runs the converter, and gives what it printed: { file, width, height, bytes }. */
+async function convert(input, output, format, operation, { name = "result", delay = 0, signal } = {}) {
+  const { stdout } = await runProcess(process.execPath, [CONVERTER, input, output, format, operation, "--name=" + name, "--delay=" + delay], { signal, timeout: 60000 });
+  return JSON.parse(stdout.trim().split("\n").pop());
+}
+
+/** The job handlers. Each runs outside transactions, and writes what it finds as it goes (jobs.md). */
+function handlersFor(fountain) {
+  const context = contexts.get(fountain);
+  const { files, originals } = context;
+  const inputOf = (node) => (node instanceof Picture ? join(originals, node.original) : join(files.pathOf(node.work), node.file));
+
+  return {
+    /** Adds the originals not yet imported, in order of their names, a page at a time. */
+    import: async (job, { update }) => {
+      const library = job.target;
+      const names = readdirSync(originals).filter((name) => !name.startsWith(".")).sort();
+      while (library.imported < names.length) {
+        const batch = names.slice(library.imported, library.imported + PAGE_SIZE);
+        const found = batch.map((name) => {
+          try {
+            return { name, ...headerOf(join(originals, name)) };
+          } catch (error) {
+            return { name, format: name.split(".").pop(), broken: true };
+          }
+        });
+        update(() => {
+          for (const each of found) {
+            let page = library.pages[library.pages.length - 1];
+            if (page === undefined || page.pictures.length >= PAGE_SIZE) {
+              page = new Page(library.pages.length + 1);
+              library.pages.push(page);
+            }
+            const picture = new Picture(each.name.replace(/\.[^.]+$/, ""), each.name, page, each.format);
+            picture.width = each.width ?? null;
+            picture.height = each.height ?? null;
+            picture.broken = each.broken === true;
+            picture.work = files.directory(picture.name);
+            page.pictures.push(picture);
+          }
+          library.imported += found.length;
+          library.stats.pictures += found.length;
+          job.progress = library.imported / names.length;
+        });
+        await pause(); // give way between pages (guide, section 2.7)
+      }
+    },
+
+    /** Decodes a picture into its preview directory, and makes its thumbnail from it. */
+    preview: async (job, { signal, update }) => {
+      const picture = job.target;
+      const directory = picture.preview;
+      if (directory === null) return;
+      const output = files.ensure(directory);
+      await convert(inputOf(picture), output, "bmp", "none", { name: "full", delay: context.delay, signal });
+      update(() => { job.progress = 0.5; });
+      const thumb = await convert(join(output, "full.bmp"), output, "bmp", "thumb", { name: "thumb", signal });
+      const data = new Uint8Array(readFileSync(join(output, thumb.file)));
+      update(() => {
+        // Let go of meanwhile: the thumbnail is not wanted any more.
+        if (picture.preview !== directory) return;
+        picture.thumbnail = new Thumbnail(data, thumb.width, thumb.height);
+      });
+    },
+
+    /** Converts, into the conversion's work directory, and makes the result's thumbnail. */
+    convert: async (job, { signal, update }) => {
+      const conversion = job.target;
+      const output = files.ensure(conversion.work);
+      const result = await convert(inputOf(conversion.source), output, conversion.format, conversion.operation, { delay: context.delay, signal });
+      update(() => {
+        job.progress = 0.5;
+        conversion.file = result.file;
+        conversion.width = result.width;
+        conversion.height = result.height;
+        conversion.bytes = result.bytes;
+      });
+      const thumb = await convert(join(output, result.file), output, "bmp", "thumb", { name: "thumb", signal });
+      const data = new Uint8Array(readFileSync(join(output, thumb.file)));
+      update(() => { conversion.thumbnail = new Thumbnail(data, thumb.width, thumb.height); });
+    },
+  };
+}
+
+/**
+ * Starts a server. `data` is a directory for the database and the work directories, or null for
+ * a database in memory and work directories in a temporary directory; `vite: false` serves the
+ * protocol only; `remove` replaces how directories are deleted, for measuring a slow disk.
+ */
+export async function startServer({ port = 5191, vite = true, data = null, originals, delay = 0, concurrency = 4, remove, heartbeat, lmdb = {}, log = () => {} } = {}) {
+  const store = data === null ? new MemoryStore() : new LmdbStore(join(data, "db"), lmdb);
+  const well = open({ store });
+  const files = fileRoot(well, data === null ? mkdtempSync(join(tmpdir(), "pictures-work-")) : join(data, "work"), remove ? { remove } : {});
+  const fountain = createFountain({ well, Session: PicturesSession, superUser: { name: "admin", password: PASSWORD }, code: CODE });
+  contexts.set(fountain, { files, originals, delay });
+  for (const [name, rules] of Object.entries(selectors)) fountain.registerSelector(name, rules);
+
+  if (well.root.library === undefined) {
+    const admin = fountain.sessionFor(fountain.superUser);
+    for (const name of USERS) fountain.call(admin, "createUser", [{ name, password: PASSWORD }]);
+    well.atomic(() => { well.root.library = new Library("Pictures"); });
+  }
+
+  const report = (error) => log(error && error.message ? error.message : String(error));
+  const work = fountain.startWork({ onError: report });
+  const jobs = fountain.startJobs({
+    concurrency,
+    handlers: handlersFor(fountain),
+    onChange: (job, from, to) => countJob(well.root.library.stats, from, to),
+    onError: (error, job) => log(job.kind + ": " + (error && error.message)),
+  });
+
+  let viteServer = null;
+  const http = createServer((request, response) => {
+    if (viteServer !== null) return viteServer.middlewares(request, response);
+    response.writeHead(404);
+    response.end();
+  });
+  if (vite) {
+    const { createServer: createViteServer } = await import("vite");
+    viteServer = await createViteServer({ root: here, server: { middlewareMode: true, hmr: { server: http } }, appType: "spa" });
+  }
+  const sockets = serveWebSockets(fountain, { server: http, path: "/fountain", heartbeat });
+  await new Promise((resolve) => http.listen(port, resolve));
+  return {
+    well, fountain, files, work, jobs, http,
+    port: http.address().port,
+    async close() {
+      jobs.stop();
+      work.stop();
+      await sockets.close();
+      if (viteServer !== null) await viteServer.close();
+      await new Promise((resolve) => http.close(resolve));
+      fountain.close();
+      well.close();
+      if (data !== null) await store.close();
+    },
+  };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const port = Number(process.env.PORT) || 5191;
+  const data = process.env.DATA || join(here, "data");
+  const originals = process.env.ORIGINALS || join(here, "originals");
+  generateOriginals(originals, 300);
+  const removeDelay = Number(process.env.REMOVE_DELAY) || 0;
+  const server = await startServer({
+    port, data, originals,
+    vite: process.env.VITE !== "0",
+    lmdb: process.env.LMDB_NOSYNC === "1" ? { noSync: true } : {},
+    remove: removeDelay > 0 ? async (path) => { await new Promise((resolve) => setTimeout(resolve, removeDelay)); await rm(path, { recursive: true, force: true }); } : undefined,
+    delay: process.env.DELAY === undefined ? 300 : Number(process.env.DELAY),
+    concurrency: Number(process.env.CONCURRENCY) || 4,
+    log: (message) => console.log(message),
+  });
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => server.close().then(() => process.exit(0)));
+  // For the bench: a CPU profile of the server, written when the bench asks for it.
+  if (process.env.PROFILE_FILE && process.send) {
+    const { Session: Inspector } = await import("node:inspector/promises");
+    const { writeFileSync } = await import("node:fs");
+    const inspector = new Inspector();
+    inspector.connect();
+    await inspector.post("Profiler.enable");
+    await inspector.post("Profiler.start");
+    process.on("message", async (message) => {
+      if (message !== "profile") return;
+      const { profile } = await inspector.post("Profiler.stop");
+      writeFileSync(process.env.PROFILE_FILE, JSON.stringify(profile));
+      process.send("profiled");
+    });
+  }
+  console.log("Pictures on http://localhost:" + server.port + " - sign in as " + USERS.join(", ") + ", password \"" + PASSWORD + "\".");
+}

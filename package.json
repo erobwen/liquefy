@@ -28,7 +28,8 @@
     "aquifer.visualizer",
     "deepwell",
     "fountain",
-    "fountain.demo"
+    "fountain.demo",
+    "fountain.pictures"
   ],
   "scripts": {
     "test": "npm test --workspaces --if-present",
@@ -39,7 +40,8 @@
     "build:site": "node scripts/build-site.mjs",
     "release:check": "node scripts/publish-new-versions.mjs --dry-run",
     "aquifer:visualizer": "npm start -w @liquefy/aquifer.visualizer",
-    "fountain:demo": "npm start -w @liquefy/fountain.demo"
+    "fountain:demo": "npm start -w @liquefy/fountain.demo",
+    "fountain:pictures": "npm start -w @liquefy/fountain.pictures"
   },
   "repository": {
     "type": "git",

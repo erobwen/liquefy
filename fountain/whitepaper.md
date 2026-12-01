@@ -1537,15 +1537,33 @@ Where the content is stored, in the object store or in files beside it, is an im
 
 ## 8.18 Large selections
 
-*Status: later.*
+*Status: proposed; to be built after the test bench of section 8.19 has measured where a whole selection stalls.*
 
 A client receives a whole selection before it uses any of it (section 3.4). For a document of tens of thousands of paragraphs that is slow.
 
 The model already has the means to avoid it: a selector that selects the outline, and further selectors for the parts, subscribed to as they are shown. A selector selects whole objects, so what is to be loaded later is kept in an object of its own, under the first: a picture's thumbnail, its details, its conversions. That is also what security is decided by.
 
-What is missing is support for doing it smoothly, and the proposal is a selection that is populated gradually. The server says of a selection that it is not yet whole, and sends it in parts: first the identities and classes of its members, as stubs, then their records, a bounded number at a time, between other messages. The client knows of every member from the start, and each has `loaded` in its metadata (section 2.4), false until its record has arrived, so that a user interface shows the whole list at once and lets its placeholders fill in as the wave of loading passes. The selection itself says when it is whole. Changes to members that have arrived are delivered as usual meanwhile; a member that changes before it has arrived is simply sent as it then is.
+What is missing is support for doing it smoothly. The proposal is a selection that is populated gradually, and that this is what a subscription does by default: however large a selection, the user interface neither freezes nor shows one spinner for the whole page.
 
-Whether it is needed, and at what size, is to be measured with the test bench of section 8.19: a list of thousands of pictures.
+**What "whole" means does not change.** `subscribe(start, selector, action)` runs its action when the selection is whole, whether it arrived in one message or in fifty. Code that needs every member waits for that, as it does now.
+
+**Views do not wait.** The server's first answer names every member, by identity and class, as stubs. From then on each member is an object on the client, with `loaded` false in its metadata (section 2.4) until its record arrives. A view renders the whole list at once, and its loading wrappers fill in as the wave of loading passes. The subscription has observable state of its own: whether it is whole, and how many of how many members have arrived, so that a view can say "312 of 5,000".
+
+**It is a state of the selection, not a set of sub-selections.** Which objects are in the selection is one fact, computed by the server once and kept up to date as before; only the delivery of their records is spread out. The server already keeps, for each connection, the objects that have joined a selection and have not been sent; today it sends them in one message. Gradually, it sends them a batch at a time, between the messages of other clients, in the loop that does background work (`startWork`, [background work](documents/background.md)).
+
+**What a client holds is never torn.** Every member that has arrived equals the server's as of the last commit the client has been sent; the rest have not arrived. A member that changes before it is sent needs no change: it is sent as it then is. A member that leaves before it is sent is taken out of what is to be sent, and the client is told that it left. Changes to members that have arrived are delivered as usual meanwhile.
+
+**Holding is counted as before.** An object that two subscriptions select is held until both have let it go, on the server and on the client (protocol P5). Gradual delivery changes when records arrive, not what is held.
+
+**Defaults.** A selection below a threshold, of a hundred objects or so, arrives whole, as now, so that small selections cost no extra messages. Above it, records arrive fifty at a time. Both are options of the subscription, and a subscription can ask to arrive whole, for code that needs one snapshot at once.
+
+**Order.** Breadth first from the starting object, so that the outline of a structure arrives before its details. Later, the client could ask for what it shows first, so that the wave follows the scroll.
+
+**What it does not solve.**
+- The server still computes the whole selection before it sends any of it: its rules run over every member, which loads every member into the server's memory at once. Gradual delivery ends the client's freeze, not that. If the server stalls at the sizes measured, computing the selection gradually too is a second, larger step.
+- A page that builds twenty thousand elements freezes whatever the network does. A long list renders what is visible; that is the user interface library's concern, not Fountain's.
+
+Whether it is needed, and at what size, is to be measured with the test bench of section 8.19: a library of thousands of pictures.
 
 ## 8.19 External resources: files and folders outside the store
 

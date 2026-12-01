@@ -98,6 +98,16 @@ export class RuleLoad {
     }
   }
 
+  /** Asks for the selection to be settled at the end of the transaction under way. */
+  settleLater() {
+    if (this.handle.released) return;
+    if (this.settling || this.fetching) {
+      this.dirty = true;
+      return;
+    }
+    this.well.pendingSettles.add(this);
+  }
+
   /**
    * Follows the selected references from the starting object, applying the rule to each object
    * met that has no application yet. Holds what is reached, lets go of what no longer is, and
@@ -175,6 +185,7 @@ export class RuleLoad {
       } finally {
         well.inRule--;
       }
+      const before = { excluded: entry.excluded, needs: entry.needs, selects: entry.selects };
       entry.excluded = excluded;
       entry.needs = needs;
       if (needs === null) {
@@ -186,9 +197,16 @@ export class RuleLoad {
           return item;
         });
       }
+      // A rule that ran again and gives what it gave before changes nothing: a field that it read
+      // changed, not what it selects. Most changes are of that kind, and walk nothing.
+      const same = before.excluded === entry.excluded && before.needs === entry.needs
+        && before.selects.length === entry.selects.length && before.selects.every((item, index) => item === entry.selects[index]);
       // Not without recording: the repeaters of objects that join now must record what their
       // rules read. They are independent, so what they read is theirs, not this rule's.
-      if (entry.started) this.settle();
+      // The selection is settled once, at the end of the transaction, however many rules ran
+      // again in it: a transaction that changes a hundred objects walks the selection once,
+      // not a hundred times (Well.flush).
+      if (entry.started && !same) this.settleLater();
       entry.started = true;
     }, { independent: true });
     return entry;

@@ -20,7 +20,7 @@ Nothing runs until `startWork` is called. A server without it stores and serves 
 
 # 2. Rules
 
-**B1. A turn is bounded.** A turn does at most `steps` steps of Deepwell's work, each of which is bounded (Aquifer's invariant B1), and then gives way: whatever messages have arrived are handled before the next turn. When a turn leaves work, the next comes straight after those messages. When it leaves none, the next comes after `idle` milliseconds.
+**B1. A turn is bounded.** A turn does at most `steps` steps of Deepwell's work, each of which is bounded (Aquifer's invariant B1), and then gives way: whatever messages have arrived are handled before the next turn. When a turn made progress and leaves work, the next comes straight after those messages. When it leaves none, or made none, as when a cut is deferred and not yet due, the next comes after `idle` milliseconds: a turn that finds nothing to do costs a transaction.
 *Verified by:* a test that removes sixty pictures with a slow disk under them, and calls the server all the while: no call waits.
 
 **B2. Deferred cuts are taken up when the server is quiet.** The collector defers a cut for a few transactions, in case what was cut is attached again, as in a move. When no transaction has been committed since the last turn, there is nothing to wait for, and the turn takes deferred cuts up at once. Otherwise what is removed in the last transaction before a quiet period would wait for the next one.

@@ -106,7 +106,8 @@ export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, 
  * `concurrency` at a time, and awaits the handler of each one's kind.
  */
 export class JobRunner {
-  constructor(fountain, { handlers = {}, concurrency = 4, onError = () => {} } = {}) {
+  constructor(fountain, { handlers = {}, concurrency = 4, onError = () => {}, onChange = () => {} } = {}) {
+    this.onChange = onChange; // (job, from, to), in the transaction that changes the job's state
     this.fountain = fountain;
     this.well = fountain.well;
     this.handlers = handlers;
@@ -118,7 +119,11 @@ export class JobRunner {
     this.waiting = []; // resolvers of settled()
     // Jobs that were running when the server stopped are queued again (J4).
     this.well.atomic(() => {
-      for (const job of fountain.state.jobs.members()) if (job.state === "running") job.state = "queued";
+      for (const job of fountain.state.jobs.members()) {
+        if (job.state !== "running") continue;
+        job.state = "queued";
+        this.onChange(job, "running", "queued");
+      }
     });
     this.removeCommitListener = this.well.onCommit(() => this.schedule());
     this.schedule();
@@ -153,7 +158,9 @@ export class JobRunner {
     const controller = new AbortController();
     this.running.set(job, controller);
     this.well.atomic(() => {
+      const from = job.state;
       job.state = "running";
+      this.onChange(job, from, "running");
       job.attempts = (job.attempts || 0) + 1;
       job.error = null;
     });
@@ -182,7 +189,9 @@ export class JobRunner {
     if (this.stopped) return;
     try {
       this.well.atomic(() => {
+        const from = job.state;
         job.state = state;
+        this.onChange(job, from, state);
         job.error = error;
         if (state === "done") job.progress = 1;
         if (this.fountain.state.jobs.has(job)) this.fountain.state.jobs.delete(job);
@@ -203,6 +212,7 @@ export class JobRunner {
     if (job.state !== "queued") return;
     this.well.atomic(() => {
       job.state = "cancelled";
+      this.onChange(job, "queued", "cancelled");
       if (this.fountain.state.jobs.has(job)) this.fountain.state.jobs.delete(job);
     });
   }

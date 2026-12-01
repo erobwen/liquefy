@@ -50,6 +50,8 @@ On a client, a job is an object of the built-in class `store.Job`, with those fi
 **J3. A handler runs outside every transaction, and reports through the store.** The handler of a job's kind is awaited. What it writes, it writes as transactions of their own: `update(action)` makes one of several writes. Clients that hold what it writes are sent each as it is stored. The job's own state is written by the runner: `running` when it starts, and `done` when the handler returns. A handler that throws fails its job, with the error's message in `error`; the jobs after it run. A job of a kind without a handler fails.
 *Verified by:* tests of a client following a job from queued to done; of an external program that succeeds, and one that exits with an error; and of a kind without a handler.
 
+**Counts.** `startJobs({ onChange(job, from, to) })` is called in each transaction that changes a job's state after it was queued: starting, finishing, failing, cancelling, and queuing again after a restart. An application keeps counts that clients see, such as how many jobs are running, in a stored object, written there.
+
 **J4. A job that was running when the server stopped is queued again.** The queue and the jobs' states are stored. When jobs are started, every job in the queue that is `running` is made `queued`, and runs again, from the beginning, in its place. A handler must therefore do no harm when run twice: a converter that writes its result into a directory of the job's own does none.
 *Verified by:* a test that stops the server with two jobs running and one queued, and starts it again on the same store.
 

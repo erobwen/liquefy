@@ -330,6 +330,12 @@ export function createDataModel(world) {
     return entry;
   }
 
+  /** The registered class of a name, or undefined if there is none: for code that expects classes it may not have. */
+  function findClass(name) {
+    if (name === OBJECT_CLASS || name === ARRAY_CLASS) return undefined;
+    return classesByName.get(name);
+  }
+
   function versionOf(name) {
     return name === OBJECT_CLASS || name === ARRAY_CLASS ? 0 : classByName(name).version;
   }
@@ -539,7 +545,7 @@ export function createDataModel(world) {
     WeakReference, weak,
     kindOf, checkValue: kindOf,
     sameValue: (a, b) => sameValue(a, b, sameReference),
-    registerClass, registerClasses, classNameOf, classByName, classesSignature,
+    registerClass, registerClasses, classNameOf, classByName, findClass, classesSignature,
     encodeValue, decodeValue, encodeRecord, decodeRecord, makeFromRecord,
     resolveWeak: null,
   });

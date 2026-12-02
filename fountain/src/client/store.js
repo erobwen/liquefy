@@ -200,11 +200,8 @@ export class ClientStore {
   /** A transaction without what concerns volatile objects, which are gone with the connection. */
   withoutVolatile(message) {
     const isPresenceClass = (name) => {
-      try {
-        return this.model.classByName(name).Class.prototype instanceof this.Presence;
-      } catch (error) {
-        return false;
-      }
+      const entry = this.model.findClass(name);
+      return entry !== undefined && entry.Class.prototype instanceof this.Presence;
     };
     const dropped = new Set((message.create || []).filter((record) => isPresenceClass(record.$class)).map((record) => record.temp));
     return {
@@ -735,14 +732,12 @@ export class ClientStore {
     if (name === ARRAY_CLASS) target = [];
     else if (name === OBJECT_CLASS) target = {};
     else {
-      let entry = null;
-      try {
-        entry = this.model.classByName(name);
-      } catch (error) {
-        // A record of a class this client does not have is an error (data model C4). A stub of
-        // one is not: it is what a reference to an object of a server-only class looks like.
-        if (className !== null) this.errors.push("Unknown class \"" + name + "\" of " + id + " (data model C4).");
-      }
+      // A record of a class this client does not have is an error (data model C4). A stub of
+      // one is not: it is what a reference to an object of a server-only class looks like, as
+      // each picture's work directory is. Looked up without an error, which would be made, with
+      // its stack, for every such reference.
+      const entry = this.model.findClass(name) || null;
+      if (entry === null && className !== null) this.errors.push("Unknown class \"" + name + "\" of " + id + " (data model C4).");
       target = Object.create(entry ? entry.Class.prototype : Object.prototype);
     }
     const object = this.model.adopt(target);

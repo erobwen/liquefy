@@ -32,6 +32,16 @@ for (const arg of process.argv.slice(2)) {
   if (match) options[match[1]] = Number(match[2]);
 }
 
+// With TRACE, gaps in this process's own event loop: what a client waits for that is not the server.
+if (process.env.TRACE) {
+  let last = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    if (now - last > 200) console.log("BENCH gap " + Math.round(performance.timeOrigin + last) + " " + (now - last).toFixed(0) + "ms");
+    last = now;
+  }, 20).unref();
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(condition, what, ms = 600000) {
   const end = Date.now() + ms;
@@ -74,6 +84,7 @@ function pinger(url, signature) {
   const samples = [];
   let sent = 0;
   let running = false;
+  let pinging = false;
   socket.onopen = () => socket.send(JSON.stringify({ type: "hello", protocol: 1, code: CODE, classes: signature, client: "pinger" }));
   socket.onmessage = (event) => {
     const message = JSON.parse(event.data);
@@ -90,7 +101,14 @@ function pinger(url, signature) {
   };
   return {
     ready: () => until(() => running, "the pinger"),
-    start() { samples.length = 0; ping(); },
+    /** Starts pinging, or, if it pings already, starts counting anew: one ping at a time, always. */
+    start() {
+      samples.length = 0;
+      if (!pinging) {
+        pinging = true;
+        ping();
+      }
+    },
     take() {
       const sorted = [...samples].sort((a, b) => a - b);
       const at = (q) => (sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))]);

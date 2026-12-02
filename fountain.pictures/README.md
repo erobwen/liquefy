@@ -100,6 +100,17 @@ or network:
   2.9 s instead of 100 (890 steps instead of 10,560), and in the server the directories they
   owned are gone after 33 s instead of 212, nearly all of it the slow disk, while the server
   answers in 2 ms (median).
+- **Fixed: a client spent tens of milliseconds on every message, once it held thousands of
+  objects.** The client store recounted every subscription's members over every object it held
+  each time the server sent anything. During a batch of previews, hundreds of small messages came
+  in a row, and the client was busy for 11 seconds at a stretch: in a browser, the page would have
+  frozen. It now keeps the counts as members join and leave, and looks only at the objects a
+  message changed. A client's longest message during the previews: from 25 ms to 4.5 ms. The
+  "server answers" of earlier runs during the previews, up to 23 seconds, were this: the measuring
+  process, which is also the clients, could not read the answers. The server, timed alone, never
+  took more than a few hundred milliseconds. (The bench's pinger also ran several pings at once
+  from the second phase on, which made its numbers unreliable; it pings one at a time now. With
+  `TRACE=1` it reports pauses in its own event loop.)
 - **Open: each transaction waits for the disk.** LMDB's commits are synchronous and durable;
   without flushing to disk, the server's answers are about twice as fast. Committing
   asynchronously, or grouping commits, is a question for the store.

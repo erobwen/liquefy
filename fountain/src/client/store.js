@@ -143,7 +143,8 @@ export class ClientStore {
     this.tempOf = new WeakMap(); // object → its temporary identity
     this.sharedTimes = new WeakMap(); // object → how many times it has been made shared
     this.subscriptions = new Map(); // number → { selector, start, members, action, answered }
-    this.memberships = new Map(); // identity → count of subscriptions holding it
+    this.memberships = new Map(); // identity → how many subscriptions hold it, kept as members join and leave
+    this.unsettled = new Set(); // identities whose count, or whose being held, changed since membership was last settled
     this.pending = []; // { message, fields: Map(object → Set(field)), arrays: Set(array), created: [object] }
     this.savedFields = new Map(); // object → Map(field → saved value), for fields with pending writes
     this.savedArrays = new Map(); // array → saved elements, for arrays with pending changes
@@ -621,7 +622,7 @@ export class ClientStore {
         const subscription = this.subscriptions.get(message.sub);
         if (subscription === undefined) return;
         this.applyRecords(message.objects || [], message.stubs);
-        subscription.members = new Set(message.members);
+        this.setMembers(subscription, new Set(message.members));
         subscription.answered = true;
         this.resuming.delete(message.sub);
         for (const id of message.reclaimed || []) this.drop(id);
@@ -630,7 +631,7 @@ export class ClientStore {
         return;
       }
       case "subscribeRefused":
-        this.subscriptions.delete(message.sub);
+        this.dropSubscription(message.sub);
         this.resuming.delete(message.sub);
         this.settleMembership();
         return;
@@ -646,11 +647,11 @@ export class ClientStore {
         this.applyChanges(message.changes);
         for (const [sub, ids] of Object.entries(message.joined || {})) {
           const subscription = this.subscriptions.get(Number(sub));
-          if (subscription) for (const id of ids) subscription.members.add(id);
+          if (subscription) for (const id of ids) this.addMember(subscription, id);
         }
         for (const [sub, ids] of Object.entries(message.left || {})) {
           const subscription = this.subscriptions.get(Number(sub));
-          if (subscription) for (const id of ids) subscription.members.delete(id);
+          if (subscription) for (const id of ids) this.removeMember(subscription, id);
         }
         for (const id of message.reclaimed || []) this.drop(id);
         if (message.tx !== undefined) this.confirmed(message);
@@ -659,7 +660,7 @@ export class ClientStore {
         return;
       }
       case "left":
-        this.subscriptions.delete(message.sub);
+        this.dropSubscription(message.sub);
         this.settleMembership();
         return;
       case "at":
@@ -798,6 +799,7 @@ export class ClientStore {
       }
     }
     this.held.add(id);
+    this.unsettled.add(id);
     this.stubClasses.delete(id);
     const sync = this.syncOf(object);
     if (sync) sync.loaded = "loaded";
@@ -885,19 +887,58 @@ export class ClientStore {
   }
 
   /** Objects in none of the selections leave (protocol section 8.3); counts are updated (section 13). */
+  /**
+   * Brings the objects whose membership changed up to date: their counts in their metadata, and
+   * those that no subscription holds any more become stubs. Only those: what a message changed,
+   * not every object the store has, which made a client with thousands of objects spend tens of
+   * milliseconds on each of the server's messages (measured 2026-12-02, the picture library).
+   */
   settleMembership() {
     if (this.resuming.size > 0) return;
-    const counts = new Map();
-    for (const { members } of this.subscriptions.values()) for (const id of members) counts.set(id, (counts.get(id) || 0) + 1);
-    for (const [id, object] of this.objects) {
+    const ids = this.unsettled;
+    this.unsettled = new Set();
+    for (const id of ids) {
       if (isVolatileId(id)) continue;
-      const count = counts.get(id) || 0;
+      const object = this.objects.get(id);
+      if (object === undefined) continue;
+      const count = this.memberships.get(id) || 0;
       const sync = this.syncOf(object);
       if (sync && sync.subscriptions !== count) sync.subscriptions = count;
       if (count === 0 && this.held.has(id)) this.leaveHeld(id, object);
     }
     // Stubs stay in the identity map, so that an object the application holds a reference
     // to is the one its record fills when it arrives again (O4).
+  }
+
+  /** An identity joins a subscription's members. */
+  addMember(subscription, id) {
+    if (subscription.members.has(id)) return;
+    subscription.members.add(id);
+    this.memberships.set(id, (this.memberships.get(id) || 0) + 1);
+    this.unsettled.add(id);
+  }
+
+  /** An identity leaves a subscription's members. */
+  removeMember(subscription, id) {
+    if (!subscription.members.delete(id)) return;
+    const count = (this.memberships.get(id) || 0) - 1;
+    if (count > 0) this.memberships.set(id, count);
+    else this.memberships.delete(id);
+    this.unsettled.add(id);
+  }
+
+  /** A subscription's members, all of them anew, as a selection gives them. */
+  setMembers(subscription, members) {
+    for (const id of [...subscription.members]) if (!members.has(id)) this.removeMember(subscription, id);
+    for (const id of members) this.addMember(subscription, id);
+  }
+
+  /** A subscription ends: its members leave it. */
+  dropSubscription(sub) {
+    const subscription = this.subscriptions.get(sub);
+    if (subscription === undefined) return;
+    for (const id of [...subscription.members]) this.removeMember(subscription, id);
+    this.subscriptions.delete(sub);
   }
 
   /** An object that left every selection becomes a stub: its fields are removed (data model S5). */
@@ -977,6 +1018,7 @@ export class ClientStore {
       this.model.setIdentity(object, id);
       this.objects.set(id, object);
       this.held.add(id);
+      this.unsettled.add(id);
       if (object instanceof this.Presence && !this.presence.includes(object)) this.presence.push(object);
       if (this.syncOf(object) === undefined) this.world.meta(object).sync = this.world.observable({ loaded: "loaded", subscriptions: 0, gated: false, left: false });
     }

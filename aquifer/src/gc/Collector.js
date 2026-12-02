@@ -39,6 +39,7 @@ export class Collector {
     this.isHeld = isHeld;
     this.pinHeld = pinHeld;
     this.pinRequests = [];
+    this.deferralCohort = null; // { group, cohort }: the cohort that the last step's due cuts started
     this.isPinnedIn = isPinnedIn;
     this.reclaimedInStep = [];
     this.options = options;
@@ -175,20 +176,25 @@ export class Collector {
   stepWith(gc, previous, flush) {
     {
       // What to do is chosen from keys alone (K1): no cohort record is read but the one chosen.
-      const ready = gc.readyCohort();
+      // Cuts due together that a step has begun on are finished first, before ready cohorts:
+      // otherwise the cohort they started is checked and reclaimed before the rest can join it.
+      const group = this.deferralCohort === null ? null : this.deferralCohort.group;
+      const continuing = group !== null && gc.tx.first(group + "/") !== undefined;
+      const ready = continuing ? null : gc.readyCohort();
       if (ready) {
         this.stats.steps++;
         this.finish(gc, ready);
         return true;
       }
 
-      // The deferrals due together, the cuts of one transaction, are resolved in one step: one
+      // The deferrals due together, the cuts of one transaction, are resolved together: one
       // search for their referrers, and those not swapped start one cohort together, so that
-      // what was removed together is marked, suspended and reclaimed together (§8.1).
-      const deferred = gc.dueDeferrals(flush, gc.options.stepBudget);
+      // what was removed together is marked, suspended and reclaimed together (§8.1). A step
+      // takes deferralBudget of them, and the next ones join the cohort it started.
+      const deferred = gc.dueDeferrals(flush, gc.options.deferralBudget);
       if (deferred.length > 0) {
         this.stats.steps++;
-        const outcomes = this.resolveDeferrals(gc, deferred);
+        const outcomes = this.resolveDeferrals(gc, deferred, deferred.group);
         this.lastStep = { kind: "deferral", id: deferred[0], ids: deferred, outcome: outcomes.cohort === null ? "swapped" : "cohort", cohort: outcomes.cohort, swapped: outcomes.swapped };
         return true;
       }
@@ -286,13 +292,21 @@ export class Collector {
 
   /**
    * Resolves deferred cuts that came due together: each is quick-swapped if it can be, its
-   * referrers found in one search with the others'; the rest start one cohort. Returns
+   * referrers found in one search with the others'; the rest start one cohort. A step resolves
+   * `deferralBudget` of them: those of the same `group` (one deadline, one transaction's cuts)
+   * that a later step resolves join the cohort the earlier one started, while it still takes
+   * members, so that what was cut together is still collected together. Returns
    * `{ cohort, swapped }`: the cohort, or null if every one was swapped, and how many were.
    */
-  resolveDeferrals(gc, ids) {
+  resolveDeferrals(gc, ids, group = null) {
     const shared = ids.filter((id) => gc.meta(id)?.shared);
     const candidates = shared.length > 1 ? gc.referrersOf(shared) : new Map();
     let cohort = null;
+    const earlier = this.deferralCohort;
+    if (group !== null && earlier && earlier.group === group && gc.cohort(earlier.cohort)) {
+      const root = gc.findCohort(earlier.cohort);
+      if (gc.cohort(root).state === "active") cohort = root;
+    }
     let swapped = 0;
     for (const id of ids) {
       this.stats.deferralsResolved++;
@@ -304,6 +318,7 @@ export class Collector {
       cohort ??= gc.newCohort();
       gc.makeUnstable(id, cohort);
     }
+    if (group !== null && cohort !== null) this.deferralCohort = { group, cohort };
     return { cohort, swapped };
   }
 

@@ -98,3 +98,29 @@ describe("Collector cost", () => {
     assert.ok(scanned.size <= 3, `edges of ${scanned.size} regions were read, of ${db.store.keys("r/").length}`);
   });
 });
+
+describe("Collector cost: cuts that come due together", () => {
+  it("are resolved a budget at a step, and still start one cohort", () => {
+    const db = new Database({ options: { deferral: 0, regionCap: 64, clusterCap: 8, deferralBudget: 50 } });
+    let items;
+    db.transaction((tx) => {
+      items = [];
+      for (let i = 0; i < 150; i++) items.push(tx.create({ i }));
+      tx.set(ROOT, "list", ref(tx.create({ items: items.map(ref) })));
+    });
+    collect(db);
+    // Cut every item from the list in one transaction: 150 cuts, due together.
+    db.transaction((tx) => tx.set(tx.get(ROOT).list.$ref, "items", []));
+    const deferralSteps = [];
+    for (let step = 0; step < 100000 && db.collector.step({ flush: true }); step++) {
+      const last = db.collector.lastStep;
+      if (last && last.kind === "deferral") deferralSteps.push(last);
+    }
+    assert.ok(deferralSteps.length >= 3, "a budget a step: " + deferralSteps.length);
+    assert.ok(deferralSteps.every((step) => step.ids.length <= 50));
+    const cohorts = new Set(deferralSteps.map((step) => step.cohort).filter(Boolean));
+    assert.equal(cohorts.size, 1, "one cohort for what was cut together: " + [...cohorts].join(", "));
+    assert.deepEqual(checkIntegrity(db.store, { quiescent: true }), []);
+    assert.equal(db.objectIds().length, reachableFromRoot(db.store).size);
+  });
+});

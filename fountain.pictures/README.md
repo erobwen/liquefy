@@ -53,21 +53,20 @@ library.
 ### What it has found (2026-12-02)
 
 On a laptop with performance and efficiency cores, where timings vary by up to two times between
-runs; this run was in one of its slow stretches (an import of 3,000 pictures took 5.2 s in the
-run before).
+runs.
 
 | | 1,000 pictures | 3,000 pictures |
 |---|---|---|
-| import, 25 a transaction | 1.8 s; the server answers in 29 ms (median), 59 ms at most | 6.9 s; 42 ms, 76 ms at most |
-| a new client: the whole library, computed 500 objects a turn and sent 50 records a message | 0.3 s, 0.5 MB, the longest message 23 ms to apply; the server answers in 11 ms (median), 205 ms at most | 1.1 s, 1.4 MB, the longest message 22 ms; 8.4 ms, 103 ms at most |
-| 300 previews, 8 at once, 10 queued a transaction | 16 s; the slowest call 74 ms; the server answers in 9 ms (median), 97 ms at most | 16 s; 74 ms; 11 ms, 130 ms at most |
-| removing all, 100 at a time | answered in 0.68 s; the slowest call 101 ms | 1.8 s; 153 ms |
-| deleting the 300 directories, 20 ms each | after 12 s; the server answers in 1.4 ms meanwhile, 104 ms at most | after 31 s; 1.9 ms, 98 ms at most |
+| import, 25 a transaction | 1.7 s; the server answers in 24 ms (median), 46 ms at most | 6.5 s; 36 ms, 60 ms at most |
+| a new client: the whole library, computed 500 objects a turn and sent 50 records a message | 0.3 s, 0.5 MB, the longest message 10 ms to apply; the server answers in 3.6 ms (median), 66 ms at most | 0.9 s, 1.4 MB, the longest message 9 ms; 2.0 ms, 38 ms at most |
+| 300 previews, 8 at once, 10 queued a transaction | 15 s; the slowest call 60 ms; the server answers in 6.4 ms (median), 63 ms at most | 16 s; 47 ms; 3.2 ms, 67 ms at most |
+| removing all, 100 at a time | answered in 0.27 s; the slowest call 50 ms | 0.84 s; 71 ms |
+| deleting the 300 directories, 20 ms each | after 11 s; the server answers in 1.1 ms meanwhile, 41 ms at most | after 29 s; 1.4 ms, 79 ms at most |
 
 On 2026-12-01, at 1,000 pictures: the new client 0.3 s, the previews 16.5 s with answers in 78 ms
 (330 ms at most), removing all 3.7 s with the slowest call 770 ms.
 
-Clients do not freeze while they watch the work: no message took them more than 17 ms. A new client is busy with no message for more than 10 ms. Before gradual delivery (whitepaper 8.18), the whole library came in one message, which took 340 ms to apply, and the server answered others in 138 ms (median) meanwhile; with delivery gradual and the selection still computed whole, the first message took 91 ms. The server does, while it works:
+Clients do not freeze while they watch the work: no message took them more than 11 ms. A new client is busy with no message for more than 10 ms. Before gradual delivery (whitepaper 8.18), the whole library came in one message, which took 340 ms to apply, and the server answered others in 138 ms (median) meanwhile; with delivery gradual and the selection still computed whole, the first message took 91 ms. The server does, while it works:
 it should answer in milliseconds. Found so far, measured in one process without disk, converters
 or network:
 
@@ -166,8 +165,13 @@ or network:
   3.7). And Aquifer's barrier wrote a region's record once for each object cut from it, a hundred
   times a call: a `GcState` now writes the cluster records it changed once, at the end. A call
   that removes a page takes 25 to 35 ms in one process; in the server, the rest of its time is the
-  commit, the cuts, the deliveries and the splices, about even, and the collector, which resolves
-  the cuts of earlier calls as they come due, a hundred at a time (an open point).
+  commit, the cuts, the deliveries and the splices, about even.
+- **Fixed: the collector resolved the cuts that came due together in one step**, 200 at a time,
+  each tried for a quick swap with a search for its referrers: 60 to 140 ms. A step now resolves
+  50 (`deferralBudget`), and those of the same transaction's cuts that later steps resolve join
+  the cohort the first started, so that they are still collected together; the collector finishes
+  such a group before it takes a ready cohort. While pictures are removed, the server keeps others
+  waiting 26 ms at most with 1,000 pictures, and 71 with 3,000.
 
 ```console
 npm test -w @liquefy/fountain.pictures

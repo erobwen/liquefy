@@ -164,6 +164,12 @@ export const defaultOptions = {
    */
   stepBudget: 200,
   /**
+   * How many due cuts one step resolves. Each is tried for a quick swap, with a search for its
+   * referrers: 200 at once took up to 140 ms on LMDB (the picture bench, 2026-12-02). Those of one
+   * deadline that later steps resolve join the cohort the first started (Collector.resolveDeferrals).
+   */
+  deferralBudget: 50,
+  /**
    * How many objects one reclaim step deletes. Deleting an object writes about ten keys, so a
    * reclaim step costs several times a check step of as many items: 200 at once took up to 90 ms
    * on LMDB (the picture bench, 2026-12-02), and held up the server's clients that long.
@@ -998,7 +1004,9 @@ export class GcState {
       const [, deadline] = first.split("/");
       if (!flush && Number(deadline) > now) return [];
       const keys = many ? this.tx.keysBetween(`${prefix}${deadline}/`, `${prefix}${deadline}/\uffff`, limit) : [first];
-      return keys.map((key) => key.split("/")[2]);
+      const ids = keys.map((key) => key.split("/")[2]);
+      ids.group = prefix + deadline; // the cuts due together, as one transaction made them
+      return ids;
     };
     const cuts = due("d/", this.clock(), true);
     return cuts.length > 0 ? cuts : due("h/", this.options.now(), false);

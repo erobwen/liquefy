@@ -391,6 +391,8 @@ function encodedReferences(encoded, into) {
  * stored has no identity, and is left out: it is a part of what the client made.
  */
 function outgoingIdentities(object) {
+  const known = outgoingCache.get(object);
+  if (known !== undefined) return known;
   const ids = new Set();
   const add = (value) => {
     for (const referred of referencesIn(value, [])) {
@@ -413,8 +415,16 @@ function outgoingIdentities(object) {
       else add(object[key]);
     }
   });
+  outgoingCache.set(object, ids);
   return ids;
 }
+
+/**
+ * The outgoing identities of objects, shared by the sessions that hold them, until the object is
+ * written or stored: each commit forgets those of what it created and changed (Fountain.committed).
+ * The sets are shared, and never changed.
+ */
+const outgoingCache = new WeakMap();
 
 /** The synchronized objects a value holds references to: the value itself, or inside a map, a set or a weak reference. */
 function referencesIn(value, into) {
@@ -818,6 +828,9 @@ export class Fountain {
         byObject.get(event.object).push(event);
       }
     }
+    for (const object of change.created) outgoingCache.delete(object);
+    for (const object of change.volatileCreated || []) outgoingCache.delete(object);
+    for (const object of change.changed) outgoingCache.delete(object);
     for (const object of change.changed) {
       const states = this.watchers.get(object);
       if (states !== undefined) for (const state of [...states]) this.retrack(state, object);
@@ -832,11 +845,18 @@ export class Fountain {
 
     const states = new Set([...this.touched, ...eventsByState.keys()]);
     this.touched.clear();
-    for (const state of states) this.deliver(state, change.commit, eventsByState.get(state) || new Map());
+    // The client record of an object, encoded once for all the sessions given this commit.
+    const records = new Map();
+    const recordOf = (object) => {
+      let record = records.get(object);
+      if (record === undefined) records.set(object, record = clientRecord(this.well, object));
+      return record;
+    };
+    for (const state of states) this.deliver(state, change.commit, eventsByState.get(state) || new Map(), recordOf);
   }
 
-  deliver(state, commit, eventsByObject) {
-    const delivery = makeDelivery(this.well, state, commit, eventsByObject);
+  deliver(state, commit, eventsByObject, recordOf) {
+    const delivery = makeDelivery(this.well, state, commit, eventsByObject, recordOf);
     if (delivery === null) return;
     // Kept until taken only where nothing listens: a connection sends each as it is made.
     if (state.deliveryListeners.length === 0) state.outbox.push(delivery);
@@ -1426,7 +1446,9 @@ export class Fountain {
     if (typeof(name) !== "string" || name === "") throw new Error("A selector is registered under a name.");
     if (rules === null || typeof(rules) !== "object") throw new Error("A selector is a table of rules by class name.");
     if (this.selectors.has(name)) throw new Error("A selector is already registered as \"" + name + "\".");
-    this.selectors.set(name, { name, rules, whole });
+    // The rules with parts coming along, made once: subscriptions with the same rules share their
+    // applications in Deepwell, and run each rule once for all of them.
+    this.selectors.set(name, { name, rules, whole, effective: withParts(this.well, rules) });
   }
 
   /**
@@ -1479,7 +1501,7 @@ export class Fountain {
     try {
       subscription.handle = entry.whole
         ? this.well.load(start, (from, selection) => wholeSelection(this.well, from, entry.rules, filter, selection), { onChange })
-        : this.well.load(start, withParts(this.well, entry.rules), { filter, onChange });
+        : this.well.load(start, entry.effective || withParts(this.well, entry.rules), { filter, onChange });
       subscription.handle.rules = entry.rules;
     } catch (error) {
       state.subscriptions.delete(subscription);

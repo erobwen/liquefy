@@ -168,12 +168,15 @@ function classOf(well, id) {
  *
  * `memberships` gives, for each object whose subscriptions changed and that is still held, the
  * numbers of the subscriptions that hold it (selections.md section 4).
+ *
+ * `recordOf(object)` gives the client record of an object; the sessions given deliveries for
+ * one commit share one, so that a record is encoded once, not once for each session. The
+ * records are shared: what is given a delivery does not change them.
  */
-export function makeDelivery(well, state, commit, eventsByObject) {
+export function makeDelivery(well, state, commit, eventsByObject, recordOf = (object) => clientRecord(well, object)) {
   const joined = [];
   const left = [];
   const changed = [];
-  const sent = new Set(); // what the client will hold once it has applied this
 
   for (const object of state.pendingLeft) {
     const id = state.sentIds.get(object);
@@ -183,7 +186,7 @@ export function makeDelivery(well, state, commit, eventsByObject) {
   for (const object of state.pendingJoined) {
     const id = model.identityOf(object);
     if (id === undefined) continue;
-    joined.push({ id, record: clientRecord(well, object) });
+    joined.push({ id, record: recordOf(object) });
     state.sentIds.set(object, id);
   }
   for (const [object, events] of eventsByObject) {
@@ -199,7 +202,7 @@ export function makeDelivery(well, state, commit, eventsByObject) {
       if (splices.length > 0) changed.push({ id, splices });
       continue;
     }
-    const record = clientRecord(well, object);
+    const record = recordOf(object);
     const fields = {};
     const deleted = [];
     const names = new Set(events.filter((event) => event.type === "set" || event.type === "delete").map((event) => String(event.property)));
@@ -225,7 +228,12 @@ export function makeDelivery(well, state, commit, eventsByObject) {
   state.pendingMemberships.clear();
 
   // Stubs: what what is sent refers to, that the client will not hold and has not been told of.
-  for (const id of state.sentIds.values()) sent.add(id);
+  // What the client holds is in memory, since it is held: an identity is asked about by its
+  // object, rather than by a set of every identity the client holds, made for each delivery.
+  const isSent = (id) => {
+    const object = well.inMemory(id);
+    return object !== undefined && state.sentIds.get(object) === id;
+  };
   const referred = new Set();
   for (const { record } of joined) recordReferences(record, referred);
   for (const change of changed) {
@@ -236,7 +244,7 @@ export function makeDelivery(well, state, commit, eventsByObject) {
   for (const id of left) if (state.incoming.has(id)) referred.add(id);
   const stubs = [];
   for (const id of referred) {
-    if (sent.has(id)) continue;
+    if (isSent(id)) continue;
     stubs.push({ id, class: classOf(well, id) });
   }
 

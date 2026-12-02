@@ -105,6 +105,7 @@ export class Well {
     this.wait = options.wait || null;
     this.inRule = 0; // a rule is running: a reference to what is not in memory reads as a stub
     this.pendingSettles = new Set(); // selections to settle at the end of the transaction under way
+    this.ruleTables = new Map(); // rules → Map(object → its application), shared by the loads using them
     this.direct = 0; // a read that may go to the store though the store waits
     this.arrived = new Map(); // identity → record, of what a read brought and is being made
     this.gone = new Set(); // identities asked for that have no record

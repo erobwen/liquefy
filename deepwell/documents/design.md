@@ -190,7 +190,8 @@ A reference to an object that is not in memory reads, inside a rule, as a stub: 
 **The same rules give three more things**, each of which was wanted already:
 
 - A selection is updated incrementally. Each application of a rule is a Cascade repeater of its own, and a change to one object runs the rule for that object only (section 7.1, "Granularity").
-- Fountain's filter (section 9.2) is a condition in the engine: it does not apply the rule to an object the user may not read.
+- Loads with the same table of rules share its applications, since what a rule selects depends on the object, not on the load. A hundred clients subscribed to a library run the rule of each new picture once, not a hundred times. An application ends when no load uses it any longer.
+- Fountain's filter (section 9.2) is a condition in the engine: it does not apply the rule to an object the user may not read. A filter is the load's own, applied in a repeater of its own for each object the load meets, so a change of rights reaches the load that it concerns. While a filter waits for an object that is not in memory, the object it is deciding is not selected.
 - A client names a selector, and the server applies the rules. The client never has them (whitepaper section 3.4).
 
 **A selector written as one function** remains, for a store that answers at once. It is the simplest to write, and it is the reference that the rules are tested against: a selection built from rules must equal the one the whole function gives.

@@ -352,6 +352,37 @@ describe("a store that waits (design section 3.7)", function () {
   });
 });
 
+describe("rule loads that share their rules", function () {
+
+  it("run each rule once for all the loads with the same table, and filter each on its own", function () {
+    const well = reopen(withTree(3));
+    const runs = [];
+    const rules = { RuleNode: (node, selection) => { runs.push(node.key); selection.add(node.left, node.right); } };
+    const all = load(well.root.tree, rules);
+    const odd = load(well.root.tree, rules, { filter: (node) => node.key % 2 === 1 });
+    assert.deepEqual(keys(all.selection), [0, 1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(keys(odd.selection), [1, 3, 5], "what the filter excludes is not followed");
+    assert.equal(runs.length, 7, "each node's rule ran once, for both loads");
+
+    // A change runs the rule of the changed object once, and each load takes up what it gives.
+    runs.length = 0;
+    const node = [...all.selection].find((each) => each.key === 5);
+    transaction(() => { node.right = null; });
+    assert.deepEqual(runs, [5]);
+    assert.deepEqual(keys(all.selection), [0, 1, 2, 3, 4, 5]);
+    assert.deepEqual(keys(odd.selection), [1, 3, 5]);
+
+    // When one load is released, the other keeps the applications.
+    all.release();
+    runs.length = 0;
+    transaction(() => { node.right = new Node(); node.right.key = 7; });
+    assert.deepEqual(runs, [5, 7]);
+    assert.deepEqual(keys(odd.selection), [1, 3, 5, 7]);
+    odd.release();
+    assert.equal(well.ruleTables.size, 0, "no application outlives the loads that used it");
+  });
+});
+
 describe("rule loads: onChange", function () {
 
   it("is told what joins and leaves the selection, and everything as left on release", function () {

@@ -13,6 +13,11 @@
  * the rule of that object only. What the selection then contains is found by following, from
  * the starting object, what the rules last gave: reachability over the selected references,
  * without running any rule again.
+ *
+ * Loads with the same table of rules share its applications: what a rule selects for an object
+ * depends on the object, not on the load. A hundred clients subscribed to a library run the rule
+ * of each new picture once, not a hundred times. Only a load's filter is its own, applied in a
+ * repeater of its own for each object it meets.
  */
 
 import { DataModelError } from "./values.js";
@@ -35,6 +40,97 @@ export class Selection extends Set {
   }
 }
 
+/** The application of a table of rules to one object, shared by the loads that use the table. */
+class Application {
+  constructor(well, rules, object) {
+    this.well = well;
+    this.rules = rules;
+    this.object = object;
+    this.loads = new Set();
+    this.selects = [];
+    this.needs = null;
+    this.repeater = null;
+    this.started = false;
+    this.start();
+  }
+
+  start() {
+    const well = this.well;
+    const object = this.object;
+    const rule = this.rules[well.model.classNameOf(object)];
+    this.started = false;
+    this.repeater = well.world.repeat("select", () => {
+      const selection = new Selection();
+      let needs = null;
+      well.inRule++;
+      try {
+        if (rule) rule(object, selection);
+      } catch (error) {
+        if (!(error instanceof NotLoaded)) throw error;
+        needs = error.id;
+      } finally {
+        well.inRule--;
+      }
+      const before = { needs: this.needs, selects: this.selects };
+      this.needs = needs;
+      if (needs === null) {
+        // A rule that was stopped keeps what it gave before, until it has run to its end.
+        this.selects = [...selection].map((item) => {
+          const id = well.stubIds.get(item);
+          if (id !== undefined) return id;
+          if (!well.model.isSynchronized(item)) throw new DataModelError("A rule selects synchronized objects only.");
+          return item;
+        });
+      }
+      // Not without recording: the repeaters of objects that join now must record what their
+      // rules read. They are independent, so what they read is theirs, not this rule's.
+      if (this.started) this.tell(before, null);
+      this.started = true;
+    }, { independent: true });
+  }
+
+  /** Applies the rule again from nothing: what stopped it has arrived. Tells the loads but one. */
+  retry(except) {
+    const before = { needs: this.needs, selects: this.selects };
+    this.well.world.retractRepeater(this.repeater);
+    this.start();
+    this.tell(before, except);
+  }
+
+  /**
+   * Tells the loads that use this application what it gives now, if that differs from before.
+   * A rule that ran again and gives what it gave before changes nothing: a field that it read
+   * changed, not what it selects. Most changes are of that kind, and walk nothing.
+   */
+  tell(before, except) {
+    const same = before.needs === this.needs && before.selects.length === this.selects.length
+      && before.selects.every((item, index) => item === this.selects[index]);
+    if (same) return;
+    for (const load of [...this.loads]) if (load !== except) load.applicationChanged(this.object, before, this);
+  }
+}
+
+/** The application of a table of rules to an object, made if there is none, for a load. */
+function applicationFor(well, rules, object, load) {
+  let table = well.ruleTables.get(rules);
+  if (table === undefined) well.ruleTables.set(rules, table = new Map());
+  let application = table.get(object);
+  if (application === undefined) table.set(object, application = new Application(well, rules, object));
+  application.loads.add(load);
+  return application;
+}
+
+/** A load no longer uses an application: when none does, it ends. */
+function leaveApplication(well, application, load) {
+  application.loads.delete(load);
+  if (application.loads.size > 0) return;
+  well.world.retractRepeater(application.repeater);
+  const table = well.ruleTables.get(application.rules);
+  if (table === undefined) return;
+  table.delete(application.object);
+  if (table.size === 0) well.ruleTables.delete(application.rules);
+}
+
 export class RuleLoad {
   constructor(well, start, rules, action, options = {}) {
     this.well = well;
@@ -45,7 +141,7 @@ export class RuleLoad {
     this.filter = options.filter || null;
     this.onChange = options.onChange || null; // (joined, left), each an array, when the selection changes
 
-    this.entries = new Map(); // object → { repeater, selects, needs, excluded, started }
+    this.entries = new Map(); // object → { application, filter (a repeater), excluded, needs, started }
     this.held = new Set();
     this.arrivals = []; // keeps what a read made in memory until the selection holds it
     this.settling = false;
@@ -131,21 +227,28 @@ export class RuleLoad {
       if (!well.gone.has(id)) missing.add(id);
       return undefined;
     };
+    const arrived = (id) => id !== null && (well.inMemory(id) !== undefined || well.gone.has(id));
     const queue = [this.start];
     while (queue.length > 0) {
       const object = queue.pop();
       if (visited.has(object)) continue;
       visited.add(object);
       let entry = this.entryFor(object);
-      if (entry.needs !== null && (well.inMemory(entry.needs) !== undefined || well.gone.has(entry.needs))) {
-        // What stopped the rule has arrived: apply it again.
+      if (arrived(entry.needs)) {
+        // What stopped the filter has arrived: apply it again.
         this.drop(object);
         entry = this.entryFor(object);
       }
-      if (entry.excluded) continue;
+      if (entry.excluded) {
+        if (entry.needs !== null) want(entry.needs);
+        continue;
+      }
+      const application = this.applicationOf(entry, object);
+      // What stopped the rule has arrived: apply it again.
+      if (arrived(application.needs)) application.retry(this);
       reached.add(object);
-      if (entry.needs !== null) want(entry.needs);
-      for (const item of entry.selects) {
+      if (application.needs !== null) want(application.needs);
+      for (const item of application.selects) {
         const selected = typeof(item) === "string" ? want(item) : item;
         if (selected !== undefined) queue.push(selected);
       }
@@ -199,12 +302,16 @@ export class RuleLoad {
       if (this.held.has(object) || visited.has(object)) continue;
       visited.add(object);
       const entry = this.entryFor(object);
-      if (entry.excluded) continue;
-      if (entry.needs !== null) want(entry.needs);
+      if (entry.excluded) {
+        if (entry.needs !== null) want(entry.needs);
+        continue;
+      }
+      const application = this.applicationOf(entry, object);
+      if (application.needs !== null) want(application.needs);
       this.held.add(object);
       well.hold(object);
       joined.push(object);
-      for (const item of entry.selects) {
+      for (const item of application.selects) {
         const selected = typeof(item) === "string" ? want(item) : item;
         if (selected !== undefined && !this.held.has(selected)) queue.push(selected);
       }
@@ -214,60 +321,37 @@ export class RuleLoad {
     return missing;
   }
 
-  /** The application of the rule to one object: a repeater, made when the object is first met. */
+  /**
+   * What this load has of one object, made when the object is first met: whether its filter
+   * excludes the object, applied in a repeater of its own, and the application of the rules,
+   * shared with other loads, once the object is not excluded.
+   */
   entryFor(object) {
     let entry = this.entries.get(object);
     if (entry !== undefined) return entry;
     const well = this.well;
-    entry = { repeater: null, selects: [], needs: null, excluded: false, started: false };
+    entry = { application: null, filter: null, excluded: false, needs: null, started: false };
     this.entries.set(object, entry);
-    const rule = this.rules[well.model.classNameOf(object)];
-    entry.repeater = this.world.repeat("select", () => {
-      const selection = new Selection();
-      let excluded = false;
+    if (this.filter === null) return entry;
+    entry.filter = this.world.repeat("filter", () => {
+      let excluded;
       let needs = null;
       well.inRule++;
       try {
-        if (this.filter && !this.filter(object)) excluded = true;
-        else if (rule) rule(object, selection);
+        excluded = !this.filter(object);
       } catch (error) {
         if (!(error instanceof NotLoaded)) throw error;
+        // Until what the filter reads has arrived, the object is not selected.
+        excluded = true;
         needs = error.id;
       } finally {
         well.inRule--;
       }
-      const before = { excluded: entry.excluded, needs: entry.needs, selects: entry.selects };
+      const changed = excluded !== entry.excluded || needs !== entry.needs;
       entry.excluded = excluded;
       entry.needs = needs;
-      if (needs === null) {
-        // A rule that was stopped keeps what it gave before, until it has run to its end.
-        entry.selects = [...selection].map((item) => {
-          const id = well.stubIds.get(item);
-          if (id !== undefined) return id;
-          if (!well.model.isSynchronized(item)) throw new DataModelError("A rule selects synchronized objects only.");
-          return item;
-        });
-      }
-      // A rule that ran again and gives what it gave before changes nothing: a field that it read
-      // changed, not what it selects. Most changes are of that kind, and walk nothing.
-      const same = before.excluded === entry.excluded && before.needs === entry.needs
-        && before.selects.length === entry.selects.length && before.selects.every((item, index) => item === entry.selects[index]);
-      // Not without recording: the repeaters of objects that join now must record what their
-      // rules read. They are independent, so what they read is theirs, not this rule's.
-      // The selection is settled once, at the end of the transaction, however many rules ran
-      // again in it: a transaction that changes a hundred objects walks the selection once,
-      // not a hundred times (Well.flush).
-      if (entry.started && !same) {
-        // Only more selected: the selection is extended from what was added. Anything else, a
-        // walk of all of it.
-        const kept = new Set(entry.selects);
-        const added = before.excluded === entry.excluded && before.needs === entry.needs && before.selects.every((item) => kept.has(item));
-        if (added) {
-          const had = new Set(before.selects);
-          for (const item of entry.selects) if (!had.has(item)) this.additions.push(item);
-        } else {
-          this.full = true;
-        }
+      if (entry.started && changed) {
+        this.full = true;
         this.settleLater();
       }
       entry.started = true;
@@ -275,11 +359,37 @@ export class RuleLoad {
     return entry;
   }
 
+  /** The shared application of the rules to an object, for this load. */
+  applicationOf(entry, object) {
+    if (entry.application === null) entry.application = applicationFor(this.well, this.rules, object, this);
+    return entry.application;
+  }
+
+  /**
+   * An application this load uses gives something else now. The selection is settled once, at
+   * the end of the transaction under way, however many rules ran again in it: a transaction
+   * that changes a hundred objects walks the selection once, not a hundred times (Well.flush).
+   * If the rule only selects more, for an object the selection holds, the selection is extended
+   * from what was added; anything else takes a walk of all of it.
+   */
+  applicationChanged(object, before, application) {
+    const kept = new Set(application.selects);
+    const added = this.held.has(object) && before.needs === application.needs && before.selects.every((item) => kept.has(item));
+    if (added) {
+      const had = new Set(before.selects);
+      for (const item of application.selects) if (!had.has(item)) this.additions.push(item);
+    } else {
+      this.full = true;
+    }
+    this.settleLater();
+  }
+
   drop(object) {
     const entry = this.entries.get(object);
     if (entry === undefined) return;
     this.entries.delete(object);
-    if (entry.repeater) this.world.retractRepeater(entry.repeater);
+    if (entry.filter !== null) this.world.retractRepeater(entry.filter);
+    if (entry.application !== null) leaveApplication(this.well, entry.application, this);
   }
 
   /** Asks for a round of objects. True if they arrived at once. */

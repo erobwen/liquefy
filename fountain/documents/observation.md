@@ -84,7 +84,12 @@ Records and values are in the encoding of Deepwell's [data model](../../deepwell
 **D6. A reference that is sent is to something the client holds, or is told of.** Every identity that a record or a change refers to is held by the session after the delivery, or is in `stubs`, with its class, or was in the stubs of an earlier delivery. An object that leaves, and is still referred to from what the session holds, is a stub (data model S5).
 A stub reveals that an object exists, and its class (user model E1).
 
-**D7. A delivery is made only when there is something to send,** and only for the sessions that held something the commit wrote, or whose selections changed. It is found through what each session holds (user model S5), not by looking at every session.
+**D7. A delivery is made only when there is something to send,** and only for the sessions that held something the commit wrote, or whose selections changed. It is found through what each session holds (user model S5), not by looking at every session. What the sessions have in common is computed once for all of them:
+- the record of an object is encoded once per commit, and the deliveries of that commit share it, so what a delivery is given to must not change it;
+- the identities an object refers to are kept until the object is written;
+- subscriptions with the same registered selector share the applications of its rules in Deepwell.
+
+What each session adds is its own filter, its memberships and its delivery: in the picture library, about 3 ms for each page of 100 imported pictures, where it was 11 ms when each session computed everything itself (2026-12-02).
 
 **D8. Deliveries are in the order of their commits.** A client that applies them in order moves from one committed state to the next.
 

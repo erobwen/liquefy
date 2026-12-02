@@ -164,6 +164,12 @@ export const defaultOptions = {
    */
   stepBudget: 200,
   /**
+   * How many objects one reclaim step deletes. Deleting an object writes about ten keys, so a
+   * reclaim step costs several times a check step of as many items: 200 at once took up to 90 ms
+   * on LMDB (the picture bench, 2026-12-02), and held up the server's clients that long.
+   */
+  reclaimBudget: 50,
+  /**
    * Whether the strong references are also kept as y/ keys, clustered by the source's region
    * (§5.5, implementation B). With it the collector reads small edge keys in one range per
    * region and never an object record; without it, it reads the records of a region's members.
@@ -190,6 +196,10 @@ export class GcState {
   constructor(transaction, options = {}) {
     this.tx = transaction;
     this.options = { ...defaultOptions, ...options };
+    // The cluster records read in this transaction, by identity (null: none). A check asks for
+    // the same few containers over and over (isInside), and each read decoded the record anew:
+    // most of what a check step cost on LMDB (the picture bench, 2026-12-02).
+    this.clusters = new Map();
   }
 
   /**
@@ -524,6 +534,8 @@ export class GcState {
   }
 
   regionExists(region) {
+    const known = this.clusters.get(region);
+    if (known !== undefined) return known !== null;
     return this.tx.has(regionKey(region));
   }
 
@@ -573,11 +585,23 @@ export class GcState {
   // ---- Clusters: regions at every level (§6.9) ----
 
   cluster(id) {
-    return this.tx.get(regionKey(id));
+    let record = this.clusters.get(id);
+    if (record === undefined) {
+      record = this.tx.get(regionKey(id)) ?? null;
+      this.clusters.set(id, record);
+    }
+    return record ?? undefined;
   }
 
   putCluster(record) {
     this.tx.put(regionKey(record.id), record);
+    this.clusters.set(record.id, record);
+  }
+
+  /** Deletes a cluster's record: every deletion goes through here, so that what is read stays true. */
+  deleteClusterRecord(id) {
+    this.tx.delete(regionKey(id));
+    this.clusters.set(id, null);
   }
 
   patchCluster(id, patch) {
@@ -1393,7 +1417,7 @@ export class GcState {
       for (const key of this.tx.keys(treeOutPrefix(id))) this.tx.delete(key);
       for (const key of this.tx.keys(treeInPrefix(id))) this.tx.delete(key);
       this.tx.delete(structureKey(id));
-      this.tx.delete(regionKey(id));
+      this.deleteClusterRecord(id);
     };
     visit(cluster);
     this.detachCluster(cluster, record.container);

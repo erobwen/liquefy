@@ -73,7 +73,7 @@ function deleteCluster(gc, cluster) {
   // An empty cluster has no tree edges; these are only cleared for safety.
   for (const key of gc.tx.keys(keys.treeOutPrefix(cluster))) gc.tx.delete(key);
   for (const key of gc.tx.keys(keys.treeInPrefix(cluster))) gc.tx.delete(key);
-  gc.tx.delete(keys.regionKey(cluster));
+  gc.deleteClusterRecord(cluster);
   gc.detachCluster(cluster, container);
   // Flags elsewhere that name a deleted level-0 region are now stale; lookups delete them (G2).
 }
@@ -104,7 +104,7 @@ function removeLevel(gc, top) {
     gc.scheduleStructure(id);
   }
   gc.dropFlags(top);
-  gc.tx.delete(keys.regionKey(top));
+  gc.deleteClusterRecord(top);
   gc.tx.delete(keys.topKey(top));
 }
 

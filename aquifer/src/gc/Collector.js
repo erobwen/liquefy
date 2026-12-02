@@ -208,8 +208,10 @@ export class Collector {
 
   /**
    * A ready cohort: check what is left to check, and if that rescued nothing (no expand items,
-   * nothing to mark), the cohort is closed under "is referenced by": reclaim it in the same
-   * transaction. The check has just read what the reclaim relies on.
+   * nothing to mark), the cohort is closed under "is referenced by": reclaim it, in the same
+   * step if the check left room in the step's budget, otherwise in the next. Nothing can come to
+   * refer to its members in between: nothing outside refers to them, and what is held is looked
+   * at again before the reclaim (H2).
    */
   finish(gc, cohort) {
     if (cohort.pending.check > 0) {
@@ -219,8 +221,14 @@ export class Collector {
       this.check(gc, batch, cohort.id);
       const { pending } = gc.cohort(gc.findCohort(cohort.id));
       if (pending.expand > 0 || pending.mark > 0 || pending.check > 0) return;
+      // What the check took counts against the reclaim: a step does the work of one budget.
+      const room = gc.options.reclaimBudget - batch.length;
+      if (room <= 0) return; // reclaimed by the next step
       if (this.holdsBack(gc, cohort.id)) return;
       this.lastStep.reclaimed = true;
+      this.stats.reclaim++;
+      this.reclaim(gc, cohort.id, room);
+      return;
     } else {
       if (cohort.state !== "reclaiming" && this.holdsBack(gc, cohort.id)) return;
       this.lastStep = { kind: "reclaim", cohort: cohort.id, ids: [] };
@@ -607,14 +615,13 @@ export class Collector {
     });
   }
 
-  reclaim(gc, cohortId) {
+  reclaim(gc, cohortId, budget = gc.options.reclaimBudget) {
     const root = gc.findCohort(cohortId);
     const cohort = gc.cohort(root);
     if (cohort.state !== "reclaiming") {
       cohort.state = "reclaiming";
       gc.saveCohort(cohort);
     }
-    const budget = gc.options.stepBudget;
     const family = gc.cohortFamily(root);
     const doomed = [];
     const finished = [];

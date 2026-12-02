@@ -57,16 +57,16 @@ runs.
 
 | | 1,000 pictures | 3,000 pictures |
 |---|---|---|
-| import, 25 a transaction | 1.4 s; the server answers in 19 ms (median), 45 ms at most | 4.5 s; 21 ms, 45 ms at most |
-| a new client: the whole library, computed 500 objects a turn and sent 50 records a message | 0.3 s, 0.5 MB, the longest message 10 ms to apply; the server answers in 2.7 ms (median) | 0.8 s, 1.4 MB, the longest message 7 ms; 2.7 ms |
-| 300 previews, 8 at once | 13 s; the server answers in 33 ms (median), 139 ms at most | 14 s; 38 ms, 165 ms at most |
-| removing all, 100 at a time | answered in 0.26 s; the slowest call 46 ms | 1.3 s; 68 ms |
-| deleting the 300 directories, 20 ms each | after 11 s; the server answers in 0.7 ms meanwhile | after 29 s; 1.0 ms |
+| import, 25 a transaction | 1.3 s; the server answers in 19 ms (median), 45 ms at most | 3.9 s; 14 ms, 57 ms at most |
+| a new client: the whole library, computed 500 objects a turn and sent 50 records a message | 0.3 s, 0.5 MB, the longest message 10 ms to apply; the server answers in 2.8 ms (median) | 0.9 s, 1.4 MB, the longest message 8 ms; 1.9 ms |
+| 300 previews, 8 at once | 11 s; the server answers in 6.7 ms (median), 98 ms at most | 11 s; 6.5 ms, 129 ms at most |
+| removing all, 100 at a time | answered in 0.18 s; the slowest call 32 ms | 0.84 s; 52 ms |
+| deleting the 300 directories, 20 ms each | after 10 s; the server answers in 0.7 ms meanwhile | after 28 s; 1.1 ms |
 
 On 2026-12-01, at 1,000 pictures: the new client 0.3 s, the previews 16.5 s with answers in 78 ms
 (330 ms at most), removing all 3.7 s with the slowest call 770 ms.
 
-Clients do not freeze while they watch the work: no message took them more than 9 ms. A new client is busy with no message for more than 10 ms. Before gradual delivery (whitepaper 8.18), the whole library came in one message, which took 340 ms to apply, and the server answered others in 138 ms (median) meanwhile; with delivery gradual and the selection still computed whole, the first message took 91 ms. The server does, while it works:
+Clients do not freeze while they watch the work: no message took them more than 10 ms. A new client is busy with no message for more than 10 ms. Before gradual delivery (whitepaper 8.18), the whole library came in one message, which took 340 ms to apply, and the server answered others in 138 ms (median) meanwhile; with delivery gradual and the selection still computed whole, the first message took 91 ms. The server does, while it works:
 it should answer in milliseconds. Found so far, measured in one process without disk, converters
 or network:
 
@@ -138,6 +138,17 @@ or network:
   of its own. It reads the backlog without one now, and the steps of a turn share a commit
   (Aquifer's `store.batch()`, child transactions of LMDB's): 2,400 are left, most of them
   tombstones released one at a time in the background, and jobs' transactions.
+- **Fixed: single waits of 80 to 160 ms while the collector worked.** A step that finished a
+  check also began the reclaim: up to 200 objects checked and 200 deleted, 90 ms. And a check
+  read the same cluster records again and again to tell whether a region is inside a cluster,
+  decoding each anew: 100 ms for a check step on LMDB. A step now does one budget of work, a
+  reclaim deletes 50 objects a step, and a step keeps the cluster records it has read. While the
+  collector works in the background, the server answers in 64 ms at most, from 80 to 160.
+- **Open: signing in holds the server up for 100 to 130 ms.** The password is checked with
+  scrypt, which is slow on purpose, on the server's thread: a session method is synchronous.
+- **Open: a call that queues 100 previews takes 100 to 200 ms.** Half of it is the transaction
+  itself; the rest is the selections walked whole, because each picture's finished job leaves
+  them (the next point), the job index, and the deliveries.
 - **Open: a selection is still walked whole when what a rule selects loses objects**, as when
   pictures are removed: only that tells what is no longer reached. When rules only add, the
   selection is extended from what they added.

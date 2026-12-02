@@ -57,16 +57,16 @@ runs.
 
 | | 1,000 pictures | 3,000 pictures |
 |---|---|---|
-| import, 25 a transaction | 1.7 s; the server answers in 24 ms (median), 46 ms at most | 6.5 s; 36 ms, 60 ms at most |
-| a new client: the whole library, computed 500 objects a turn and sent 50 records a message | 0.3 s, 0.5 MB, the longest message 10 ms to apply; the server answers in 3.6 ms (median), 66 ms at most | 0.9 s, 1.4 MB, the longest message 9 ms; 2.0 ms, 38 ms at most |
-| 300 previews, 8 at once, 10 queued a transaction | 15 s; the slowest call 60 ms; the server answers in 6.4 ms (median), 63 ms at most | 16 s; 47 ms; 3.2 ms, 67 ms at most |
-| removing all, 100 at a time | answered in 0.27 s; the slowest call 50 ms | 0.84 s; 71 ms |
-| deleting the 300 directories, 20 ms each | after 11 s; the server answers in 1.1 ms meanwhile, 41 ms at most | after 29 s; 1.4 ms, 79 ms at most |
+| import, 25 a transaction | 1.3 s; the server answers in 19 ms (median), 58 ms at most | 5.6 s; 27 ms, 67 ms at most |
+| a new client: the whole library, computed 500 objects a turn and sent 50 records a message | 0.3 s, 0.5 MB, the longest message 11 ms to apply; the server answers in 3.1 ms (median), 61 ms at most | 0.8 s, 1.4 MB, the longest message 11 ms; 3.1 ms, 75 ms at most |
+| 300 previews, 8 at once, 10 queued a transaction | 11 s; the slowest call 37 ms; the server answers in 5.8 ms (median), 39 ms at most | 12 s; 65 ms; 11 ms, 104 ms at most |
+| removing all, 100 at a time | answered in 0.13 s; the slowest call 28 ms | 0.9 s; 62 ms |
+| deleting the 300 directories, 20 ms each | after 10 s; the server answers in 0.7 ms meanwhile, 26 ms at most | after 29 s; 1.3 ms, 83 ms at most |
 
 On 2026-12-01, at 1,000 pictures: the new client 0.3 s, the previews 16.5 s with answers in 78 ms
 (330 ms at most), removing all 3.7 s with the slowest call 770 ms.
 
-Clients do not freeze while they watch the work: no message took them more than 11 ms. A new client is busy with no message for more than 10 ms. Before gradual delivery (whitepaper 8.18), the whole library came in one message, which took 340 ms to apply, and the server answered others in 138 ms (median) meanwhile; with delivery gradual and the selection still computed whole, the first message took 91 ms. The server does, while it works:
+Clients do not freeze while they watch the work: no message took them more than 9 ms. A new client is busy with no message for more than 10 ms. Before gradual delivery (whitepaper 8.18), the whole library came in one message, which took 340 ms to apply, and the server answered others in 138 ms (median) meanwhile; with delivery gradual and the selection still computed whole, the first message took 91 ms. The server does, while it works:
 it should answer in milliseconds. Found so far, measured in one process without disk, converters
 or network:
 

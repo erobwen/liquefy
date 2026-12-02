@@ -1620,6 +1620,46 @@ What is built is a natural balance: the collector runs whenever it has work, in 
 
 Not decided: whether to aim for balance over time at all; which signals, with which thresholds; and whether the effort is set by Aquifer, by Deepwell, or by the server, which knows its clients' load.
 
+## 8.21 Worker clients: parallelism through the protocol
+
+*Status: proposed.*
+
+JavaScript runs one thread of application code per process. Work that takes long, such as matching the rows of two large tables, holds up everything else on the server while it runs: the jobs of [jobs.md](documents/jobs.md) keep it outside transactions, but not off the thread. Node offers child processes (`child_process.fork()`) and worker threads for parallelism, but they share no objects with the server: they talk by messages, and what the messages are, and how the two sides stay consistent, is left to each application.
+
+**The idea.** The server forks a child process that connects to it as a client, over the child's IPC channel, with the same protocol as a browser over a WebSocket. The protocol takes any transport that carries JSON messages in order (`fountain.connect(send)`), and a fork's channel is one. The child subscribes to what it needs, works on it independently, and writes what it finds in transactions, as any client does. Everyone else sees the results as they are written.
+
+For the two tables: a result object is made, empty, and the child is forked. It subscribes to both tables and to the result, and adds matches to the result a batch at a time. Every client that shows the result watches it grow while the analysis runs, and the server answers everyone meanwhile, since the comparing is done on another core.
+
+A worker client is not limited to making new data. It can sweep through the application's data and clean it up, recompute what is derived, or reorganize it, on live data that other clients are using. They see the changes as they happen, as they would see another user's.
+
+**Why it fits.** What a worker needs is what a client needs, and the protocol has it already:
+
+- **A consistent view.** A selection, kept up to date as commits arrive, in order (protocol C1). The worker never sees a half-written transaction.
+- **Writes with rules.** Transactions, all or nothing, with stale writes detected and conflicts resolved as for any client (sections 8.9 and 8.10).
+- **Rights.** The worker signs in as a user, preferably one made for it, with the rights the work needs and no more. A bug in the worker cannot read or change what that user may not.
+- **Live results for everyone.** No polling and no notification code: the results are shared objects.
+- **Recovery.** If the worker dies, its connection closes and its subscriptions end; the server goes on. What it wrote is kept, and a new worker can take up from what the result holds.
+
+Message passing between processes is the usual way to parallelism in JavaScript. Here the messages are the protocol, and the shared state is the database: a worker gets consistency, authorization, and live sharing without code of its own for any of them. That is a selling point beside reactivity and isomorphism: the same publish and subscribe model that connects browsers connects the server's own processes.
+
+**What it costs.**
+
+- **The data is copied.** A worker's selection is a copy of what it reads, in its own memory, made by sending the records. A selection of a million objects is a million records sent and decoded (gradual delivery, section 8.18, spreads it out), and the memory is spent twice. A worker suits work that costs much more than reading its data: matching n rows against m costs far more than sending n + m.
+- **Writes still cost the server.** The computing moves out; storing the results does not. Each transaction a worker writes is applied on the server's thread, with its barrier, its selections and its deliveries. A worker writes in batches of moderate size, as the import does (guide, section 2.7).
+- **A worker's writes can be refused.** It writes to live data like any client: a write based on a value that changed meanwhile is a stale write, and a sweep must expect that, and its own changes come back to it as commits.
+- **It is not for answering a call.** Results arrive after messages to and fro. A worker is for work that takes seconds or more.
+
+**One protocol, three places.** The same worker code can run in a child process (the IPC channel), in a worker thread (a `MessagePort`, which starts faster and copies with structured clone instead of JSON), or on another machine (a WebSocket). On another machine, a worker spreads the computing over machines, though not the database: every write still goes to the one server (section 8.7). The name could be *worker client* for all three, and *child process client* for the first.
+
+**Relation to jobs.** A job runs its handler on the server's thread and starts external programs from there (jobs.md). A worker client is a job whose work is done by another process speaking the protocol, which jobs.md lists as not done: the job starts the worker, tells it what to do, follows its progress in what it writes, and ends it if the job is cancelled.
+
+**What it would take.** Almost nothing in the protocol, which has every message a worker needs. Wanted:
+
+- `fountain.fork(module, { user })`: forks a child, makes a session for the user and a token for it, and connects a `ServerConnection` to the child's IPC channel.
+- In the child, a transport for the client store over `process.send` and `process.on("message")`, as `connectWebSocket` is over a WebSocket. The client store runs in Node already.
+- A worked example: the matching of two tables, with a client that shows the result grow.
+- Whether a worker should have a way around the copy for large inputs, such as reading the database directly and writing through the protocol, is open. It would give up the consistent view, and is not proposed.
+
 ---
 
 # 9. Related Research
@@ -1753,6 +1793,7 @@ Test every index against one rebuilt from nothing.
 - Shared publications for large readerships (section 8.13).
 - Scaling beyond one server (section 8.7).
 - External resources: proxies for files and folders, deleted as the collector reclaims them (section 8.19).
+- Worker clients: a child process, worker thread or other machine that connects as a client of the protocol, to work in parallel with the server on shared objects (section 8.21).
 
 ---
 

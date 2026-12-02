@@ -66,19 +66,26 @@ class PicturesSession extends Session {
     return true;
   }
 
-  /** Makes a preview of each picture: the picture decoded, and its thumbnail, in a directory inside its work directory. */
+  /**
+   * Makes a preview of each picture: the picture decoded, and its thumbnail, in a directory
+   * inside its work directory. The first few are queued at once; the rest are queued by a job, a
+   * few at a time, each a transaction of its own (guide, section 2.7): a call that made a hundred
+   * jobs and their directories at once kept the server from answering anyone for 150 to 250 ms.
+   * The rest are not written to meanwhile: giving each the waiting job cost as much as queueing
+   * it. They show as queued when their batch is, and one queued meanwhile by another call is
+   * left as it is.
+   */
   preview(...nodes) {
     signedInOnly(this);
-    const { files } = contexts.get(this.fountain);
-    let queued = 0;
-    for (const node of nodes) {
-      if (!(node instanceof Picture) || busy(node)) continue;
-      if (node.preview === null) node.preview = files.inside(node.work, "preview");
-      node.job = this.fountain.enqueue(new Job("preview", { target: node }));
+    const wanted = nodes.filter((node) => node instanceof Picture && !busy(node));
+    const now = wanted.slice(0, PREVIEW_BATCH);
+    const later = wanted.slice(PREVIEW_BATCH);
+    for (const node of now) queuePreview(this.fountain, node);
+    if (later.length > 0) {
+      const job = this.fountain.enqueue(new Job("queuePreviews", { target: this.library, nodes: synchronized(later) }));
       this.library.stats.queued++;
-      queued++;
     }
-    return queued;
+    return wanted.length;
   }
 
   /** Converts each node to a format, with an operation: a new conversion under it, at once, and a job that fills it in. */
@@ -143,6 +150,17 @@ function signedInOnly(session) {
 }
 
 const busy = (node) => node.job !== null && (node.job.state === "queued" || node.job.state === "running");
+
+/** How many previews one transaction queues: those a call queues at once, and each batch after. */
+const PREVIEW_BATCH = 10;
+
+/** Queues the preview of a picture, with its directory, in the transaction under way. */
+function queuePreview(fountain, picture) {
+  const { files } = contexts.get(fountain);
+  if (picture.preview === null) picture.preview = files.inside(picture.work, "preview");
+  picture.job = fountain.enqueue(new Job("preview", { target: picture }));
+  fountain.well.root.library.stats.queued++;
+}
 
 /** Counts of jobs, kept in the stats that every client shows, in the transaction that changes each job. */
 function countJob(stats, from, to) {
@@ -214,6 +232,25 @@ function handlersFor(fountain) {
           library.imported += found.length;
           library.stats.pictures += found.length;
           job.progress = library.imported / names.length;
+        });
+        await pause(); // give way between transactions (guide, section 2.7)
+      }
+    },
+
+    /**
+     * Queues the previews that a call left for later, a batch a transaction, with a pause between.
+     * A picture that was removed, or was queued by another call meanwhile, is left as it is.
+     */
+    queuePreviews: async (job, { signal, update }) => {
+      const nodes = [...job.nodes];
+      for (let at = 0; at < nodes.length && !signal.aborted; at += PREVIEW_BATCH) {
+        const batch = nodes.slice(at, at + PREVIEW_BATCH);
+        update(() => {
+          for (const picture of batch) {
+            if (busy(picture) || !picture.page.pictures.includes(picture)) continue;
+            queuePreview(fountain, picture);
+          }
+          job.progress = Math.min(1, (at + batch.length) / nodes.length);
         });
         await pause(); // give way between transactions (guide, section 2.7)
       }

@@ -57,16 +57,16 @@ runs.
 
 | | 1,000 pictures | 3,000 pictures |
 |---|---|---|
-| import, 25 a transaction | 1.3 s; the server answers in 19 ms (median), 45 ms at most | 3.9 s; 14 ms, 57 ms at most |
-| a new client: the whole library, computed 500 objects a turn and sent 50 records a message | 0.3 s, 0.5 MB, the longest message 10 ms to apply; the server answers in 2.8 ms (median) | 0.9 s, 1.4 MB, the longest message 8 ms; 1.9 ms |
-| 300 previews, 8 at once | 11 s; the server answers in 6.7 ms (median), 98 ms at most | 11 s; 6.5 ms, 129 ms at most |
-| removing all, 100 at a time | answered in 0.18 s; the slowest call 32 ms | 0.84 s; 52 ms |
-| deleting the 300 directories, 20 ms each | after 10 s; the server answers in 0.7 ms meanwhile | after 28 s; 1.1 ms |
+| import, 25 a transaction | 1.7 s; the server answers in 26 ms (median), 56 ms at most | 5.2 s; 27 ms, 56 ms at most |
+| a new client: the whole library, computed 500 objects a turn and sent 50 records a message | 0.3 s, 0.5 MB, the longest message 12 ms to apply; the server answers in 3.1 ms (median), 31 ms at most | 0.8 s, 1.4 MB, the longest message 15 ms; 1.6 ms, 23 ms at most |
+| 300 previews, 8 at once | 14 s; the server answers in 3.4 ms (median), 148 ms at most | 14 s; 3.8 ms, 247 ms at most |
+| removing all, 100 at a time | answered in 0.23 s; the slowest call 33 ms | 0.77 s; 50 ms |
+| deleting the 300 directories, 20 ms each | after 11 s; the server answers in 1.1 ms meanwhile, 33 ms at most | after 28 s; 1.7 ms, 22 ms at most |
 
 On 2026-12-01, at 1,000 pictures: the new client 0.3 s, the previews 16.5 s with answers in 78 ms
 (330 ms at most), removing all 3.7 s with the slowest call 770 ms.
 
-Clients do not freeze while they watch the work: no message took them more than 10 ms. A new client is busy with no message for more than 10 ms. Before gradual delivery (whitepaper 8.18), the whole library came in one message, which took 340 ms to apply, and the server answered others in 138 ms (median) meanwhile; with delivery gradual and the selection still computed whole, the first message took 91 ms. The server does, while it works:
+Clients do not freeze while they watch the work: no message took them more than 7 ms. A new client is busy with no message for more than 10 ms. Before gradual delivery (whitepaper 8.18), the whole library came in one message, which took 340 ms to apply, and the server answered others in 138 ms (median) meanwhile; with delivery gradual and the selection still computed whole, the first message took 91 ms. The server does, while it works:
 it should answer in milliseconds. Found so far, measured in one process without disk, converters
 or network:
 
@@ -149,14 +149,14 @@ or network:
   passwords is now prepared first, on Node's thread pool, and then runs as any other (Fountain's
   user model, A1a). While a new client signs in, the server answers others in 22 to 56 ms at
   most, from 110 to 130.
-- **Partly fixed: a call that queues 100 previews takes 150 to 220 ms.** It makes some 300
-  objects (the jobs, the preview directories, the job index's entries), and the time is spent
-  on them: Aquifer's barrier placing them, Deepwell writing their records, and the deliveries.
+- **Fixed: a call that queued 100 previews held the server up for 150 to 250 ms.** It made some
+  300 objects in one transaction: the jobs, the preview directories, the job index's entries.
   The job index checked all of a node's entries again on each insert (Deepwell checks a node's
   new entries only, `frozenArrayFrom`), and Aquifer's barrier read the same metadata records
-  again and again (a `GcState` keeps them for its transaction): from 170 to 190 ms a call to 150
-  to 180 in one process, and an import page from 31 to 25 ms. What is left is the size of the
-  call: work that does not need to be one transaction can be done in several.
+  again and again (a `GcState` keeps them for its transaction); an import page went from 31 to
+  25 ms. And the call now queues 10 previews, and a job queues the rest, 10 a transaction, with a
+  pause between (guide, section 2.7). A call takes about 45 ms; during the previews, the server
+  keeps others waiting 93 ms at most, from 148 at 1,000 pictures and 247 at 3,000.
 - **Open: a selection is still walked whole when what a rule selects loses objects**, as when
   pictures are removed: only that tells what is no longer reached. When rules only add, the
   selection is extended from what they added.

@@ -65,6 +65,27 @@ describe("the picture library", function () {
     assert.ok(named("harbour-00000").work !== null);
   });
 
+  it("queues many previews a few at a time, the rest by a job, and none twice", async function () {
+    const many = [...client.library.pages[0].pictures].slice(10, 45);
+    const jobs = new Map(); // picture → the preview jobs it was given
+    client.store.world.repeat(() => {
+      for (const picture of many) {
+        if (!picture.job || picture.job.kind !== "preview") continue;
+        if (!jobs.has(picture)) jobs.set(picture, new Set());
+        jobs.get(picture).add(picture.job);
+      }
+    });
+    assert.equal(await client.store.session.preview(...many), 35);
+    assert.equal(many.filter((picture) => picture.job && picture.job.kind === "preview").length, 10, "ten queued by the call");
+    // Asked again before the job has queued the rest: those are queued by this call, and the
+    // job leaves them as they are.
+    const again = await client.store.session.preview(...many);
+    assert.ok(again <= 25, "the ten are busy: " + again);
+    await until(() => many.every((picture) => picture.job && picture.job.kind === "preview" && picture.job.state === "done"), "the previews", 60000);
+    assert.ok(many.every((picture) => picture.thumbnail !== null));
+    assert.ok(many.every((picture) => jobs.get(picture).size === 1), "each picture had one preview job");
+  });
+
   it("makes previews, and a page's thumbnails arrive when the page is subscribed to", async function () {
     const first = client.library.pages[0];
     const three = [...first.pictures].slice(0, 3);

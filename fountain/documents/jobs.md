@@ -69,7 +69,7 @@ On a client, a job is an object of the built-in class `store.Job`, with those fi
 
 # 3. Not done
 
-- **Workers in other processes or on other machines.** Handlers run in the server's process, and start programs from there. The queue being in the database, a worker elsewhere could take jobs from it as a client of the protocol; nothing does.
+- **Workers in other processes or on other machines.** Handlers run in the server's process, and start programs from there. The queue being in the database, a worker elsewhere could take jobs from it as a client of the protocol; nothing does. The whitepaper's section 8.21 proposes such workers, *worker clients*: a child process, a worker thread or another machine that subscribes to what it needs and writes its results as any client does.
 - **Retrying.** A failed job stays failed. An application queues a new one.
 - **Priorities, and fairness between users.** The queue is in order of arrival. One user's batch of a thousand is ahead of everyone who comes after.
 - **Progress from an external program.** `runProcess` gives what the program wrote when it has ended. A program that reports how far it is, a line at a time, needs its output as it comes.

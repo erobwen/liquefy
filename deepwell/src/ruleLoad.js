@@ -52,6 +52,10 @@ export class RuleLoad {
     this.fetching = false;
     this.dirty = false;
     this.acted = false;
+    // How the selection is to be brought up to date: walked whole from the start (`full`), or,
+    // when rules have only selected more since, extended from what they added (`additions`).
+    this.full = true;
+    this.additions = [];
 
     this.handle = {
       selection: new Selection(),
@@ -77,8 +81,9 @@ export class RuleLoad {
     try {
       for (;;) {
         this.dirty = false;
-        const missing = this.close();
+        const missing = this.full ? this.close() : this.extend();
         if (missing.size > 0) {
+          this.full = true; // what arrives is taken up by a whole walk
           this.handle.loaded = false;
           if (!this.fetch([...missing])) return; // waits
         } else if (!this.dirty) {
@@ -114,6 +119,8 @@ export class RuleLoad {
    * returns the identities of the objects selected that are not in memory.
    */
   close() {
+    this.full = false;
+    this.additions = [];
     const well = this.well;
     const reached = new Selection();
     const visited = new Set();
@@ -163,6 +170,50 @@ export class RuleLoad {
     return missing;
   }
 
+  /**
+   * Extends the selection from what rules that ran again have added, when they removed nothing:
+   * then nothing can leave, and only what is new needs to be walked, not the whole selection
+   * again. A transaction that adds a page to a library of thousands of pictures walks the page.
+   * Removals, and rules stopped or excluded, take the whole walk of close(), which alone can tell
+   * what is no longer reached. Returns the identities selected that are not in memory.
+   */
+  extend() {
+    const well = this.well;
+    const missing = new Set();
+    const want = (id) => {
+      const object = well.inMemory(id);
+      if (object !== undefined) return object;
+      if (!well.gone.has(id)) missing.add(id);
+      return undefined;
+    };
+    const queue = [];
+    for (const item of this.additions) {
+      const object = typeof(item) === "string" ? want(item) : item;
+      if (object !== undefined) queue.push(object);
+    }
+    this.additions = [];
+    const joined = [];
+    const visited = new Set();
+    while (queue.length > 0) {
+      const object = queue.pop();
+      if (this.held.has(object) || visited.has(object)) continue;
+      visited.add(object);
+      const entry = this.entryFor(object);
+      if (entry.excluded) continue;
+      if (entry.needs !== null) want(entry.needs);
+      this.held.add(object);
+      well.hold(object);
+      joined.push(object);
+      for (const item of entry.selects) {
+        const selected = typeof(item) === "string" ? want(item) : item;
+        if (selected !== undefined && !this.held.has(selected)) queue.push(selected);
+      }
+    }
+    this.handle.selection = this.held;
+    if (this.onChange !== null && joined.length > 0) this.onChange(joined, []);
+    return missing;
+  }
+
   /** The application of the rule to one object: a repeater, made when the object is first met. */
   entryFor(object) {
     let entry = this.entries.get(object);
@@ -206,7 +257,19 @@ export class RuleLoad {
       // The selection is settled once, at the end of the transaction, however many rules ran
       // again in it: a transaction that changes a hundred objects walks the selection once,
       // not a hundred times (Well.flush).
-      if (entry.started && !same) this.settleLater();
+      if (entry.started && !same) {
+        // Only more selected: the selection is extended from what was added. Anything else, a
+        // walk of all of it.
+        const kept = new Set(entry.selects);
+        const added = before.excluded === entry.excluded && before.needs === entry.needs && before.selects.every((item) => kept.has(item));
+        if (added) {
+          const had = new Set(before.selects);
+          for (const item of entry.selects) if (!had.has(item)) this.additions.push(item);
+        } else {
+          this.full = true;
+        }
+        this.settleLater();
+      }
       entry.started = true;
     }, { independent: true });
     return entry;

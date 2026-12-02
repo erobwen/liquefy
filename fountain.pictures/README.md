@@ -111,14 +111,24 @@ or network:
   took more than a few hundred milliseconds. (The bench's pinger also ran several pings at once
   from the second phase on, which made its numbers unreliable; it pings one at a time now. With
   `TRACE=1` it reports pauses in its own event loop.)
+- **Fixed: an import transaction cost more the larger the library.** A page of 100 pictures took
+  60 ms at first and 230 ms with 6,000 pictures and two clients. At each commit Aquifer looked up
+  every reference of every changed record, not only the new ones: the page's other pictures, the
+  library's pages, and each pin's bucket; and the pins were kept in 64 buckets, so that each pin
+  rewrote a sixty-fourth of everything pinned. Aquifer now looks up only the references a
+  transaction adds, and pins are kept in 4,096 buckets. A page costs the same however large the
+  library. Deepwell extends a selection from what its rules added, instead of walking all of it,
+  when they only added. And the import writes 25 pictures a transaction. During the import, with
+  3,000 pictures, the server answers in 37 ms (median) instead of 122, and 84 ms at most.
+- **Fixed: releasing thousands of tombstones was quadratic.** Each release read every
+  tombstone's key to find the next. With 3,000 pictures, the directories took 524 s to delete;
+  they take 32 s, nearly all of it the slow disk.
 - **Open: each transaction waits for the disk.** LMDB's commits are synchronous and durable;
   without flushing to disk, the server's answers are about twice as fast. Committing
   asynchronously, or grouping commits, is a question for the store.
-- **Open: a selection is still walked whole when what a rule selects does change**, as when a
-  hundred pictures are given jobs. That is linear in the size of the selection, once per
-  transaction.
-- **Open: subscribing pins every object selected**, and the pins are kept in 64 records that are
-  rewritten as they grow: a subscription of 5,000 objects writes them over and over.
+- **Open: a selection is still walked whole when what a rule selects loses objects**, as when
+  pictures are removed: only that tells what is no longer reached. When rules only add, the
+  selection is extended from what they added.
 
 ```console
 npm test -w @liquefy/fountain.pictures

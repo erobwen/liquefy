@@ -40,13 +40,18 @@ import { strongReferences, ref } from "./model.js";
  * names that begin with "$", so it never meets this one.
  */
 export const PINS_FIELD = "$pins";
-const PIN_BUCKETS = 64;
+const PIN_FANOUT = 64;
 
-/** Which of the pin buckets an id goes in: FNV-1a, so that no one record grows large. */
-function pinBucket(id) {
+/**
+ * Where an id's pin goes: a group of the pins object, and a bucket of that group, by FNV-1a.
+ * Two levels of 64, so that a bucket stays small however many objects are pinned: a pin rewrites
+ * its bucket, and with one level of 64 buckets, each held a sixty-fourth of everything pinned.
+ */
+function pinPlace(id) {
   let hash = 0x811c9dc5;
   for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 0x01000193);
-  return "b" + ((hash >>> 0) % PIN_BUCKETS);
+  hash >>>= 0;
+  return { group: "g" + (hash % PIN_FANOUT), bucket: "b" + (Math.floor(hash / PIN_FANOUT) % PIN_FANOUT) };
 }
 
 export class Database {
@@ -163,12 +168,10 @@ export class Database {
    * clears the tombstone, and after a crash finds what is left to do.
    */
   tombstones(limit = Infinity) {
-    const result = [];
-    for (const key of this.store.keys(keys.tombstonePrefix)) {
-      if (result.length >= limit) break;
-      result.push({ id: key.slice(keys.tombstonePrefix.length), value: this.store.get(key) });
-    }
-    return result;
+    // Only as many keys as asked for are read: a release asks for one at a time, and reading every
+    // tombstone's key for each made releasing thousands of them quadratic.
+    const prefix = keys.tombstonePrefix;
+    return this.store.keysBetween(prefix, prefix + "￿", limit).map((key) => ({ id: key.slice(prefix.length), value: this.store.get(key) }));
   }
 
   /** Whether any tombstone is left. */
@@ -298,7 +301,7 @@ export class ObjectTransaction {
     return bucket !== undefined && this.read(bucket)[id] !== undefined;
   }
 
-  /** The bucket object for an id's pin, made, with the pins object, if `make` and missing. */
+  /** The bucket object for an id's pin, made, with the pins object and its group, if `make` and missing. */
   pinBucketOf(id, make) {
     let pins = this.read(ROOT)[PINS_FIELD];
     if (pins === undefined) {
@@ -308,16 +311,20 @@ export class ObjectTransaction {
       root[PINS_FIELD] = pins;
       this.tx.put(keys.objectKey(ROOT), root);
     }
-    const name = pinBucket(id);
-    let bucket = this.read(pins.$ref)[name];
-    if (bucket === undefined) {
-      if (!make) return undefined;
-      bucket = ref(this.create({}));
-      const record = this.touch(pins.$ref);
-      record[name] = bucket;
-      this.tx.put(keys.objectKey(pins.$ref), record);
-    }
-    return bucket.$ref;
+    const { group, bucket } = pinPlace(id);
+    const child = (parent, name) => {
+      let found = this.read(parent)[name];
+      if (found === undefined) {
+        if (!make) return undefined;
+        found = ref(this.create({}));
+        const record = this.touch(parent);
+        record[name] = found;
+        this.tx.put(keys.objectKey(parent), record);
+      }
+      return found.$ref;
+    };
+    const groupId = child(pins.$ref, group);
+    return groupId === undefined ? undefined : child(groupId, bucket);
   }
 
   /** The commit that last changed an object (0 if it has not changed since this was kept). */
@@ -349,8 +356,12 @@ export class ObjectTransaction {
       const before = this.referencesBefore.get(id) ?? new Map();
       const after = strongReferences(record);
       // Strong references must point at existing objects. Weak references may dangle (§4.4).
+      // Only the references this transaction added are looked up: one that was there before named
+      // an object that existed then, and nothing referred to from a live object is reclaimed, nor
+      // does the collector run inside a transaction. Looking up every reference of every changed
+      // record made adding one object to a long list cost a lookup for each of its elements.
       for (const target of after.keys()) {
-        if (!this.exists(target)) throw new Error(`Object ${id} references missing object ${target}`);
+        if (!before.has(target) && !this.exists(target)) throw new Error(`Object ${id} references missing object ${target}`);
       }
       for (const [target, count] of after) {
         if (!before.has(target)) added.push({ source: id, target });

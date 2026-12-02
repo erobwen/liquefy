@@ -56,7 +56,7 @@ class PicturesSession extends Session {
     return this.fountain.well.root.library;
   }
 
-  /** Imports what is new among the originals: one job, which adds pictures a page at a time. */
+  /** Imports what is new among the originals: one job, which adds pictures a few at a time. */
   importOriginals() {
     signedInOnly(this);
     const library = this.library;
@@ -164,6 +164,9 @@ function headerOf(path) {
 
 const pause = () => new Promise((resolve) => setImmediate(resolve));
 
+/** How many pictures one transaction of the import adds. */
+const IMPORT_BATCH = 25;
+
 /** Runs the converter, and gives what it printed: { file, width, height, bytes }. */
 async function convert(input, output, format, operation, { name = "result", delay = 0, signal } = {}) {
   const { stdout } = await runProcess(process.execPath, [CONVERTER, input, output, format, operation, "--name=" + name, "--delay=" + delay], { signal, timeout: 60000 });
@@ -177,12 +180,16 @@ function handlersFor(fountain) {
   const inputOf = (node) => (node instanceof Picture ? join(originals, node.original) : join(files.pathOf(node.work), node.file));
 
   return {
-    /** Adds the originals not yet imported, in order of their names, a page at a time. */
+    /**
+     * Adds the originals not yet imported, in order of their names, a quarter of a page at a time:
+     * each a transaction of its own, with a pause between, so that clients are answered between
+     * them (guide, section 2.7).
+     */
     import: async (job, { update }) => {
       const library = job.target;
       const names = readdirSync(originals).filter((name) => !name.startsWith(".")).sort();
       while (library.imported < names.length) {
-        const batch = names.slice(library.imported, library.imported + PAGE_SIZE);
+        const batch = names.slice(library.imported, library.imported + IMPORT_BATCH);
         const found = batch.map((name) => {
           try {
             return { name, ...headerOf(join(originals, name)) };
@@ -208,7 +215,7 @@ function handlersFor(fountain) {
           library.stats.pictures += found.length;
           job.progress = library.imported / names.length;
         });
-        await pause(); // give way between pages (guide, section 2.7)
+        await pause(); // give way between transactions (guide, section 2.7)
       }
     },
 

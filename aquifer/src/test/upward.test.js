@@ -136,8 +136,11 @@ describe("volatile roots (pin, unpin)", function () {
     db.transaction((tx) => { for (const id of ids) tx.pin(id); tx.delete(ROOT, "list"); });
     collectAll(db);
     assert.ok(ids.every((id) => db.get(id)));
-    const pins = db.store.get("o/" + db.store.get("o/" + ROOT)[PINS_FIELD].$ref);
-    const largest = Math.max(...Object.values(pins).map((bucket) => Object.keys(db.store.get("o/" + bucket.$ref)).length));
+    // Groups of buckets under the pins object: each bucket holds few.
+    const read = (id) => db.store.get("o/" + id);
+    const pins = read(read(ROOT)[PINS_FIELD].$ref);
+    const buckets = Object.values(pins).flatMap((group) => Object.values(read(group.$ref)));
+    const largest = Math.max(...buckets.map((bucket) => Object.keys(read(bucket.$ref)).length));
     assert.ok(largest < 30, `the largest bucket holds ${largest} pins`);
     db.transaction((tx) => { for (const id of ids) tx.unpin(id); });
     collectAll(db);

@@ -149,9 +149,14 @@ or network:
   passwords is now prepared first, on Node's thread pool, and then runs as any other (Fountain's
   user model, A1a). While a new client signs in, the server answers others in 22 to 56 ms at
   most, from 110 to 130.
-- **Open: a call that queues 100 previews takes 100 to 200 ms.** Half of it is the transaction
-  itself; the rest is the selections walked whole, because each picture's finished job leaves
-  them (the next point), the job index, and the deliveries.
+- **Partly fixed: a call that queues 100 previews takes 150 to 220 ms.** It makes some 300
+  objects (the jobs, the preview directories, the job index's entries), and the time is spent
+  on them: Aquifer's barrier placing them, Deepwell writing their records, and the deliveries.
+  The job index checked all of a node's entries again on each insert (Deepwell checks a node's
+  new entries only, `frozenArrayFrom`), and Aquifer's barrier read the same metadata records
+  again and again (a `GcState` keeps them for its transaction): from 170 to 190 ms a call to 150
+  to 180 in one process, and an import page from 31 to 25 ms. What is left is the size of the
+  call: work that does not need to be one transaction can be done in several.
 - **Open: a selection is still walked whole when what a rule selects loses objects**, as when
   pictures are removed: only that tells what is no longer reached. When rules only add, the
   selection is extended from what they added.

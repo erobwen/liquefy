@@ -63,6 +63,22 @@ export function checkFrozenValue(value, isReference = () => false) {
   return true;
 }
 
+/**
+ * A frozen array of items, checked as a frozen value is, but only the items not checked before:
+ * for code that makes a new frozen array from an old one and a few new items, as an index makes
+ * each of its nodes anew on each insert. Checking the whole array on each write walked all the
+ * items each time, a hundred times over for a hundred inserts into one node.
+ */
+export function frozenArrayFrom(items, isReference = () => false) {
+  for (const item of items) {
+    if (item === undefined || isPrimitive(item) || item instanceof Date || item instanceof Uint8Array) continue;
+    if (!checkFrozenValue(item, isReference)) throw new DataModelError("A frozen value can contain only data, not " + describe(item) + ".");
+  }
+  Object.freeze(items);
+  checkedFrozenValues.add(items);
+  return items;
+}
+
 function checkFrozenContent(value, path, stack, isReference) {
   if (stack.has(value)) throw new DataModelError("A frozen value cannot contain a cycle" + at(path) + ".");
   stack.add(value);
@@ -85,7 +101,11 @@ function checkFrozenContent(value, path, stack, isReference) {
     }
     if ((Array.isArray(item) || isPlainObject(item))) {
       if (!Object.isFrozen(item)) throw new DataModelError("A frozen value must be frozen all the way down; it is not" + at(here) + ".");
+      // What was checked before cannot have changed: an index's node is a new frozen array of
+      // the entries it had, each checked when it was written (data model V9).
+      if (checkedFrozenValues.has(item)) continue;
       checkFrozenContent(item, here, stack, isReference);
+      checkedFrozenValues.add(item);
       continue;
     }
     throw new DataModelError("A frozen value can contain only data, not " + describe(item) + at(here) + ". References, maps and sets belong in fields of their own.");

@@ -200,6 +200,9 @@ export class GcState {
     // the same few containers over and over (isInside), and each read decoded the record anew:
     // most of what a check step cost on LMDB (the picture bench, 2026-12-02).
     this.clusters = new Map();
+    // The same for objects' metadata records (g/): the barrier reads an object's, its parent's
+    // and its referrers' several times as it places a transaction's new objects.
+    this.metas = new Map();
   }
 
   /**
@@ -236,7 +239,22 @@ export class GcState {
   }
 
   meta(id) {
-    return this.tx.get(metaKey(id));
+    let record = this.metas.get(id);
+    if (record === undefined) {
+      record = this.tx.get(metaKey(id)) ?? null;
+      this.metas.set(id, record);
+    }
+    return record ?? undefined;
+  }
+
+  putMeta(id, record) {
+    this.tx.put(metaKey(id), record);
+    this.metas.set(id, record);
+  }
+
+  deleteMeta(id) {
+    this.tx.delete(metaKey(id));
+    this.metas.set(id, null);
   }
 
   /**
@@ -248,7 +266,7 @@ export class GcState {
   updateMeta(id, patch) {
     const before = this.meta(id) ?? {};
     const after = { ...before, ...patch };
-    this.tx.put(metaKey(id), after);
+    this.putMeta(id, after);
     const regionChanged = before.region !== after.region;
     if (regionChanged || Boolean(before.deferred) !== Boolean(after.deferred) || (before.cohort ?? null) !== (after.cohort ?? null)) {
       if (before.region) this.contribute(before.region, before, -1);
@@ -327,7 +345,7 @@ export class GcState {
     this.bury(id);
     this.tx.delete(objectKey(id));
     this.tx.delete(versionKey(id));
-    this.tx.delete(metaKey(id));
+    this.deleteMeta(id);
   }
 
   /**
@@ -726,7 +744,7 @@ export class GcState {
       if (!sources.slice(level).some((from) => this.tx.has(flagKey(to, from))) && this.ensureFlag(to, sources[level]) && level === 0) {
         // The target drew a new source region to its region. Counted only then, so that a
         // popular object costs one write per referring region, not per reference.
-        this.tx.put(metaKey(target), { ...this.meta(target), attracts: (targetMeta.attracts ?? 0) + 1 });
+        this.putMeta(target, { ...this.meta(target), attracts: (targetMeta.attracts ?? 0) + 1 });
       }
       to = this.cluster(to).container;
     }
@@ -1402,7 +1420,7 @@ export class GcState {
           this.bury(member);
           this.tx.delete(objectKey(member));
           this.tx.delete(versionKey(member));
-          this.tx.delete(metaKey(member));
+          this.deleteMeta(member);
           deleted.push(member);
         } else {
           visit(member);

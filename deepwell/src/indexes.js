@@ -19,7 +19,7 @@
  * index stale meanwhile, when one object is read by many keys.
  */
 
-import { DataModelError, deepFreeze } from "./values.js";
+import { DataModelError, deepFreeze, frozenArrayFrom } from "./values.js";
 
 /*------------------------------------------------------------------
  *  Keys (indexes.md section 3)
@@ -107,7 +107,8 @@ const NO_ENTRIES = deepFreeze([]);
 
 function freezeEntries(entries) {
   for (const entry of entries) Object.freeze(entry);
-  return Object.freeze(entries);
+  // The entries kept from the node before were checked when they were written: only new ones are.
+  return frozenArrayFrom(entries);
 }
 
 /*------------------------------------------------------------------

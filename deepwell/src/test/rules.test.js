@@ -1,6 +1,7 @@
 import assert from "assert";
 import { MemoryStore } from "@liquefy/aquifer";
 import { open, load, transaction, Synchronized, synchronized, model, registerClasses, DataModelError } from "../index.js";
+import { RuleLoad } from "../ruleLoad.js";
 
 class Node extends Synchronized {
   key = 0;
@@ -381,6 +382,89 @@ describe("rule loads that share their rules", function () {
     odd.release();
     assert.equal(well.ruleTables.size, 0, "no application outlives the loads that used it");
   });
+});
+
+describe("rule loads that take up removals without walking whole", function () {
+
+  /** What is reachable from a node over left and right, computed from nothing. */
+  function reachable(start) {
+    const seen = new Set();
+    const stack = [start];
+    while (stack.length > 0) {
+      const node = stack.pop();
+      if (!node || seen.has(node)) continue;
+      seen.add(node);
+      stack.push(node.left, node.right);
+    }
+    return seen;
+  }
+
+  it("lets go of a subtree, keeps what is still selected from elsewhere, and of a cycle that nothing selects", function () {
+    const well = openWell();
+    const make = (key) => { const node = new Node(); node.key = key; return node; };
+    let a, b, c, d;
+    transaction(() => {
+      a = well.root.graph = make(1);
+      b = make(2); c = make(3); d = make(4);
+      a.left = b; a.right = c;
+      b.left = d; c.left = d; // d selected twice
+      d.left = b;             // a cycle b → d → b
+    });
+    const runs = [];
+    const handle = load(a, { RuleNode: (node, selection) => { runs.push(node.key); selection.add(node.left, node.right); } });
+    assert.deepEqual(keys(handle.selection), [1, 2, 3, 4]);
+    runs.length = 0;
+    transaction(() => { a.left = null; });
+    assert.deepEqual(keys(handle.selection), [1, 2, 3, 4], "b is still selected by d, which c selects");
+    assert.deepEqual(runs, [1], "only a's rule ran");
+    transaction(() => { c.left = null; });
+    assert.deepEqual(keys(handle.selection), [1, 3], "the cycle b ↔ d, which nothing outside selects, left whole");
+    assert.equal(well.holdsOf(b), 0);
+    assert.equal(well.holdsOf(d), 0);
+    transaction(() => { a.left = d; });
+    assert.deepEqual(keys(handle.selection), [1, 2, 3, 4], "and came back");
+    handle.release();
+  });
+
+  for (const seed of [1, 2, 3, 4, 5]) {
+    it("equal what is reachable after every one of random changes, cycles among them (seed " + seed + ")", function () {
+      let state = seed * 7919;
+      const random = () => { state = (state * 1103515245 + 12345) % 2147483648; return state / 2147483648; };
+      const well = openWell();
+      const nodes = [];
+      transaction(() => {
+        for (let i = 0; i < 40; i++) { const node = new Node(); node.key = i; nodes.push(node); }
+        well.root.graph = nodes[0];
+        for (const node of nodes) {
+          if (random() < 0.6) node.left = nodes[Math.floor(random() * nodes.length)];
+          if (random() < 0.6) node.right = nodes[Math.floor(random() * nodes.length)];
+        }
+      });
+      const close = RuleLoad.prototype.close;
+      let walks = 0;
+      RuleLoad.prototype.close = function () { walks++; return close.call(this); };
+      const handle = load(nodes[0], selectTree);
+      try {
+      for (let step = 0; step < 300; step++) {
+        transaction(() => {
+          for (let k = 0; k < 1 + Math.floor(random() * 3); k++) {
+            const node = nodes[Math.floor(random() * nodes.length)];
+            const field = random() < 0.5 ? "left" : "right";
+            node[field] = random() < 0.4 ? null : nodes[Math.floor(random() * nodes.length)];
+          }
+        });
+        const expected = reachable(nodes[0]);
+        assert.deepEqual(keys(handle.selection), keys(expected), "step " + step);
+        for (const node of nodes) assert.equal(well.holdsOf(node), expected.has(node) ? 1 : 0, "held, step " + step);
+      }
+      } finally {
+        RuleLoad.prototype.close = close;
+      }
+      assert.equal(walks, 1, "walked whole once, at the start: every removal was pruned");
+      handle.release();
+      assert.ok(nodes.every((node) => well.holdsOf(node) === 0));
+    });
+  }
 });
 
 describe("rule loads that grow gradually (design section 3.7)", function () {

@@ -171,5 +171,6 @@ export function applyBarrier(tx, { created, added, removed, counts = [], holds =
 
   for (const id of releases) gc.expireNow(id);
 
+  gc.flush();
   return { dropped: [...created].filter((id) => !placed.has(id)) };
 }

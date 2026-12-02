@@ -53,20 +53,21 @@ library.
 ### What it has found (2026-12-02)
 
 On a laptop with performance and efficiency cores, where timings vary by up to two times between
-runs.
+runs; this run was in one of its slow stretches (an import of 3,000 pictures took 5.2 s in the
+run before).
 
 | | 1,000 pictures | 3,000 pictures |
 |---|---|---|
-| import, 25 a transaction | 1.7 s; the server answers in 26 ms (median), 56 ms at most | 5.2 s; 27 ms, 56 ms at most |
-| a new client: the whole library, computed 500 objects a turn and sent 50 records a message | 0.3 s, 0.5 MB, the longest message 12 ms to apply; the server answers in 3.1 ms (median), 31 ms at most | 0.8 s, 1.4 MB, the longest message 15 ms; 1.6 ms, 23 ms at most |
-| 300 previews, 8 at once | 14 s; the server answers in 3.4 ms (median), 148 ms at most | 14 s; 3.8 ms, 247 ms at most |
-| removing all, 100 at a time | answered in 0.23 s; the slowest call 33 ms | 0.77 s; 50 ms |
-| deleting the 300 directories, 20 ms each | after 11 s; the server answers in 1.1 ms meanwhile, 33 ms at most | after 28 s; 1.7 ms, 22 ms at most |
+| import, 25 a transaction | 1.8 s; the server answers in 29 ms (median), 59 ms at most | 6.9 s; 42 ms, 76 ms at most |
+| a new client: the whole library, computed 500 objects a turn and sent 50 records a message | 0.3 s, 0.5 MB, the longest message 23 ms to apply; the server answers in 11 ms (median), 205 ms at most | 1.1 s, 1.4 MB, the longest message 22 ms; 8.4 ms, 103 ms at most |
+| 300 previews, 8 at once, 10 queued a transaction | 16 s; the slowest call 74 ms; the server answers in 9 ms (median), 97 ms at most | 16 s; 74 ms; 11 ms, 130 ms at most |
+| removing all, 100 at a time | answered in 0.68 s; the slowest call 101 ms | 1.8 s; 153 ms |
+| deleting the 300 directories, 20 ms each | after 12 s; the server answers in 1.4 ms meanwhile, 104 ms at most | after 31 s; 1.9 ms, 98 ms at most |
 
 On 2026-12-01, at 1,000 pictures: the new client 0.3 s, the previews 16.5 s with answers in 78 ms
 (330 ms at most), removing all 3.7 s with the slowest call 770 ms.
 
-Clients do not freeze while they watch the work: no message took them more than 7 ms. A new client is busy with no message for more than 10 ms. Before gradual delivery (whitepaper 8.18), the whole library came in one message, which took 340 ms to apply, and the server answered others in 138 ms (median) meanwhile; with delivery gradual and the selection still computed whole, the first message took 91 ms. The server does, while it works:
+Clients do not freeze while they watch the work: no message took them more than 17 ms. A new client is busy with no message for more than 10 ms. Before gradual delivery (whitepaper 8.18), the whole library came in one message, which took 340 ms to apply, and the server answered others in 138 ms (median) meanwhile; with delivery gradual and the selection still computed whole, the first message took 91 ms. The server does, while it works:
 it should answer in milliseconds. Found so far, measured in one process without disk, converters
 or network:
 
@@ -157,9 +158,16 @@ or network:
   25 ms. And the call now queues 10 previews, and a job queues the rest, 10 a transaction, with a
   pause between (guide, section 2.7). A call takes about 45 ms; during the previews, the server
   keeps others waiting 93 ms at most, from 148 at 1,000 pictures and 247 at 3,000.
-- **Open: a selection is still walked whole when what a rule selects loses objects**, as when
-  pictures are removed: only that tells what is no longer reached. When rules only add, the
-  selection is extended from what they added.
+- **Fixed: a selection was walked whole when what a rule selects lost objects**, as when
+  pictures are removed: two clients' selections of 3,400 objects each, for every call that
+  removed a page. A selection now keeps a spanning tree of itself, and, for each object, the
+  members that select it: what a rule no longer selects is looked at with what hangs from it in
+  the tree, and leaves unless something outside still selects it (Deepwell's design, section
+  3.7). And Aquifer's barrier wrote a region's record once for each object cut from it, a hundred
+  times a call: a `GcState` now writes the cluster records it changed once, at the end. A call
+  that removes a page takes 25 to 35 ms in one process; in the server, the rest of its time is the
+  commit, the cuts, the deliveries and the splices, about even, and the collector, which resolves
+  the cuts of earlier calls as they come due, a hundred at a time (an open point).
 
 ```console
 npm test -w @liquefy/fountain.pictures

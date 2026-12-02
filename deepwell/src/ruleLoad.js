@@ -154,10 +154,18 @@ export class RuleLoad {
     this.fetching = false;
     this.dirty = false;
     this.acted = false;
-    // How the selection is to be brought up to date: walked whole from the start (`full`), or,
-    // when rules have only selected more since, extended from what they added (`additions`).
+    // How the selection is to be brought up to date: walked whole from the start (`full`), or
+    // from what rules gave and took away since (`changes`: { source, added, lost }), or, while
+    // it grows, from what they added (`additions`: { source, item }).
     this.full = true;
+    this.changes = [];
     this.additions = [];
+    // The selection as a graph, so that what leaves it is found without walking all of it: the
+    // member each member was reached through (a spanning tree, null for the start), the members
+    // whose parent each is, and, for each object, the members that select it.
+    this.parents = new Map();
+    this.children = new Map();
+    this.referrers = new Map();
 
     this.handle = {
       selection: new Selection(),
@@ -168,7 +176,7 @@ export class RuleLoad {
     };
     if (this.gradual !== null) {
       this.full = false;
-      this.growth = { queue: [start], next: 0, visited: new Set(), retryFilters: [], retryRules: [] };
+      this.growth = { queue: [start], next: 0, visited: new Set(), retryFilters: [], retryRules: [], parentOf: new Map([[start, null]]) };
       this.growStep(); // the first slice at once
       if (this.growth !== null) {
         well.growing.add(this);
@@ -200,10 +208,19 @@ export class RuleLoad {
       return undefined;
     };
     const resolve = (item) => (typeof(item) === "string" ? want(item, walk) : item);
-    for (const item of this.additions) {
-      const object = resolve(item);
-      if (object !== undefined) growth.queue.push(object);
-    }
+    const reach = (object, from) => {
+      if (!growth.parentOf.has(object)) growth.parentOf.set(object, from);
+      growth.queue.push(object);
+    };
+    const pending = new Map(); // identity being read → the member that selected it
+    const follow = (from, item) => {
+      if (typeof(item) === "string" && !pending.has(item)) pending.set(item, from);
+      const selected = resolve(item);
+      if (selected === undefined) return;
+      this.link(from, selected);
+      if (!this.held.has(selected)) reach(selected, from);
+    };
+    for (const { source, item } of this.additions) follow(source, item);
     this.additions = [];
     const joined = [];
     let walked = 0;
@@ -228,12 +245,10 @@ export class RuleLoad {
         growth.retryRules.push(application);
       }
       this.held.add(object);
+      this.setParent(object, growth.parentOf.get(object) ?? null);
       well.hold(object);
       joined.push(object);
-      for (const item of application.selects) {
-        const selected = resolve(item);
-        if (selected !== undefined && !this.held.has(selected)) growth.queue.push(selected);
-      }
+      for (const item of application.selects) follow(object, item);
     }
     this.handle.selection = this.held;
     if (this.onChange !== null && joined.length > 0) this.onChange(joined, []);
@@ -244,7 +259,10 @@ export class RuleLoad {
       this.arrivals.push(...made);
       for (const id of walk) {
         const object = well.inMemory(id);
-        if (object !== undefined) growth.queue.push(object);
+        if (object === undefined) continue;
+        const from = pending.get(id) ?? null;
+        if (from !== null) this.link(from, object);
+        reach(object, from);
       }
     }
     // What stopped a filter or a rule may have arrived: it is applied again.
@@ -258,10 +276,7 @@ export class RuleLoad {
     for (const application of growth.retryRules.splice(0)) {
       if (application.needs === null || !arrived(application.needs)) continue;
       application.retry(this);
-      for (const item of application.selects) {
-        const selected = resolve(item);
-        if (selected !== undefined && !this.held.has(selected)) growth.queue.push(selected);
-      }
+      for (const item of application.selects) follow(application.object, item);
     }
 
     if (growth.next >= growth.queue.length && growth.retryFilters.length === 0 && growth.retryRules.length === 0 && this.additions.length === 0) {
@@ -333,7 +348,11 @@ export class RuleLoad {
    */
   close() {
     this.full = false;
+    this.changes = [];
     this.additions = [];
+    this.parents = new Map();
+    this.children = new Map();
+    this.referrers = new Map();
     const well = this.well;
     const reached = new Selection();
     const visited = new Set();
@@ -349,6 +368,7 @@ export class RuleLoad {
     // outline of a structure before its details, which is the order a large selection is
     // delivered in (Fountain, whitepaper 8.18).
     const queue = [this.start];
+    const parentOf = new Map([[this.start, null]]);
     for (let next = 0; next < queue.length; next++) {
       const object = queue[next];
       if (visited.has(object)) continue;
@@ -367,10 +387,14 @@ export class RuleLoad {
       // What stopped the rule has arrived: apply it again.
       if (arrived(application.needs)) application.retry(this);
       reached.add(object);
+      this.setParent(object, parentOf.get(object) ?? null);
       if (application.needs !== null) want(application.needs);
       for (const item of application.selects) {
         const selected = typeof(item) === "string" ? want(item) : item;
-        if (selected !== undefined) queue.push(selected);
+        if (selected === undefined) continue;
+        this.link(object, selected);
+        if (!parentOf.has(selected)) parentOf.set(selected, object);
+        queue.push(selected);
       }
     }
 
@@ -394,11 +418,12 @@ export class RuleLoad {
   }
 
   /**
-   * Extends the selection from what rules that ran again have added, when they removed nothing:
-   * then nothing can leave, and only what is new needs to be walked, not the whole selection
-   * again. A transaction that adds a page to a library of thousands of pictures walks the page.
-   * Removals, and rules stopped or excluded, take the whole walk of close(), which alone can tell
-   * what is no longer reached. Returns the identities selected that are not in memory.
+   * Brings the selection up to date from what rules that ran again gave and took away, without
+   * walking all of it: what they added is walked, and what they took away is pruned (prune()). A
+   * transaction that adds a page to a library of thousands of pictures walks the page, and one
+   * that removes a page's pictures looks at those pictures and what hangs from them. Rules
+   * stopped, filters that changed, and objects that are not in memory take the whole walk of
+   * close(). Returns the identities selected that are not in memory.
    */
   extend() {
     const well = this.well;
@@ -410,9 +435,36 @@ export class RuleLoad {
       return undefined;
     };
     const queue = [];
-    for (const item of this.additions) {
+    const parentOf = new Map();
+    const lostFromParent = new Set();
+    // In the order they were made: a change may give back what an earlier one took away.
+    for (const { source, added, lost } of this.changes) {
+      if (!this.held.has(source)) continue;
+      for (const item of added) {
+        const object = typeof(item) === "string" ? want(item) : item;
+        if (object === undefined) continue;
+        this.link(source, object);
+        if (!this.held.has(object)) {
+          if (!parentOf.has(object)) parentOf.set(object, source);
+          queue.push(object);
+        }
+      }
+      for (const item of lost) {
+        const object = typeof(item) === "string" ? well.inMemory(item) : item;
+        if (object === undefined) continue;
+        this.unlink(source, object);
+        if (this.parents.get(object) === source) lostFromParent.add(object);
+      }
+    }
+    this.changes = [];
+    for (const { source, item } of this.additions) {
       const object = typeof(item) === "string" ? want(item) : item;
-      if (object !== undefined) queue.push(object);
+      if (object === undefined) continue;
+      this.link(source, object);
+      if (!this.held.has(object)) {
+        if (!parentOf.has(object)) parentOf.set(object, source);
+        queue.push(object);
+      }
     }
     this.additions = [];
     const joined = [];
@@ -429,16 +481,132 @@ export class RuleLoad {
       const application = this.applicationOf(entry, object);
       if (application.needs !== null) want(application.needs);
       this.held.add(object);
+      this.setParent(object, parentOf.get(object) ?? null);
       well.hold(object);
       joined.push(object);
       for (const item of application.selects) {
         const selected = typeof(item) === "string" ? want(item) : item;
-        if (selected !== undefined && !this.held.has(selected)) queue.push(selected);
+        if (selected === undefined) continue;
+        this.link(object, selected);
+        if (!this.held.has(selected)) {
+          if (!parentOf.has(selected)) parentOf.set(selected, object);
+          queue.push(selected);
+        }
       }
     }
+    const left = this.prune(lostFromParent);
     this.handle.selection = this.held;
-    if (this.onChange !== null && joined.length > 0) this.onChange(joined, []);
+    // What joined and left again in the same settling is told as neither.
+    const gone = new Set(left);
+    const came = new Set(joined);
+    const told = { joined: joined.filter((object) => !gone.has(object)), left: left.filter((object) => !came.has(object)) };
+    if (this.onChange !== null && (told.joined.length > 0 || told.left.length > 0)) this.onChange(told.joined, told.left);
     return missing;
+  }
+
+  /**
+   * What leaves when members are no longer selected by their parents in the spanning tree: of the
+   * subtrees below them, everything that a member outside the subtrees still selects stays, with
+   * what that selects in turn; the rest leaves. The cost is that of the subtrees, not of the
+   * selection, and a cycle that nothing outside selects leaves whole. Returns what left.
+   */
+  prune(roots) {
+    const subtree = new Set();
+    const stack = [];
+    for (const root of roots) {
+      if (!this.held.has(root)) continue;
+      const parent = this.parents.get(root);
+      // Selected again by its parent in a later change: nothing to do.
+      if (parent !== null && parent !== undefined && this.held.has(parent) && this.referrers.get(root)?.has(parent)) continue;
+      if (!subtree.has(root)) {
+        subtree.add(root);
+        stack.push(root);
+      }
+    }
+    while (stack.length > 0) {
+      const object = stack.pop();
+      for (const child of this.children.get(object) || []) {
+        if (this.held.has(child) && !subtree.has(child)) {
+          subtree.add(child);
+          stack.push(child);
+        }
+      }
+    }
+    if (subtree.size === 0) return [];
+    // Anchored from outside, and what the anchored select within the subtrees.
+    const kept = new Set();
+    const queue = [];
+    for (const object of subtree) {
+      for (const referrer of this.referrers.get(object) || []) {
+        if (!this.held.has(referrer) || subtree.has(referrer)) continue;
+        this.setParent(object, referrer);
+        kept.add(object);
+        queue.push(object);
+        break;
+      }
+    }
+    for (let next = 0; next < queue.length; next++) {
+      const object = queue[next];
+      const application = this.entries.get(object)?.application;
+      if (!application) continue;
+      for (const item of application.selects) {
+        const selected = typeof(item) === "string" ? this.well.inMemory(item) : item;
+        if (selected === undefined || !subtree.has(selected) || kept.has(selected)) continue;
+        this.setParent(selected, object);
+        kept.add(selected);
+        queue.push(selected);
+      }
+    }
+    const left = [];
+    for (const object of subtree) {
+      if (kept.has(object)) continue;
+      this.leave(object);
+      left.push(object);
+    }
+    return left;
+  }
+
+  /** A member leaves the selection: let go of, and taken out of the graph. */
+  leave(object) {
+    this.held.delete(object);
+    this.well.release(object);
+    const application = this.entries.get(object)?.application;
+    if (application) {
+      for (const item of application.selects) {
+        const selected = typeof(item) === "string" ? this.well.inMemory(item) : item;
+        if (selected !== undefined) this.unlink(object, selected);
+      }
+    }
+    const parent = this.parents.get(object);
+    if (parent !== null && parent !== undefined) this.children.get(parent)?.delete(object);
+    this.parents.delete(object);
+    this.children.delete(object);
+    this.drop(object);
+  }
+
+  setParent(object, parent) {
+    const before = this.parents.get(object);
+    if (before === parent) return;
+    if (before !== null && before !== undefined) this.children.get(before)?.delete(object);
+    this.parents.set(object, parent);
+    if (parent === null) return;
+    let children = this.children.get(parent);
+    if (children === undefined) this.children.set(parent, children = new Set());
+    children.add(object);
+  }
+
+  /** A member selects an object (it is a referrer of it, in the selection's graph). */
+  link(source, object) {
+    let referrers = this.referrers.get(object);
+    if (referrers === undefined) this.referrers.set(object, referrers = new Set());
+    referrers.add(source);
+  }
+
+  unlink(source, object) {
+    const referrers = this.referrers.get(object);
+    if (referrers === undefined) return;
+    referrers.delete(source);
+    if (referrers.size === 0) this.referrers.delete(object);
   }
 
   /**
@@ -512,13 +680,26 @@ export class RuleLoad {
    * from what was added; anything else takes a walk of all of it.
    */
   applicationChanged(object, before, application) {
-    const kept = new Set(application.selects);
-    const added = this.held.has(object) && before.needs === application.needs && before.selects.every((item) => kept.has(item));
-    if (added) {
-      const had = new Set(before.selects);
-      for (const item of application.selects) if (!had.has(item)) this.additions.push(item);
+    // What an object outside the selection selects is not followed: it changes nothing.
+    if (!this.held.has(object)) return;
+    // An object selected before it was in memory was selected by its identity: compared as the
+    // object it is now, so that the same object is neither lost nor added.
+    const same = (item) => (typeof(item) === "string" ? this.well.inMemory(item) ?? item : item);
+    const beforeItems = before.selects.map(same);
+    const afterItems = application.selects.map(same);
+    const had = new Set(beforeItems);
+    const has = new Set(afterItems);
+    const added = afterItems.filter((item) => !had.has(item));
+    const lost = beforeItems.filter((item) => !has.has(item));
+    if (before.needs !== application.needs) {
+      this.full = true; // a rule stopped, or ran to its end: walked whole
+    } else if (this.growth !== null) {
+      // While it grows, what is added is walked by a later slice; what is taken away waits for
+      // a whole walk once it is complete.
+      for (const item of added) this.additions.push({ source: object, item });
+      if (lost.length > 0) this.full = true;
     } else {
-      this.full = true;
+      this.changes.push({ source: object, added, lost });
     }
     this.settleLater();
   }
@@ -560,6 +741,10 @@ export class RuleLoad {
     for (const object of this.held) this.well.release(object);
     const left = [...this.held];
     this.held = new Set();
+    this.parents = new Map();
+    this.children = new Map();
+    this.referrers = new Map();
+    this.changes = [];
     if (this.onChange !== null && left.length > 0) this.onChange([], left);
     this.arrivals = [];
     this.handle.selection = new Selection();

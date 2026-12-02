@@ -164,6 +164,16 @@ export class Collector {
     this.lastStep = null;
     return this.store.transaction((tx) => {
       const gc = this.gc(tx);
+      try {
+        return this.stepWith(gc, previous, flush);
+      } finally {
+        gc.flush(); // what the step held back: its cluster records, written once
+      }
+    });
+  }
+
+  stepWith(gc, previous, flush) {
+    {
       // What to do is chosen from keys alone (K1): no cohort record is read but the one chosen.
       const ready = gc.readyCohort();
       if (ready) {
@@ -203,7 +213,7 @@ export class Collector {
       this.stats.steps++;
       this.ladder(gc, next);
       return true;
-    });
+    }
   }
 
   /**

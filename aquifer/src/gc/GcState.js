@@ -200,6 +200,10 @@ export class GcState {
     // the same few containers over and over (isInside), and each read decoded the record anew:
     // most of what a check step cost on LMDB (the picture bench, 2026-12-02).
     this.clusters = new Map();
+    // Cluster records changed and not yet written: a cluster's counters change with every object
+    // that moves in or out of it, and a transaction that cuts a hundred objects from one region
+    // wrote its record, and its containers', a hundred times. Written once, by flush().
+    this.dirtyClusters = new Set();
     // The same for objects' metadata records (g/): the barrier reads an object's, its parent's
     // and its referrers' several times as it places a transaction's new objects.
     this.metas = new Map();
@@ -612,14 +616,24 @@ export class GcState {
   }
 
   putCluster(record) {
-    this.tx.put(regionKey(record.id), record);
     this.clusters.set(record.id, record);
+    this.dirtyClusters.add(record.id);
+  }
+
+  /** Writes what this state holds back: the cluster records changed. At the end of each transaction's work. */
+  flush() {
+    for (const id of this.dirtyClusters) {
+      const record = this.clusters.get(id);
+      if (record) this.tx.put(regionKey(id), record);
+    }
+    this.dirtyClusters.clear();
   }
 
   /** Deletes a cluster's record: every deletion goes through here, so that what is read stays true. */
   deleteClusterRecord(id) {
     this.tx.delete(regionKey(id));
     this.clusters.set(id, null);
+    this.dirtyClusters.delete(id);
   }
 
   patchCluster(id, patch) {

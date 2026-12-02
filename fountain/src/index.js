@@ -1340,14 +1340,25 @@ export class Fountain {
 
   /** Whether a session's user may read an object: what a selection may contain, and pass through. */
   mayRead(target, object) {
+    const fixed = this.fixedReadRight(target, object);
+    return fixed !== undefined ? fixed : object.canRead(viewOf(target).session.user) === true;
+  }
+
+  /**
+   * The right to read an object as far as it is settled without the object's `canRead`: true or
+   * false, or undefined if `canRead` decides. What decides it here does not change while a
+   * subscription lasts: an object's class, the session and its user (a new user releases the
+   * subscriptions), and its grants. A subscription watches, in a repeater, only the objects
+   * whose `canRead` decides; in an application without `canRead`, none.
+   */
+  fixedReadRight(target, object) {
     const session = viewOf(target).session;
     if (isPart(object)) return true; // delivered as a part of what it is reached through (Z5)
     if (isServerOnly(object)) return false;
     if (object instanceof Session) return object === session;
-    const user = session.user;
-    if (this.isSuperUser(user)) return true;
+    if (this.isSuperUser(session.user)) return true;
     if (stateOf(session).grants.has(object)) return true;
-    return typeof(object.canRead) === "function" ? object.canRead(user) === true : true;
+    return typeof(object.canRead) === "function" ? undefined : true;
   }
 
   /** Whether a session's user may write a property of an object it holds. */
@@ -1497,11 +1508,12 @@ export class Fountain {
     state.subscriptions.add(subscription);
     state.subs.set(sub, subscription);
     const filter = (object) => this.mayRead(state, object);
+    const fixedFilter = (object) => this.fixedReadRight(state, object);
     const onChange = (joined, left) => this.selectionChanged(state, subscription, joined, left);
     try {
       subscription.handle = entry.whole
         ? this.well.load(start, (from, selection) => wholeSelection(this.well, from, entry.rules, filter, selection), { onChange })
-        : this.well.load(start, entry.effective || withParts(this.well, entry.rules), { filter, onChange });
+        : this.well.load(start, entry.effective || withParts(this.well, entry.rules), { filter, fixedFilter, onChange });
       subscription.handle.rules = entry.rules;
     } catch (error) {
       state.subscriptions.delete(subscription);

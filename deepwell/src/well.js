@@ -833,7 +833,10 @@ export class Well {
    *
    * Options, before or after the action: `filter(object)`, for a table of rules, says whether
    * the selection may contain an object, and pass through it; Fountain passes a user's right
-   * to read. `onChange(joined, left)`, for either kind, is told, with two arrays, each time
+   * to read. `fixedFilter(object)`, with it, gives the filter's answer where it cannot change
+   * while the load lasts, true or false, and undefined where it can: those objects are decided
+   * once, and only the others are filtered by a repeater, which runs again when what the filter
+   * read changes. `onChange(joined, left)`, for either kind, is told, with two arrays, each time
    * objects join or leave the selection, and with everything as `left` when the load is
    * released.
    */

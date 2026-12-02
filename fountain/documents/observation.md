@@ -89,7 +89,7 @@ A stub reveals that an object exists, and its class (user model E1).
 - the identities an object refers to are kept until the object is written;
 - subscriptions with the same registered selector share the applications of its rules in Deepwell.
 
-What each session adds is its own filter, its memberships and its delivery: in the picture library, about 3 ms for each page of 100 imported pictures, where it was 11 ms when each session computed everything itself (2026-12-02).
+What each session adds is its memberships, its delivery, and its filter where `canRead` decides (user model S3). In the picture library, that is about a seventh of what a session cost when each computed everything itself: under 1 ms for each page of 100 imported pictures, on a machine where an import page without subscribers takes 28 ms (2026-12-02). Records go to connections that take text as JSON serialized once per commit.
 
 **D8. Deliveries are in the order of their commits.** A client that applies them in order moves from one committed state to the next.
 

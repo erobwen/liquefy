@@ -139,6 +139,7 @@ export class RuleLoad {
     this.rules = rules;
     this.action = action;
     this.filter = options.filter || null;
+    this.fixedFilter = options.fixedFilter || null; // the filter's answers that cannot change: true, false, or undefined
     this.onChange = options.onChange || null; // (joined, left), each an array, when the selection changes
 
     this.entries = new Map(); // object → { application, filter (a repeater), excluded, needs, started }
@@ -333,6 +334,25 @@ export class RuleLoad {
     entry = { application: null, filter: null, excluded: false, needs: null, started: false };
     this.entries.set(object, entry);
     if (this.filter === null) return entry;
+    if (this.fixedFilter !== null) {
+      // An answer that cannot change while the load lasts needs no repeater: most objects, in
+      // most applications, are decided by their class, or by who the user is.
+      let fixed;
+      well.inRule++;
+      try {
+        fixed = this.world.withoutRecording(() => this.fixedFilter(object));
+      } catch (error) {
+        if (!(error instanceof NotLoaded)) throw error;
+        fixed = undefined;
+      } finally {
+        well.inRule--;
+      }
+      if (fixed === true || fixed === false) {
+        entry.excluded = !fixed;
+        entry.started = true;
+        return entry;
+      }
+    }
     entry.filter = this.world.repeat("filter", () => {
       let excluded;
       let needs = null;

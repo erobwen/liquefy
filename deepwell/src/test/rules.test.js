@@ -383,6 +383,26 @@ describe("rule loads that share their rules", function () {
   });
 });
 
+describe("rule loads with a fixed filter", function () {
+
+  it("decide once what fixedFilter settles, and watch only the rest", function () {
+    const well = reopen(withTree(3));
+    const watched = [];
+    // Keys below 3 are settled; the others are decided by their note, which can change.
+    const handle = load(well.root.tree, selectTree, {
+      fixedFilter: (node) => (node.key < 3 ? node.key !== 0 : undefined),
+      filter: (node) => { watched.push(node.key); return node.key < 3 ? node.key !== 0 : node.note.published || node.key === 3; },
+    });
+    assert.deepEqual(keys(handle.selection), [1, 2, 3]);
+    assert.deepEqual([...new Set(watched)].sort((a, b) => a - b), [3, 5], "the filter ran only for what fixedFilter left open, and was reached");
+    const five = well.inMemory(model.identityOf(well.root.tree)).right;
+    transaction(() => { five.note.published = true; });
+    assert.deepEqual(keys(handle.selection), [1, 2, 3, 5], "what the filter read changed: it ran again, and 4 and 6 are filtered in turn");
+    assert.deepEqual([...new Set(watched)].sort((a, b) => a - b), [3, 4, 5, 6]);
+    handle.release();
+  });
+});
+
 describe("rule loads: onChange", function () {
 
   it("is told what joins and leaves the selection, and everything as left on release", function () {

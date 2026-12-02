@@ -176,7 +176,7 @@ subscription.release();
 **S2. A subscription starts from what the user may read.**
 
 **S3. A selection passes only through what the user may read.** An object that `mayRead` refuses is not in the selection, and neither is anything that is reached through it only.
-*Maintained by:* Deepwell's `load`, with `mayRead` as its filter.
+*Maintained by:* Deepwell's `load`, with `mayRead` as its filter. Everything in Z5 except `canRead` stays fixed while a subscription lasts: the class, the session, its user (a new user releases the subscriptions) and its grants. That part goes to `load` as `fixedReadRight`, its `fixedFilter`, and decides an object once. Only objects that `canRead` decides are watched by a repeater, which runs again when what `canRead` read changes. In an application without `canRead`, no object is watched.
 
 **S4. A selection follows the rights as well as the data.** When what `canRead` reads changes, so that its answer changes, the object joins or leaves the selection, with what is reached through it.
 *Verified by:* a test that gives a right, and takes one away.

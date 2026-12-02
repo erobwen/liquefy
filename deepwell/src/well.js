@@ -90,7 +90,6 @@ export class Well {
 
     // Loads (design section 3): how many loads hold each object, which held objects are pinned
     // in Aquifer, and the pins and unpins not yet written.
-    this.holds = new Map();
 
     // Checks before writes (design section 4), and volatile objects (design section 2).
     this.checks = [];
@@ -131,7 +130,7 @@ export class Well {
       isHeld: (id) => {
         const entry = this.objects.get(id);
         const object = entry && entry.deref();
-        return object !== undefined && this.holds.has(object);
+        return object !== undefined && this.holdsOf(object) > 0;
       },
       tombstone: (id, record) => this.tombstoneFor(record),
     });
@@ -891,17 +890,21 @@ export class Well {
     return handle;
   }
 
+  /**
+   * A load holds an object. The count is in the object's untracked metadata: bookkeeping in
+   * memory, of this process, that is neither observed, nor sent to clients, nor stored. What
+   * keeps a held object in memory is the load, which refers to what it holds.
+   */
   hold(object) {
-    this.holds.set(object, (this.holds.get(object) || 0) + 1);
+    const meta = this.world.untrackedMeta(object);
+    meta.holdCount = (meta.holdCount || 0) + 1;
   }
 
   release(object) {
-    const count = this.holds.get(object) - 1;
-    if (count > 0) {
-      this.holds.set(object, count);
-      return;
-    }
-    this.holds.delete(object);
+    const meta = this.world.untrackedMeta(object);
+    meta.holdCount--;
+    if (meta.holdCount > 0) return;
+    delete meta.holdCount;
     // If Aquifer pinned it while it was held, the pin goes with the next transaction.
     const id = this.model.identityOf(object);
     if (id !== undefined) this.db.released(id);
@@ -909,7 +912,7 @@ export class Well {
 
   /** How many loads hold an object. */
   holdsOf(object) {
-    return this.holds.get(object) || 0;
+    return this.world.untrackedMeta(object).holdCount || 0;
   }
 
   /**
@@ -917,7 +920,7 @@ export class Well {
    * held. Aquifer pins it only when it would otherwise be reclaimed (design section 3.3).
    */
   isPinned(object) {
-    return this.holds.has(object) && this.isStored(object);
+    return this.holdsOf(object) > 0 && this.isStored(object);
   }
 
   /** Unpins, in a transaction of its own, what Aquifer pinned and is no longer held. */

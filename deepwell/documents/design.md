@@ -120,6 +120,8 @@ A load made inside a reactive computation belongs to that computation: it is rel
 
 An object that a load holds must not be reclaimed, even if nothing in the database refers to it any longer: code is working on it, and may link it in again. Deepwell tells Aquifer which objects are held (`isHeld`), and Aquifer pins a held object only when the collector would otherwise reclaim it (Aquifer's lazy pins, invariant H2). When the last hold ends, Deepwell calls `released`, and the pin, if one was made, is removed in the next transaction. A held object that stays reachable costs no write. Before this, every hold was pinned at once, so a subscriber to the picture library made importing a page cost 125 ms instead of 47 ms; with lazy pins it costs 65 ms.
 
+A load's hold is counted in the object's untracked metadata, `untrackedMeta(object).holdCount`: bookkeeping of this process, which is neither observed, nor sent to clients, nor stored. The load keeps what it holds in memory, by referring to it.
+
 Pins are kept in memory only. They are gone when the process ends, and there are none when a store is opened.
 
 Only loads pin. A JavaScript variable that refers to an object does not keep its record.

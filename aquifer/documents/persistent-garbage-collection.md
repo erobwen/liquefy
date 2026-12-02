@@ -622,6 +622,8 @@ So a cut that quick swap could not resolve is first **deferred**:
    - If `t` is the sole stable anchor of an intact region R, suspend R in C.
    - Otherwise make `t` explicitly unstable in C and push it to `C.mark`.
 
+   **Cuts made together come due together, and form one cohort.** The cuts of one transaction are deferred to the same deadline. When it comes, one step takes all that are due at it, up to the step budget, retries quick swap for each, with one search for all their referrers, and the ones not swapped start one cohort together. What an application removed together is then marked, suspended and reclaimed together: a region condemned whole is suspended (§8.1) instead of being marked object by object by a cohort for each of its objects. *Why (2026-12-01):* removing 3,000 pictures one transaction a page made 3,000 cohorts, each with its own deferral, mark and check, and no region was ever condemned whole; collecting them took 10,560 steps and 100 seconds. With one cohort a page: 890 steps, 2.9 seconds, and no object marked singly.
+
 Deferral is always safe. During the delay `t` behaves like any stale-stable object (§7.3): it can rescue things, and those rescued objects will be marked along with it later. Deferral never makes anything look reachable to the reclaim condition that is not. The only cost is that garbage is reclaimed later, by at most the delay.
 
 The delay can be a fixed time, a number of transactions, or "end of the session that made the cut". This is a policy choice (§15).

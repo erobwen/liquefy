@@ -169,6 +169,11 @@ function summarize(frame, state, previous) {
     case "transaction":
       return frame.label;
     case "deferral": {
+      const ids = frame.ids ?? [frame.id];
+      if (ids.length > 1) {
+        const started = frame.cohort ? ` The ${ids.length - (frame.swapped ?? 0)} with no verified referrer start cohort ${frame.cohort} together.` : "";
+        return `The deferrals of ${ids.length} cuts made together are due: ${ids.join(", ")}.${frame.swapped ? ` Quick swap re-parented ${frame.swapped}.` : ""}${started}`;
+      }
       if (frame.outcome === "swapped") return `The deferral of ${frame.id} is due. Quick swap found another verified referrer: it is re-parented.`;
       const cohort = state.get(`g/${frame.id}`)?.cohort;
       return `The deferral of ${frame.id} is due. No verified referrer, so it starts cohort ${cohort ?? "?"}.`;

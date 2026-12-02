@@ -1603,6 +1603,23 @@ What is alive is decided in one place, the object graph. A file is kept for exac
 - Whether a folder's contents should be visible in the graph, each file an object, or only the folder as a whole. The first lets a client subscribe to a folder; the second costs nothing for a folder of ten thousand files.
 - Moving and copying: a file that changes hands between proxies without being copied, and a copy that shares content until one side changes.
 
+## 8.20 How hard the collector works
+
+*Status: open; a natural balance is built.*
+
+Collecting garbage costs the server time that it could spend on clients. How much the collector should have is a choice between two aims:
+
+- **Balanced at all times:** garbage is collected as fast as it is made. Nothing piles up, and the collector takes what it needs, also at the peaks.
+- **Balanced over time:** garbage may pile up at a peak, while clients come first, and is collected as the load falls. The database and the disk are larger than they need to be for a while.
+
+What is built is a natural balance: the collector runs whenever it has work, in short turns between the messages of clients, so that it has nearly all the time when clients are quiet and a share of it when they are busy ([background work](documents/background.md), section 3).
+
+**Distress.** Whatever the aim, some states call for more collecting: memory running low, a disk filling with files that reclaimable objects still own, a database clogged with garbage, a backlog that grows. Each is a distress signal, to which the response is to raise the collector's effort step by step: longer and more frequent turns, and at worst one or more collector steps forced after each application transaction. A lower layer can do that by itself, without the server's loop.
+
+**Where the signals come from.** Preferably as low as possible. Aquifer knows its size and its backlog; it does not know how much disk the objects it is about to reclaim hold outside it. If blobs and owned files were Aquifer's, a kind of record that the collector reclaims and that has a size, Aquifer could weigh every kind of distress and be solely responsible for collecting, under Deepwell and Fountain. That is an argument for moving the knowledge of external resources down from Deepwell (section 8.19) to Aquifer.
+
+Not decided: whether to aim for balance over time at all; which signals, with which thresholds; and whether the effort is set by Aquifer, by Deepwell, or by the server, which knows its clients' load.
+
 ---
 
 # 9. Related Research

@@ -29,6 +29,7 @@ What is left to do on the store, the collector and the visualizer, from a review
   - The barrier finds the referrers of all the cuts of a transaction in one search, and each quick swap verifies its candidate.
   - The scheduler reads keys for the active and the ready cohorts (invariant K1), not every cohort record, in each step.
   - `LmdbStore` uses shared structures: reading a record about four times faster.
+  - Deferred cuts that come due together, the cuts of one transaction, are resolved in one step into one cohort (design §9.3), and the round robin over cohorts reads one key a step. Collecting 3,000 removed pictures: from 100 s and 10,560 steps, quadratic in what was removed, to 2.9 s and 890 steps, linear.
   - New objects are placed by subtrees, depth first, so that regions stay near the cap as they fill (invariant A5): an import no longer makes one region dozens of times the cap, whose splits took up to a second each.
 
 ## Suggested order for the rest

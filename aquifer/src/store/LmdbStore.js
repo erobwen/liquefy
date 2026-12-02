@@ -91,10 +91,10 @@ export class LmdbStore {
     return result;
   }
 
-  /** Keys from `start`, included, to `end`, not included, in order: one cursor for a span of several prefixes. */
-  keysBetween(start, end) {
+  /** Keys from `start`, included, to `end`, not included, in order, at most `limit`: one cursor for a span of several prefixes. */
+  keysBetween(start, end, limit = Infinity) {
     const result = [];
-    for (const key of this.db.getKeys({ start, end })) {
+    for (const key of this.db.getKeys(limit === Infinity ? { start, end } : { start, end, limit })) {
       if (this.observers.length > 0) this.notifyRead(key);
       result.push(key);
     }
@@ -163,7 +163,7 @@ class Transaction {
     return this.store.keys(prefix);
   }
 
-  keysBetween(start, end) {
-    return this.store.keysBetween(start, end);
+  keysBetween(start, end, limit) {
+    return this.store.keysBetween(start, end, limit);
   }
 }

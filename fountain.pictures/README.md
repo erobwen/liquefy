@@ -92,8 +92,14 @@ or network:
   new object's subtree of new objects goes whole where it fits, or into a new region (Aquifer's
   invariant A5). With 3,000 pictures, removing everything is answered in 3.6 s instead of 6.4,
   the server answers in 89 ms meanwhile instead of 180, and no step takes a second.
-- **Open: collecting what was removed is slow.** Three thousand pictures removed take minutes to
-  collect in the background; the server answers meanwhile, but space comes back late.
+- **Fixed: collecting what was removed was slow, and slower the more there was.** Each removed
+  picture became a cohort of its own, with its own deferral, mark and check, and no region was
+  ever condemned whole, so nothing could be suspended; and each step read the keys of every
+  cohort. Cuts made together now form one cohort when they come due (Aquifer's design §9.3), and a
+  step reads one key to choose the next cohort. Three thousand removed pictures are collected in
+  2.9 s instead of 100 (890 steps instead of 10,560), and in the server the directories they
+  owned are gone after 33 s instead of 212, nearly all of it the slow disk, while the server
+  answers in 2 ms (median).
 - **Open: each transaction waits for the disk.** LMDB's commits are synchronous and durable;
   without flushing to disk, the server's answers are about twice as fast. Committing
   asynchronously, or grouping commits, is a question for the store.

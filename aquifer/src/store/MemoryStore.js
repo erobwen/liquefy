@@ -96,10 +96,10 @@ export class MemoryStore {
     return result;
   }
 
-  /** Committed keys from `start`, included, to `end`, not included, in order. */
-  keysBetween(start, end) {
+  /** Committed keys from `start`, included, to `end`, not included, in order, at most `limit`. */
+  keysBetween(start, end, limit = Infinity) {
     const result = [];
-    for (let i = lowerBound(this.sortedKeys, start); i < this.sortedKeys.length; i++) {
+    for (let i = lowerBound(this.sortedKeys, start); i < this.sortedKeys.length && result.length < limit; i++) {
       const key = this.sortedKeys[i];
       if (key >= end) break;
       if (this.observers.length > 0) this.notifyRead(key);
@@ -187,15 +187,20 @@ export class Transaction {
     return this.range(prefix).map(([key]) => key);
   }
 
-  /** Keys from `start`, included, to `end`, not included, seen through this transaction's writes. */
-  keysBetween(start, end) {
-    const merged = new Set(this.store.keysBetween(start, end));
+  /** Keys from `start`, included, to `end`, not included, seen through this transaction's writes, at most `limit`. */
+  keysBetween(start, end, limit = Infinity) {
+    const merged = new Set();
+    // Enough committed keys to fill the limit after this transaction's deletions.
+    let deleted = 0;
+    for (const [key, value] of this.writes) if (value === DELETED && key >= start && key < end) deleted++;
+    for (const key of this.store.keysBetween(start, end, limit === Infinity ? Infinity : limit + deleted)) merged.add(key);
     for (const [key, value] of this.writes) {
       if (key < start || key >= end) continue;
       if (value === DELETED) merged.delete(key);
       else merged.add(key);
     }
-    return [...merged].sort();
+    const sorted = [...merged].sort();
+    return limit === Infinity ? sorted : sorted.slice(0, limit);
   }
 
   /** The first key starting with `prefix`, seen through this transaction's writes. */

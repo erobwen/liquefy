@@ -134,19 +134,22 @@ export class Collector {
         return true;
       }
 
-      const deferred = gc.dueDeferral(flush);
-      if (deferred !== null) {
+      // The deferrals due together, the cuts of one transaction, are resolved in one step: one
+      // search for their referrers, and those not swapped start one cohort together, so that
+      // what was removed together is marked, suspended and reclaimed together (§8.1).
+      const deferred = gc.dueDeferrals(flush, gc.options.stepBudget);
+      if (deferred.length > 0) {
         this.stats.steps++;
-        const swapped = this.resolveDeferral(gc, deferred);
-        this.lastStep = { kind: "deferral", id: deferred, outcome: swapped ? "swapped" : "cohort" };
+        const outcomes = this.resolveDeferrals(gc, deferred);
+        this.lastStep = { kind: "deferral", id: deferred[0], ids: deferred, outcome: outcomes.cohort === null ? "swapped" : "cohort", cohort: outcomes.cohort, swapped: outcomes.swapped };
         return true;
       }
 
       // Re-home tasks, and then flag scrubs, wait until no other structure task is pending:
       // they are the lazy ones.
       const structure = gc.tx.first("s/") ?? gc.tx.first("x/") ?? gc.tx.first("z/");
-      const cohorts = gc.activeCohortIds();
-      if (structure !== undefined && (cohorts.length === 0 || previous !== "structure")) {
+      const active = gc.hasActiveCohorts();
+      if (structure !== undefined && (!active || previous !== "structure")) {
         this.stats.steps++;
         const run = { s: runStructureTask, x: runRehomeTask, z: runScrubTask }[structure[0]];
         const outcome = run(gc, structure.slice(2));
@@ -155,8 +158,9 @@ export class Collector {
         return true;
       }
 
-      if (cohorts.length === 0) return false;
-      const next = cohorts.find((id) => this.lastCohort === null || id > this.lastCohort) ?? cohorts[0];
+      if (!active) return false;
+      // Round robin over the active cohorts, one key read a step (K1).
+      const next = gc.nextActiveCohort(this.lastCohort);
       this.lastCohort = next;
       this.stats.steps++;
       this.ladder(gc, next);
@@ -187,13 +191,30 @@ export class Collector {
 
   /** A deferred cut is due: retry quick swap, otherwise it becomes the start of a new cohort. */
   resolveDeferral(gc, id) {
-    this.stats.deferralsResolved++;
-    if (gc.quickSwap(id)) {
-      this.stats.deferralsSwapped++;
-      return true;
+    return this.resolveDeferrals(gc, [id]).cohort === null;
+  }
+
+  /**
+   * Resolves deferred cuts that came due together: each is quick-swapped if it can be, its
+   * referrers found in one search with the others'; the rest start one cohort. Returns
+   * `{ cohort, swapped }`: the cohort, or null if every one was swapped, and how many were.
+   */
+  resolveDeferrals(gc, ids) {
+    const shared = ids.filter((id) => gc.meta(id)?.shared);
+    const candidates = shared.length > 1 ? gc.referrersOf(shared) : new Map();
+    let cohort = null;
+    let swapped = 0;
+    for (const id of ids) {
+      this.stats.deferralsResolved++;
+      if (gc.quickSwap(id, candidates.get(id))) {
+        this.stats.deferralsSwapped++;
+        swapped++;
+        continue;
+      }
+      cohort ??= gc.newCohort();
+      gc.makeUnstable(id, cohort);
     }
-    gc.makeUnstable(id, gc.newCohort());
-    return false;
+    return { cohort, swapped };
   }
 
   ladder(gc, cohortId) {

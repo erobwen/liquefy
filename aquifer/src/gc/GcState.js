@@ -761,6 +761,18 @@ export class GcState {
     return this.tx.keys("k/").map((key) => key.slice(2));
   }
 
+  /** The first active cohort after `after`, or the first of all, or null: one key read, however many cohorts there are. */
+  nextActiveCohort(after) {
+    const next = after === null ? [] : this.tx.keysBetween(activeKey(after) + "\u0000", "k/\uffff", 1);
+    const key = next[0] ?? this.tx.first("k/");
+    return key === undefined ? null : key.slice(2);
+  }
+
+  /** Whether any cohort is active. */
+  hasActiveCohorts() {
+    return this.tx.first("k/") !== undefined;
+  }
+
   /** The first active cohort that is ready, or null. */
   readyCohort() {
     const key = this.tx.first("K/");
@@ -916,13 +928,24 @@ export class GcState {
 
   /** A deferral whose deadline has passed (or any, if `flush`), as an id, or null. */
   dueDeferral(flush = false) {
-    const due = (prefix, now) => {
+    return this.dueDeferrals(flush, 1)[0] ?? null;
+  }
+
+  /**
+   * The deferrals that are due, up to `limit`, all with the deadline of the first: the cuts of one
+   * transaction, which were deferred together, come due together (§9.3). Holds come one at a time.
+   */
+  dueDeferrals(flush = false, limit = 1) {
+    const due = (prefix, now, many) => {
       const first = this.tx.first(prefix);
-      if (first === undefined) return null;
-      const [, deadline, id] = first.split("/");
-      return flush || Number(deadline) <= now ? id : null;
+      if (first === undefined) return [];
+      const [, deadline] = first.split("/");
+      if (!flush && Number(deadline) > now) return [];
+      const keys = many ? this.tx.keysBetween(`${prefix}${deadline}/`, `${prefix}${deadline}/\uffff`, limit) : [first];
+      return keys.map((key) => key.split("/")[2]);
     };
-    return due("d/", this.clock()) ?? due("h/", this.options.now());
+    const cuts = due("d/", this.clock(), true);
+    return cuts.length > 0 ? cuts : due("h/", this.options.now(), false);
   }
 
   hasDeferrals() {

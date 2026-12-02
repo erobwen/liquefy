@@ -59,6 +59,14 @@ function messageText(message) {
   return rest.slice(0, at) + texts.join(",") + rest.slice(at);
 }
 
+/** What a delivery announced, without sending it yet, as a message gives it: identity → class. Null if nothing. */
+function pendingOf(delivery) {
+  if (!delivery.announced || delivery.announced.length === 0) return null;
+  const pending = {};
+  for (const { id, class: name } of delivery.announced) if (!isVolatileId(id)) pending[id] = name;
+  return Object.keys(pending).length > 0 ? pending : null;
+}
+
 /** Whether an identity is a volatile object's (protocol VO1). */
 function isVolatileId(id) {
   return typeof(id) === "string" && id.startsWith("v");
@@ -325,13 +333,15 @@ export class ServerConnection {
     const { joined, left } = this.membershipChanges(delivery);
     const stubs = this.newStubs(delivery.stubs);
     const volatileLeft = delivery.left.filter(isVolatileId);
+    const pending = pendingOf(delivery);
 
-    if (storedObjects.length > 0 || storedChanges.length > 0 || Object.keys(joined).length > 0 || Object.keys(left).length > 0) {
+    if (storedObjects.length > 0 || storedChanges.length > 0 || Object.keys(joined).length > 0 || Object.keys(left).length > 0 || pending !== null) {
       // A delivery made for something other than a commit, such as a selection that changed
       // with a volatile object, is sent at the last commit: commit numbers never go back.
       const commit = delivery.commit === null ? this.lastCommit : Math.max(delivery.commit, this.lastCommit);
       this.lastCommit = commit;
       const message = { type: "commit", commit, changes: storedChanges, objects: storedObjects, stubs, joined, left };
+      if (pending !== null) message.pending = pending;
       if (tx !== null && delivery.commit !== null) {
         message.tx = tx.tx;
         message.created = createdIds(tx.created);
@@ -387,7 +397,9 @@ export class ServerConnection {
       // The client's options are its own (gated and send are not implemented here); none of
       // them chooses how the server computes the selection.
       subscription = fountain.subscribe(this.view, start, message.selector, { sub });
-      fountain.takeDeliveries(this.view);
+      // Whole when the client asks for it, and when it resumes: what it keeps is decided record
+      // by record below, which needs them all. Otherwise a large selection arrives gradually.
+      fountain.takeDeliveries(this.view, { whole: message.whole === true || resume !== null });
     } finally {
       gathered = this.answering;
       this.answering = null;
@@ -396,9 +408,11 @@ export class ServerConnection {
     // what joined is the selection.
     const joinedObjects = [];
     const stubs = [];
+    const pending = {};
     for (const delivery of gathered) {
       joinedObjects.push(...delivery.joined);
       stubs.push(...delivery.stubs);
+      Object.assign(pending, pendingOf(delivery) || {});
       this.membershipChanges(delivery);
       if (delivery.changed.length > 0 || delivery.left.length > 0) this.sendDelivery({ ...delivery, joined: [], memberships: {}, stubs: [] });
     }
@@ -420,6 +434,8 @@ export class ServerConnection {
     }
     this.lastCommit = Math.max(this.lastCommit, fountain.well.lastCommit);
     const selection = { type: "selection", sub, commit: this.lastCommit, members, objects, stubs: this.newStubs(stubs) };
+    // Members whose records come later, by class: the client makes them, not yet loaded (8.18).
+    if (Object.keys(pending).length > 0) selection.pending = pending;
     if (this.reclaimed !== null) {
       selection.reclaimed = this.reclaimed;
       this.reclaimed = null;

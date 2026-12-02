@@ -441,7 +441,7 @@ function referencesIn(value, into) {
 }
 
 export class Fountain {
-  constructor({ well, Session: SessionClass = Session, superUser, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null } = {}) {
+  constructor({ well, Session: SessionClass = Session, superUser, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {} } = {}) {
     if (!well) throw new Error("createFountain() needs a Deepwell store: { well }.");
     if (SessionClass !== Session && !(SessionClass.prototype instanceof Session)) throw new Error("A Fountain's session class extends Session.");
     if (!registered) {
@@ -466,6 +466,12 @@ export class Fountain {
     this.tokenLifetime = tokenLifetime;
     this.now = now;
     this.code = code; // the application's code version, which clients must have (protocol section 4.1)
+    // Gradual delivery (whitepaper 8.18, observation.md D10): when more than `threshold`
+    // objects join a session at once, their records are sent `batch` at a time, in turns of
+    // their own, and the rest are announced meanwhile. `gradual: false` sends everything at once.
+    this.gradual = gradual === false ? null : { threshold: 100, batch: 50, ...gradual };
+    this.unsentViews = new Set(); // the views with records announced and not yet sent
+    this.unsentTimer = null;
     this.connections = new Set();
     this.views = new Set(); // every view not yet closed: released when the Fountain is
     this.liveSessions = new Map(); // token hash → the session made for it, while it has connections
@@ -680,6 +686,9 @@ export class Fountain {
     this.removeCheck();
     this.removeCommitListener();
     this.observers.clear();
+    if (this.unsentTimer !== null) clearTimeout(this.unsentTimer);
+    this.unsentTimer = null;
+    this.unsentViews.clear();
   }
 
   /*------------------------------------------------------------------
@@ -855,12 +864,53 @@ export class Fountain {
     for (const state of states) this.deliver(state, change.commit, eventsByState.get(state) || new Map(), recordOf);
   }
 
-  deliver(state, commit, eventsByObject, recordOf) {
-    const delivery = makeDelivery(this.well, state, commit, eventsByObject, recordOf);
+  deliver(state, commit, eventsByObject, recordOf, { whole = false, unsent = 0 } = {}) {
+    const gradual = whole || this.gradual === null ? null : this.gradual;
+    const delivery = makeDelivery(this.well, state, commit, eventsByObject, recordOf, { gradual, unsent });
+    if (state.unsent.size > 0) this.scheduleUnsent(state);
     if (delivery === null) return;
     // Kept until taken only where nothing listens: a connection sends each as it is made.
     if (state.deliveryListeners.length === 0) state.outbox.push(delivery);
     for (const listener of [...state.deliveryListeners]) listener(delivery);
+  }
+
+  /**
+   * A view has records announced and not yet sent: they go a batch at a time, a batch for each
+   * such view in a turn of its own, so that the messages of other clients come between
+   * (whitepaper 8.18).
+   */
+  scheduleUnsent(state) {
+    this.unsentViews.add(state);
+    if (this.unsentTimer !== null) return;
+    this.unsentTimer = setTimeout(() => {
+      this.unsentTimer = null;
+      this.sendUnsent();
+    }, 0);
+  }
+
+  /** Sends a batch of the records announced to each view, and goes on in another turn while any are left. */
+  sendUnsent() {
+    for (const state of [...this.unsentViews]) {
+      if (state.closed || state.unsent.size === 0) {
+        this.unsentViews.delete(state);
+        continue;
+      }
+      this.deliver(state, null, new Map(), undefined, { unsent: this.gradual === null ? state.unsent.size : this.gradual.batch });
+      if (state.unsent.size === 0) this.unsentViews.delete(state);
+    }
+    if (this.unsentViews.size > 0 && this.unsentTimer === null) {
+      this.unsentTimer = setTimeout(() => {
+        this.unsentTimer = null;
+        this.sendUnsent();
+      }, 0);
+    }
+  }
+
+  /** Sends at once what has been announced to a view and not sent: for tests, and for code that must have it all. */
+  sendAllUnsent(target) {
+    const state = viewOf(target);
+    if (state.unsent.size > 0) this.deliver(state, null, new Map(), undefined, { unsent: state.unsent.size });
+    this.unsentViews.delete(state);
   }
 
   /*------------------------------------------------------------------
@@ -1014,11 +1064,11 @@ export class Fountain {
    * (observation.md section 4). What changed since the last commit, such as a new session, is
    * made into a delivery first.
    */
-  takeDeliveries(target) {
+  takeDeliveries(target, { whole = false } = {}) {
     const state = viewOf(target);
     if (state.pendingJoined.size > 0 || state.pendingLeft.size > 0 || state.pendingMemberships.size > 0) {
       this.touched.delete(state);
-      this.deliver(state, this.well.lastCommit, new Map());
+      this.deliver(state, this.well.lastCommit, new Map(), undefined, { whole });
     }
     const outbox = state.outbox;
     state.outbox = [];
@@ -1037,6 +1087,7 @@ export class Fountain {
     const state = viewOf(target);
     const view = new Map();
     for (const object of [state.session, ...state.volatileHeld, ...state.holders.keys()]) {
+      if (state.unsent.has(object)) continue; // announced, its record not yet sent
       const id = model.identityOf(object);
       if (id !== undefined) view.set(id, clientRecord(this.well, object));
     }
@@ -1139,6 +1190,9 @@ export class Fountain {
       holders: new Map(), outgoing: new Map(), incoming: new Map(),
       // What the client is to be sent (observation.md section 4).
       pendingJoined: new Set([session]), pendingLeft: new Set(), sentIds: new Map(), outbox: [], deliveryListeners: [],
+      // Objects announced to the client whose records are still to be sent, and the identities of
+      // what was announced, until it is sent or has left (whitepaper 8.18).
+      unsent: new Set(), announcedIds: new Map(),
       // Which of its subscriptions hold what (selections.md section 4).
       pendingMemberships: new Set(),
       // Its connection's object, and the volatile objects it holds besides its session: the
@@ -1206,8 +1260,12 @@ export class Fountain {
       if (holders === undefined) {
         state.holders.set(object, holders = new Set());
         if (!state.outgoing.has(object)) this.track(state, object);
-        if (state.pendingLeft.has(object)) state.pendingLeft.delete(object); // held all along
-        else state.pendingJoined.add(object);
+        if (state.pendingLeft.has(object)) {
+          state.pendingLeft.delete(object); // held all along
+          if (state.announcedIds.has(object)) state.unsent.add(object); // its record still to be sent
+        } else {
+          state.pendingJoined.add(object);
+        }
         this.touched.add(state);
         // The presence objects at what it holds now (VO4).
         for (const presence of this.presenceAt.get(object) || []) this.holdPresence(state, presence);
@@ -1222,8 +1280,12 @@ export class Fountain {
       state.holders.delete(object);
       if (object === state.session) continue;
       this.untrack(state, object);
-      if (state.pendingJoined.has(object)) state.pendingJoined.delete(object); // never sent
-      else state.pendingLeft.add(object);
+      if (state.pendingJoined.has(object)) {
+        state.pendingJoined.delete(object); // never sent
+      } else {
+        state.unsent.delete(object); // announced, perhaps, and its record not sent: it leaves too
+        state.pendingLeft.add(object);
+      }
       this.touched.add(state);
       // The presence objects at what it no longer holds, but its own (VO4).
       for (const presence of this.presenceAt.get(object) || []) {

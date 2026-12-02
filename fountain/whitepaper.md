@@ -1537,7 +1537,7 @@ Where the content is stored, in the object store or in files beside it, is an im
 
 ## 8.18 Large selections
 
-*Status: proposed; to be built after the test bench of section 8.19 has measured where a whole selection stalls.*
+*Status: built, 2026-12-02 (protocol S1, observation D10). The selection is still computed whole on the server, below.*
 
 A client receives a whole selection before it uses any of it (section 3.4). For a document of tens of thousands of paragraphs that is slow.
 

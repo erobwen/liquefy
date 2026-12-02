@@ -43,7 +43,7 @@ export function addParts(well, object, selection) {
 
 /**
  * The rules of a selector, with the parts of every object coming along: for each class, the
- * selector's own rule if it has one, then the object's parts. Arrays and classless objects have
+ * object's parts, then the selector's own rule if it has one. Arrays and classless objects have
  * the rules named `Array` and `Object`, if the selector gives them.
  */
 export function withParts(well, rules) {
@@ -54,9 +54,11 @@ export function withParts(well, rules) {
       let rule = wrapped.get(name);
       if (rule === undefined) {
         const own = target[name];
+        // Parts first: they are of the object, and a large selection is delivered in the order
+        // it was reached (whitepaper 8.18), so that an object's arrays arrive with it.
         rule = (object, selection) => {
-          if (typeof(own) === "function") own(object, selection);
           addParts(well, object, selection);
+          if (typeof(own) === "function") own(object, selection);
         };
         wrapped.set(name, rule);
       }

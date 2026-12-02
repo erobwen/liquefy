@@ -183,22 +183,51 @@ function classOf(well, id) {
  * `recordOf(object)` gives the client record of an object; the sessions given deliveries for
  * one commit share one, so that a record is encoded once, not once for each session. The
  * records are shared: what is given a delivery does not change them.
+ *
+ * Gradually (whitepaper 8.18): with `gradual` ({ threshold, batch }), when more than
+ * `threshold` objects joined, only `batch` of their records are sent, and the rest are in
+ * `announced`, by identity and class, and kept in `state.unsent`. `unsent` is how many of
+ * those to send now.
+ *
+ *   { ..., announced: [{ id, class }] }
  */
-export function makeDelivery(well, state, commit, eventsByObject, recordOf = (object) => clientRecord(well, object)) {
+export function makeDelivery(well, state, commit, eventsByObject, recordOf = (object) => clientRecord(well, object), { gradual = null, unsent = 0 } = {}) {
   const joined = [];
   const left = [];
   const changed = [];
 
+  const announced = [];
   for (const object of state.pendingLeft) {
-    const id = state.sentIds.get(object);
+    // What was sent, or announced and not sent, leaves (8.18).
+    const id = state.sentIds.get(object) ?? state.announcedIds.get(object);
     if (id !== undefined) left.push(id);
     state.sentIds.delete(object);
+    state.announcedIds.delete(object);
   }
+  const deferring = gradual !== null && state.pendingJoined.size > gradual.threshold;
   for (const object of state.pendingJoined) {
     const id = model.identityOf(object);
     if (id === undefined) continue;
+    if (deferring && joined.length >= gradual.batch) {
+      state.unsent.add(object);
+      state.announcedIds.set(object, id);
+      announced.push({ id, class: model.classNameOf(object) });
+      continue;
+    }
     joined.push({ id, record: recordOf(object) });
     state.sentIds.set(object, id);
+  }
+  // Records announced before, as many as are asked for. They are sent as they are now, at the
+  // last commit: one that changed meanwhile needs no change sent (8.18).
+  if (unsent > 0) {
+    for (const object of state.unsent) {
+      if (unsent-- <= 0) break;
+      state.unsent.delete(object);
+      const id = state.announcedIds.get(object);
+      state.announcedIds.delete(object);
+      joined.push({ id, record: recordOf(object) });
+      state.sentIds.set(object, id);
+    }
   }
   for (const [object, events] of eventsByObject) {
     if (state.pendingJoined.has(object) || !state.sentIds.has(object)) continue;
@@ -261,8 +290,8 @@ export function makeDelivery(well, state, commit, eventsByObject, recordOf = (ob
     stubs.push({ id, class: classOf(well, id) });
   }
 
-  if (joined.length === 0 && left.length === 0 && changed.length === 0 && membershipCount === 0) return null;
-  return { commit, joined, left, changed, stubs, memberships };
+  if (joined.length === 0 && left.length === 0 && changed.length === 0 && membershipCount === 0 && announced.length === 0) return null;
+  return { commit, joined, left, changed, stubs, memberships, announced };
 }
 
 /**

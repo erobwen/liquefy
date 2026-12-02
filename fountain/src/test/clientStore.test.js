@@ -65,6 +65,9 @@ afterEach(() => {
   }
 });
 function started(options = {}) {
+  return startedWith(options);
+}
+function startedWith(options = {}) {
   const world = server({ Session: StoreSession, selectors, ...options });
   opened.push(world);
   return world;
@@ -101,6 +104,11 @@ async function member(world, name, password) {
   let arrived = false;
   store.subscribe(store.session.home, "board", () => { arrived = true; });
   pump([channel]);
+  // Records announced and not yet sent, when the selection arrives gradually (whitepaper 8.18).
+  while (world.fountain.unsentViews.size > 0) {
+    world.fountain.sendUnsent();
+    pump([channel]);
+  }
   assert.ok(arrived, "the subscription's action ran");
   return { store, channel, board: store.session.home };
 }
@@ -281,11 +289,21 @@ describe("the client store: reconnecting", function () {
 
 describe("the client store: the simulator", function () {
 
-  for (const seed of [61, 62, 63]) {
-    it("keeps client stores converged, with the application writing objects, through cuts and restarts (seed " + seed + ")", async function () {
+  // Seeds 64 and 65 deliver every selection gradually, a record at a time, with the server's
+  // turns that send them coming between everything else (whitepaper 8.18).
+  for (const seed of [61, 62, 63, 64, 65]) {
+    const gradual = seed >= 64 ? { threshold: 0, batch: 1 } : undefined;
+    it("keeps client stores converged, with the application writing objects, through cuts and restarts (seed " + seed + (gradual ? ", gradually" : "") + ")", async function () {
       this.timeout(60000);
       const next = random(seed);
       const pick = (list) => (list.length === 0 ? null : list[Math.floor(next() * list.length)]);
+      const started = (options = {}) => startedWith({ ...options, ...(gradual ? { gradual } : {}) });
+      const restarted = (old) => {
+        old.fountain.close();
+        old.well.close();
+        opened.splice(opened.indexOf(old), 1);
+        return started({ store: old.store, superUser: undefined });
+      };
       let world = started();
       stocked(world);
       const members = [];
@@ -338,9 +356,15 @@ describe("the client store: the simulator", function () {
           members.forEach((m, i) => reconnect(i));
           done.restarts++;
         }
+        // The server's turn that sends announced records, now and then, as its timer would.
+        if (gradual && next() < 0.5) {
+          world.fountain.sendUnsent();
+          done.turns = (done.turns || 0) + 1;
+        }
         if (next() < 0.4) continue; // not quiet: messages stay in flight while the application goes on
         pump(channels, next);
 
+        if (gradual && world.fountain.unsentViews.size > 0) done.checkedUnsent = (done.checkedUnsent || 0) + 1;
         for (let i = 0; i < members.length; i++) {
           const { store } = members[i];
           const connection = channels[i].connection;
@@ -360,6 +384,7 @@ describe("the client store: the simulator", function () {
       world.well.workUntilIdle();
       assert.deepEqual(checkIntegrity(world.store, { quiescent: true }), []);
       assert.ok(done.writes >= 50 && done.cuts >= 5 && done.restarts >= 2, "the simulation did what it is for: " + JSON.stringify(done));
+      if (gradual) assert.ok(done.checkedUnsent >= 10, "records were checked while some were still to be sent: " + JSON.stringify(done));
     });
   }
 });

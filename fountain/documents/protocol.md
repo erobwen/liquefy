@@ -176,6 +176,7 @@ For a field without pending writes, the local value is the saved value, and no c
 - `selector`: the name of a registered selector (whitepaper section 3.4). A client names selectors; it does not have their code, and does not run them.
 - `start`: the identity of the starting object. It must be an object the client holds or knows as a stub, which includes what its session refers to.
 - `options`: `gated` (boolean), `send` (`"immediate"` or `"explicit"`), whitepaper section 3.10. `send` concerns the client only; the server needs `gated`, to check base values.
+- `whole`: `true` asks for every record in the `selection` message, however large the selection (S1).
 
 A client cannot name an object by an identity it has not been given. Identities therefore need not be secret.
 
@@ -199,7 +200,8 @@ The session may refuse a selector or a starting object (whitepaper section 4.5),
   "commit": 18240,
   "members": ["n123", "n124", "n130"],
   "objects": [ { "id": "n124", "$class": "Chapter", "$version": 0, "title": "One" } ],
-  "stubs": { "n99": "User" }
+  "stubs": { "n99": "User" },
+  "pending": { "n130": "Chapter" }
 }
 ```
 
@@ -207,10 +209,12 @@ The session may refuse a selector or a starting object (whitepaper section 4.5),
 - `members`: every identity in the selection.
 - `objects`: the records of members the client did not already hold, as of `commit`, each with its identity under `id`.
 - `stubs`: for every identity that a delivered record refers to and that the client neither holds nor already knows as a stub, its class name.
+- `pending`: members whose records come later, by class (S1). Absent when there are none.
 
 Arrays and classless objects that a member refers to are members too, without the selector having added them (whitepaper section 3.4), and so are never stubs of the objects they are parts of.
 
-**S1. A selection arrives whole.** A client receives a subscription's whole selection in one message before it uses any of it (whitepaper section 3.4). The subscription's action runs when the `selection` message has been applied.
+**S1. A selection is named whole, and arrives gradually when it is large.** The `selection` message names every member. When more objects join than a threshold (100 by default), it carries the records of the first batch (50), in the order the selection reached them, breadth first from the start. The others are in `pending`. Their records follow in `commit` messages, a batch at a time, each in a turn of the server's own, so that other clients' messages come between (whitepaper section 8.18). A record that follows is as of the last commit the client was sent. A pending member that changes before its record is sent needs no change: it is sent as it then is. One that leaves is in `left`, and its record is never sent. The same holds for a commit that makes more than the threshold join. The selection is whole when every member's record has arrived, and the subscription's action runs then. A client that asks for `whole` gets every record in the `selection` message. So does a client that resumes (section 11).
+*Maintained by:* `makeDelivery`, which announces and keeps what it defers; `Fountain.sendUnsent`. *Verified:* `gradual.test.js`, and the client store's simulator, run with every join spread out a record at a time.
 
 **S2. Every reference can be resolved.** After applying any message, every reference in every object the client holds names an object the client holds or knows as a stub.
 *Maintained by:* the server, which includes `stubs`. *Verified:* the simulator (P2).
@@ -388,6 +392,7 @@ For every commit that changes something a client holds, or that changes a client
 - `changes`: changes to objects the client holds, in the order they are to be applied. Array changes are positional, `insert`, `remove` and `splice`, and each position is in the array as the changes before it in the same message have left it.
 - `objects`: records of objects that joined the client's selections in this commit and that it did not hold.
 - `stubs`: classes of newly referenced objects that the client neither holds nor knows (S2).
+- `pending`: members that joined whose records come later, by class (S1). A `commit` message that brings records announced before has `objects` and no `changes`; its `commit` is the last the client was sent.
 - `joined` and `left`: per subscription, the identities that joined or left its selection.
 - `reclaimed`: identities that the collector has reclaimed, of objects the client knows as stubs or holds weak references to (data model V4). Reclaims are reported with the next commit message, or in a message with no other content.
 

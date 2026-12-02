@@ -145,6 +145,7 @@ export class ClientStore {
     this.subscriptions = new Map(); // number → { selector, start, members, action, answered }
     this.memberships = new Map(); // identity → how many subscriptions hold it, kept as members join and leave
     this.unsettled = new Set(); // identities whose count, or whose being held, changed since membership was last settled
+    this.awaiting = new Set(); // identities of members announced, whose records are still to come (whitepaper 8.18)
     this.pending = []; // { message, fields: Map(object → Set(field)), arrays: Set(array), created: [object] }
     this.savedFields = new Map(); // object → Map(field → saved value), for fields with pending writes
     this.savedArrays = new Map(); // array → saved elements, for arrays with pending changes
@@ -223,7 +224,7 @@ export class ClientStore {
     this.nextTx = state.nextTx || 1;
     this.nextSub = state.nextSub || 1;
     for (const { sub, selector, start } of state.subscriptions || []) {
-      this.subscriptions.set(sub, { sub, selector, start, members: new Set(), action: null, answered: false, recovered: true, release: () => this.unsubscribe(sub) });
+      this.subscriptions.set(sub, this.newSubscription({ sub, selector, start, action: null, recovered: true }));
     }
     for (const message of state.pending || []) {
       this.pending.push({ message: this.withoutVolatile(message), fields: new Map(), arrays: new Set(), created: [], recovered: true });
@@ -306,14 +307,14 @@ export class ClientStore {
       if (!recovered.recovered || recovered.adopted || recovered.selector !== selector || recovered.start !== id) continue;
       recovered.adopted = true;
       recovered.action = action;
-      if (recovered.answered && action !== null && !recovered.acted) {
+      if (recovered.answered && recovered.waiting === 0 && action !== null && !recovered.acted) {
         recovered.acted = true;
         action(recovered);
       }
       return recovered;
     }
     const sub = this.nextSub++;
-    const subscription = { sub, selector, start: id, members: new Set(), action, answered: false, release: () => this.unsubscribe(sub) };
+    const subscription = this.newSubscription({ sub, selector, start: id, action });
     this.subscriptions.set(sub, subscription);
     this.markLoading(start);
     if (this.open) this.send({ type: "subscribe", sub, selector, start: id });
@@ -322,6 +323,23 @@ export class ClientStore {
 
   unsubscribe(sub) {
     if (this.open) this.send({ type: "unsubscribe", sub });
+  }
+
+  /**
+   * A subscription: its members, and, observable, how far its selection has arrived (whitepaper
+   * 8.18). A large selection arrives gradually: its members are named at once, and their records
+   * follow. `progress.whole` says whether every member has arrived, `progress.arrived` and
+   * `progress.total` how many of how many; the action runs when it is whole.
+   */
+  newSubscription({ sub, selector, start, action, recovered = false }) {
+    const subscription = {
+      sub, selector, start, members: new Set(), action, answered: false,
+      waiting: 0, // members announced whose records have not arrived
+      progress: this.world.observable({ whole: false, arrived: 0, total: 0 }),
+      release: () => this.unsubscribe(sub),
+    };
+    if (recovered) subscription.recovered = true;
+    return subscription;
   }
 
   /** Calls a remote method of the session. Returns a promise of its result (protocol section 9). */
@@ -540,7 +558,10 @@ export class ClientStore {
   receive(message) {
     this.applying++;
     try {
-      this.world.transaction(() => this.handle(message));
+      this.world.transaction(() => {
+        this.handle(message);
+        this.settleProgress();
+      });
     } finally {
       this.applying--;
     }
@@ -550,13 +571,52 @@ export class ClientStore {
       this.restoring = [];
       this.world.transaction(() => this.connection.presence.push(...presence));
     }
-    if (message.type === "selection") {
-      const subscription = this.subscriptions.get(message.sub);
-      if (subscription && subscription.action && !subscription.acted) {
-        subscription.acted = true;
-        subscription.action(subscription);
+    // A subscription's action runs when its selection is whole: with the selection message, or,
+    // when it arrives gradually, with the message that brings its last record.
+    if (message.type === "selection" || message.type === "commit") {
+      for (const subscription of [...this.subscriptions.values()]) {
+        if (subscription.answered && subscription.waiting === 0 && subscription.action && !subscription.acted) {
+          subscription.acted = true;
+          subscription.action(subscription);
+        }
       }
     }
+  }
+
+  /** Brings each subscription's progress up to date: whether it is whole, and how much has arrived. */
+  settleProgress() {
+    for (const subscription of this.subscriptions.values()) {
+      if (!subscription.answered) continue;
+      const { progress } = subscription;
+      const total = subscription.members.size;
+      const arrived = total - subscription.waiting;
+      const whole = subscription.waiting === 0;
+      if (progress.total !== total) progress.total = total;
+      if (progress.arrived !== arrived) progress.arrived = arrived;
+      if (progress.whole !== whole) progress.whole = whole;
+    }
+  }
+
+  /**
+   * Members announced, whose records come later (whitepaper 8.18): each is made, of its class,
+   * and is loading until its record arrives.
+   */
+  announce(pending) {
+    if (!pending) return;
+    for (const [id, name] of Object.entries(pending)) {
+      if (this.held.has(id) || this.awaiting.has(id)) continue;
+      this.stubClasses.set(id, name);
+      const object = this.objectFor(id, name);
+      this.markLoading(object);
+      this.awaiting.add(id);
+      for (const subscription of this.subscriptions.values()) if (subscription.members.has(id)) subscription.waiting++;
+    }
+  }
+
+  /** A member announced has arrived, or is no longer awaited: the subscriptions holding it wait for one less. */
+  arrived(id) {
+    if (!this.awaiting.delete(id)) return;
+    for (const subscription of this.subscriptions.values()) if (subscription.members.has(id)) subscription.waiting--;
   }
 
   handle(message) {
@@ -618,6 +678,7 @@ export class ClientStore {
       case "selection": {
         const subscription = this.subscriptions.get(message.sub);
         if (subscription === undefined) return;
+        this.announce(message.pending);
         this.applyRecords(message.objects || [], message.stubs);
         this.setMembers(subscription, new Set(message.members));
         subscription.answered = true;
@@ -638,6 +699,7 @@ export class ClientStore {
           this.answered(message.tx, message.created || {});
           return;
         }
+        this.announce(message.pending);
         this.applyRecords(message.objects || [], message.stubs);
         const recovered = message.tx === undefined ? undefined : this.pending.find((pending) => pending.recovered && pending.message.tx === message.tx);
         if (recovered !== undefined) this.applyRecoveredWrites(resolveTemps(recovered.message, message.created || {}));
@@ -796,6 +858,7 @@ export class ClientStore {
     this.held.add(id);
     this.unsettled.add(id);
     this.stubClasses.delete(id);
+    this.arrived(id);
     const sync = this.syncOf(object);
     if (sync) sync.loaded = "loaded";
     if (object instanceof this.Presence && !this.presence.includes(object)) this.presence.push(object);
@@ -900,6 +963,11 @@ export class ClientStore {
       const sync = this.syncOf(object);
       if (sync && sync.subscriptions !== count) sync.subscriptions = count;
       if (count === 0 && this.held.has(id)) this.leaveHeld(id, object);
+      else if (count === 0 && this.awaiting.has(id)) {
+        // Announced, and left before its record came: no longer loading.
+        this.awaiting.delete(id);
+        if (sync) sync.loaded = "unloaded";
+      }
     }
     // Stubs stay in the identity map, so that an object the application holds a reference
     // to is the one its record fills when it arrives again (O4).
@@ -909,6 +977,7 @@ export class ClientStore {
   addMember(subscription, id) {
     if (subscription.members.has(id)) return;
     subscription.members.add(id);
+    if (this.awaiting.has(id)) subscription.waiting++;
     this.memberships.set(id, (this.memberships.get(id) || 0) + 1);
     this.unsettled.add(id);
   }
@@ -916,6 +985,7 @@ export class ClientStore {
   /** An identity leaves a subscription's members. */
   removeMember(subscription, id) {
     if (!subscription.members.delete(id)) return;
+    if (this.awaiting.has(id)) subscription.waiting--;
     const count = (this.memberships.get(id) || 0) - 1;
     if (count > 0) this.memberships.set(id, count);
     else this.memberships.delete(id);

@@ -229,9 +229,12 @@ export class RuleLoad {
       return undefined;
     };
     const arrived = (id) => id !== null && (well.inMemory(id) !== undefined || well.gone.has(id));
+    // Breadth first, so that what is reached is in the order of its distance from the start: the
+    // outline of a structure before its details, which is the order a large selection is
+    // delivered in (Fountain, whitepaper 8.18).
     const queue = [this.start];
-    while (queue.length > 0) {
-      const object = queue.pop();
+    for (let next = 0; next < queue.length; next++) {
+      const object = queue[next];
       if (visited.has(object)) continue;
       visited.add(object);
       let entry = this.entryFor(object);
@@ -298,8 +301,8 @@ export class RuleLoad {
     this.additions = [];
     const joined = [];
     const visited = new Set();
-    while (queue.length > 0) {
-      const object = queue.pop();
+    for (let next = 0; next < queue.length; next++) {
+      const object = queue[next];
       if (this.held.has(object) || visited.has(object)) continue;
       visited.add(object);
       const entry = this.entryFor(object);

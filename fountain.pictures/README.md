@@ -58,7 +58,7 @@ runs.
 | | 1,000 pictures | 3,000 pictures |
 |---|---|---|
 | import, 25 a transaction | 1.9 s; the server answers in 25 ms (median), 63 ms at most | 6.8 s; 37 ms, 63 ms at most |
-| a new client: the whole library | 0.2 s, 0.4 MB, the longest message 105 ms to apply | 0.7 s, 1.2 MB, the longest message 340 ms |
+| a new client: the whole library, 50 records a message | 0.3 s, 0.5 MB, the longest message 26 ms to apply; the server answers in 2 ms (median) | 1.0 s, 1.4 MB, the longest message 91 ms; 2 ms |
 | 300 previews, 8 at once | 15 s; the server answers in 55 ms (median), 230 ms at most | 14 s; 50 ms, 245 ms at most |
 | removing all, 100 at a time | answered in 0.6 s; the slowest call 95 ms | 1.7 s; 103 ms |
 | deleting the 300 directories, 20 ms each | after 12 s; the server answers in 0.8 ms meanwhile | after 30 s; 0.9 ms |
@@ -66,7 +66,7 @@ runs.
 On 2026-12-01, at 1,000 pictures: the new client 0.3 s, the previews 16.5 s with answers in 78 ms
 (330 ms at most), removing all 3.7 s with the slowest call 770 ms.
 
-Clients do not freeze while they watch the work: no message took them more than 12 ms. A new client does, when the whole library arrives in one message: 340 ms with 3,000 pictures. The server does, while it works:
+Clients do not freeze while they watch the work: no message took them more than 12 ms. A new client is busy longest with the first message, which names every member: 91 ms with 3,000 pictures. Before gradual delivery (whitepaper 8.18), the whole library came in one message, which took 340 ms to apply, and the server answered others in 138 ms (median) meanwhile. The server does, while it works:
 it should answer in milliseconds. Found so far, measured in one process without disk, converters
 or network:
 

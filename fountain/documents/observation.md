@@ -96,6 +96,8 @@ What each session adds is its memberships, its delivery, and its filter where `c
 **D9. Convergence.** A client that applies every delivery of its session, in order, to an empty copy, holds after each commit exactly the records that the session holds on the server, as `fountain.clientView(session)` gives them.
 *Maintained by:* `makeDelivery`, from what joined and left each selection during the transaction (Deepwell's `onChange`), and from the commit's events. *Verified by:* a fuzzer with two sessions of different users, which adds and removes pages, writes their fields, splices their lines, gives and takes rights, changes owners, attaches new objects and refers between pages, and resubscribes; after every commit, each client's copy is compared with the server's, and every reference in it with what the client holds or was told of (D6).
 
+**D10. A large delivery is spread out.** When more objects join a session at once than a threshold (`createFountain({ gradual: { threshold, batch } })`, 100 and 50 by default), the delivery carries the records of a batch, and announces the rest in `announced`, by identity and class. They are kept in the view's `unsent`, and `Fountain.sendUnsent` sends a batch for each such view in a turn of its own, until none are left. An object announced and not sent is not in `sentIds`: a change to it is not sent, and when it leaves it is in `left`. `clientView` leaves out what has not been sent. `gradual: false` sends everything at once (whitepaper 8.18, protocol S1).
+
 `applyDelivery(copy, delivery)` is how a client applies one.
 
 ---

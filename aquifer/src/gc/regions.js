@@ -126,8 +126,11 @@ function loadRegion(gc, region) {
   const targets = new Map(); // id → strong targets
   const weight = new Map();
   const parent = new Map();
+  // With the edge index, the region's edges are one range read, not one for each member.
+  const edges = gc.options.edgeIndex ? new Map(members.map((id) => [id, []])) : null;
+  if (edges !== null) for (const { source, target } of gc.edgesOfRegion(region)) edges.get(source)?.push(target);
   for (const id of members) {
-    const outgoing = gc.outgoing(id);
+    const outgoing = edges !== null ? edges.get(id) : gc.outgoing(id);
     targets.set(id, outgoing);
     weight.set(id, 1 + outgoing.length);
     const treeParent = gc.meta(id).treeParent;

@@ -189,6 +189,10 @@ A task that finds its cluster suspended, expanding or settling is remembered on 
 *Maintained by:* `GcState.updateMeta` schedules; `regions.js` (`runRehomeTask`) runs. *Verified:* re-homing is an optimization, so there is no oracle check that it has happened; the moves it makes are covered by the oracle's checks of H1, G1, G2, G5, A1 and A2, and the fuzzer runs a quarter of its seeds with it turned off (`rehome: false`).
 *Why it matters:* a cluster can be suspended only when no tree edge enters it from outside (U2). A region hanging from two places cannot be suspended when one of them is deleted, and marking falls back to object by object (`tools/fragmentation.js` measures it).
 
+**A5. Placement keeps regions near the cap.** A transaction's new objects are placed so that no region it places them in goes over `regionCap` by what it adds, counting the new objects and their references, unless a single object is heavier than the cap: each new object's subtree of new objects goes whole into its parent's region, the region its parent's other new children overflowed into, or a new region, and a subtree heavier than the cap is placed object by object (design §6.3).
+*Maintained by:* the barrier, which places depth first with the subtrees' weights, and `placementRegion`. *Verified:* a test that adds a document of 4 × 5 objects with a cap of 12, and finds regions within the cap, each a branch, and nothing left to split; the fuzzer and the oracle for the rest.
+*Why it matters:* a region many times the cap is split a step at a time, each step over all of it.
+
 **A1. Aggregated counters.** Every cluster's record counts the objects inside it at any depth: `objects`, `deferred`, and `explicit` (per cohort id, the explicitly unstable ones), equal to a recount.
 *Maintained by:* `GcState.updateMeta`, the one place where an object's region, tree parent, cohort or deferral changes (O(levels) writes); meta-region moves transfer a member's counts, from every container it leaves to every container it joins; whole-cluster reclaim subtracts the cluster's counts from its containers at once. *Verified:* oracle.
 

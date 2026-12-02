@@ -990,11 +990,64 @@ export class GcState {
 
   // ---- Transitions ----
 
-  /** A new object attached below a stable parent, in the parent's region (§6.3). */
-  attachNew(id, parent) {
+  /**
+   * A new object attached below a stable parent (§6.3), in the region placementRegion chooses.
+   * `edges` is how many strong references it brings, and `subtree` the weight of the new objects
+   * that will be placed below it in this transaction, itself and their references included.
+   */
+  attachNew(id, parent, edges = 0, subtree = 1 + edges) {
     this.updateMeta(id, { treeParent: parent, cohort: null, shared: false, deferred: null });
-    this.setRegion(id, this.regionOf(parent));
+    this.setRegion(id, this.placementRegion(id, parent, edges, subtree));
     this.tx.put(treeKey(parent, id), true);
+  }
+
+  /**
+   * Where a new object goes (§6.3, invariant A5). Regions are kept near the cap as objects are
+   * added, not split afterwards: a transaction that adds thousands of objects below one parent,
+   * as an import does, would otherwise make one region many times the cap, which splits take
+   * apart later, a step at a time, each step over all of it.
+   *
+   * New objects are placed depth first (barrier.js), so a new object's subtree of new objects is
+   * placed right after it. That subtree, if it fits, goes whole: into the parent's region; else
+   * into the region its parent's other new children overflowed into; else, if it fits a region at
+   * all, into a new one in the same container. Its objects then follow it without a choice, in
+   * room kept for them. A subtree bigger than a region is not placed whole: the object goes
+   * alone, and its children are each placed in turn. A region made this way hangs from one
+   * parent, so it is a branch (§6.4), and can be suspended and reclaimed whole (§8.1). A pinned
+   * region takes no new objects (§14).
+   */
+  placementRegion(id, parent, edges, subtree) {
+    this.following ??= new Set(); // new objects whose subtrees were placed whole: their children follow
+    this.kept ??= new Map(); // region → weight kept for objects and references not yet placed or counted
+    this.overflow ??= new Map(); // a parent → the region its new children went to when its own was full
+    const cap = this.options.regionCap;
+    const keep = (region, weight, follows) => {
+      this.kept.set(region, (this.kept.get(region) ?? 0) + weight - 1); // its own 1 is counted by setRegion
+      if (follows) this.following.add(id);
+      return region;
+    };
+    if (this.following.has(parent)) {
+      const region = this.regionOf(parent);
+      this.kept.set(region, this.kept.get(region) - 1);
+      this.following.add(id);
+      return region;
+    }
+    const fits = (region, weight) => this.cluster(region).weight + (this.kept.get(region) ?? 0) + weight <= cap;
+    const home = this.regionOf(parent);
+    const open = !this.cluster(home).pinned;
+    const spare = this.overflow.get(parent);
+    const fresh = () => {
+      const region = this.newCluster(0, this.cluster(home).container);
+      this.overflow.set(parent, region);
+      return region;
+    };
+    if (open && fits(home, subtree)) return keep(home, subtree, true);
+    if (spare !== undefined && fits(spare, subtree)) return keep(spare, subtree, true);
+    if (subtree <= cap) return keep(fresh(), subtree, true);
+    const own = 1 + edges;
+    if (open && fits(home, own)) return keep(home, own, false);
+    if (spare !== undefined && fits(spare, own)) return keep(spare, own, false);
+    return keep(fresh(), own, false);
   }
 
   /**

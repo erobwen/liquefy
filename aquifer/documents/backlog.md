@@ -29,7 +29,7 @@ What is left to do on the store, the collector and the visualizer, from a review
   - The barrier finds the referrers of all the cuts of a transaction in one search, and each quick swap verifies its candidate.
   - The scheduler reads keys for the active and the ready cohorts (invariant K1), not every cohort record, in each step.
   - `LmdbStore` uses shared structures: reading a record about four times faster.
-  - Still open: a structure task that splits a big region is one step, which can take a second; a region filled a hundred objects at a time grows far past its cap before it splits.
+  - New objects are placed by subtrees, depth first, so that regions stay near the cap as they fill (invariant A5): an import no longer makes one region dozens of times the cap, whose splits took up to a second each.
 
 ## Suggested order for the rest
 

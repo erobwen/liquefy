@@ -255,7 +255,9 @@ An **anchor** of region R is a member whose tree parent is outside R.
 
 An object is placed when it **first gets a tree parent**, at commit, through the write barrier or through expansion. New objects that are not attached by commit time are never persisted (§9.1).
 
-The rule is simply: **a new object goes into its tree parent's region.** Regions are allowed to overflow. A region over `CAP` gets a split scheduled.
+The rule is: **a new object goes into its tree parent's region, if it fits.** Regions are allowed to overflow, through references added later, and a region over `CAP` gets a split scheduled (§6.4). But what a transaction adds is placed so that regions stay near `CAP` as they fill (invariant A5): the new objects are placed depth first, and each new object's subtree of new objects, weighed with its references, goes whole into the parent's region if it fits, else into the region the parent's other new children overflowed into, else, if it fits a region at all, into a new region in the same container. A subtree bigger than a region is placed object by object, each object's subtree in turn. A pinned region takes no new objects (§14).
+
+*Why (2026-12-01):* placing everything in the parent's region, and splitting afterwards, made an import of thousands of objects below one parent into one region dozens of times `CAP`, and each split of it was one step over all of it, of up to a second. A region made by placement hangs from one parent, so it is a branch, as a split would have made it.
 
 ## 6.4 Splitting: a region becomes two branches
 

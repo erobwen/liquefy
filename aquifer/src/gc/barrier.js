@@ -36,7 +36,42 @@ export function applyBarrier(tx, { created, added, removed, counts = [], holds =
   }
 
   const placed = new Set();
-  const placementQueue = [];
+
+  // The new objects are placed depth first, so that each one's subtree of new objects is placed
+  // right after it (GcState.placementRegion). Their subtrees are found first, in the same order,
+  // with their weights: objects and their references.
+  const subtreeWeight = new Map();
+  {
+    const order = [];
+    const childrenOf = new Map();
+    const seen = new Set();
+    const walk = (start) => {
+      const stack = [[start, 0]];
+      while (stack.length > 0) {
+        const frame = stack[stack.length - 1];
+        const targets = addedBySource.get(frame[0]) ?? [];
+        if (frame[1] >= targets.length) {
+          stack.pop();
+          continue;
+        }
+        const target = targets[frame[1]++];
+        if (!created.has(target) || seen.has(target)) continue;
+        seen.add(target);
+        order.push(target);
+        if (!childrenOf.has(frame[0])) childrenOf.set(frame[0], []);
+        childrenOf.get(frame[0]).push(target);
+        stack.push([target, 0]);
+      }
+    };
+    for (const source of addedBySource.keys()) if (!created.has(source)) walk(source);
+    for (let i = order.length - 1; i >= 0; i--) {
+      const id = order[i];
+      let weight = 1 + (addedBySource.get(id)?.length ?? 0);
+      for (const child of childrenOf.get(id) ?? []) weight += subtreeWeight.get(child);
+      subtreeWeight.set(id, weight);
+    }
+  }
+  const placementStack = [];
 
   const handleAdd = (source, target) => {
     const sourceState = gc.state(source);
@@ -45,10 +80,11 @@ export function applyBarrier(tx, { created, added, removed, counts = [], holds =
     }
 
     if (created.has(target) && !placed.has(target)) {
-      if (sourceState === STABLE) gc.attachNew(target, source);
+      const edges = addedBySource.get(target)?.length ?? 0;
+      if (sourceState === STABLE) gc.attachNew(target, source, edges, subtreeWeight.get(target) ?? 1 + edges);
       else gc.joinCohort(target, sourceState, source);
       placed.add(target);
-      placementQueue.push(target);
+      placementStack.push(target);
       return;
     }
 
@@ -70,17 +106,22 @@ export function applyBarrier(tx, { created, added, removed, counts = [], holds =
     }
   };
 
-  // Added edges from objects that existed before this transaction.
-  for (const [source, targets] of addedBySource) {
-    if (created.has(source)) continue;
-    for (const target of targets) handleAdd(source, target);
-  }
-
-  // Added edges from new objects, in the order the new objects get placed.
-  while (placementQueue.length > 0) {
-    const source = placementQueue.shift();
-    for (const target of addedBySource.get(source) ?? []) handleAdd(source, target);
-  }
+  // Added edges, depth first: a new object placed by an edge has its own edges handled at once,
+  // before the next edge of the object that placed it.
+  const handleFrom = (start) => {
+    const stack = [[start, 0]];
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      const targets = addedBySource.get(frame[0]) ?? [];
+      if (frame[1] >= targets.length) {
+        stack.pop();
+        continue;
+      }
+      handleAdd(frame[0], targets[frame[1]++]);
+      while (placementStack.length > 0) stack.push([placementStack.pop(), 0]);
+    }
+  };
+  for (const source of addedBySource.keys()) if (!created.has(source)) handleFrom(source);
 
   // New objects nothing references are never written.
   for (const id of created) {

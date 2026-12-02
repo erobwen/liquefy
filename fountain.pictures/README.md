@@ -86,10 +86,12 @@ or network:
 - **Fixed: reading a record from LMDB** rebuilt its structure each time; shared structures make
   it about four times faster.
 - **Fixed: a background turn ran up to eight steps whatever they cost.** It stops after 8 ms.
-- **Open: splitting a region is one step, and can take a second.** An import that adds a hundred
-  pictures to one region at a time makes it far bigger than its cap, and each split works over it
-  again. Splitting in smaller steps, or placing new objects in a region of their own when one
-  fills, would bound it.
+- **Fixed: splitting a region was one step, and could take a second.** An import added a hundred
+  pictures at a time to the library's region, which grew far past its cap, and each split worked
+  over all of it. New objects are now placed so that regions stay near the cap as they fill: a
+  new object's subtree of new objects goes whole where it fits, or into a new region (Aquifer's
+  invariant A5). With 3,000 pictures, removing everything is answered in 3.6 s instead of 6.4,
+  the server answers in 89 ms meanwhile instead of 180, and no step takes a second.
 - **Open: collecting what was removed is slow.** Three thousand pictures removed take minutes to
   collect in the background; the server answers meanwhile, but space comes back late.
 - **Open: each transaction waits for the disk.** LMDB's commits are synchronous and durable;

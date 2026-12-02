@@ -48,19 +48,48 @@ describe("Level-0 regions", () => {
     for (const id of db.objectIds()) assert.equal(regionOf(db, id), regionOf(db, doc));
   });
 
-  it("splits a region that grows past the cap into branches", () => {
-    const db = setup({ regionCap: 12 });
-    document(db, 4, 5);
-    settle(db);
-    assert.ok(regions(db).length > 1, "the region split");
-    assert.ok(db.collector.stats.structure.split > 0);
-    // Each region is a branch: all its members but its anchors have their tree parent inside it.
+  /** Each region is a branch: all its members but its anchors have their tree parent inside it. */
+  function assertBranches(db) {
     for (const region of regions(db)) {
       const members = new Set(membersOf(db, region));
       const anchors = [...members].filter((id) => !members.has(db.store.get(`g/${id}`).treeParent));
       const parentRegions = new Set(anchors.map((id) => db.store.get(`g/${id}`).treeParent).filter(Boolean).map((p) => regionOf(db, p)));
       assert.ok(parentRegions.size <= 1, `region ${region} hangs from at most one region`);
     }
+  }
+
+  it("places what a transaction adds in regions of about the cap, each a branch (A5)", () => {
+    const db = setup({ regionCap: 12 });
+    document(db, 4, 5);
+    assert.ok(regions(db).length > 1, "placed in several regions as it was added");
+    for (const region of regions(db)) {
+      const record = db.store.get(`r/${region}`);
+      assert.ok(record.weight <= 12, `region ${region} weighs ${record.weight}, for a cap of 12`);
+    }
+    assertBranches(db);
+    settle(db);
+    assert.ok(!(db.collector.stats.structure.split > 0), "nothing was left to split");
+  });
+
+  it("splits a region that grows past the cap into branches", () => {
+    const db = setup({ regionCap: 12 });
+    // Small enough to be placed in one region; then references between its objects make it heavy.
+    let items;
+    db.transaction((tx) => {
+      items = Array.from({ length: 5 }, (_, i) => tx.create({ i }));
+      tx.set(ROOT, "list", ref(tx.create({ items: items.map(ref) })));
+    });
+    settle(db);
+    assert.equal(new Set(items.map((id) => regionOf(db, id))).size, 1, "in one region to begin with");
+    for (let round = 0; round < 3; round++) {
+      db.transaction((tx) => {
+        for (const [i, id] of items.entries()) tx.set(id, "next" + round, ref(items[(i + round + 1) % items.length]));
+      });
+    }
+    settle(db);
+    assert.ok(db.collector.stats.structure.split > 0, "it split");
+    assert.ok(regions(db).length > 1);
+    assertBranches(db);
   });
 
   it("quick-swaps across regions, using a referrer added in the same transaction", () => {

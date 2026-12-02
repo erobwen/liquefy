@@ -201,7 +201,7 @@ export const scenarios = [
   {
     key: "regions",
     title: "Regions: split, flags and merge",
-    description: "With a region cap of 10, a growing document splits into regions of subtrees. Cross-region edges get entry flags (orange). Emptied sections make light regions merge back, and deleting the document deletes its regions.",
+    description: "With a region cap of 10, a new document is placed in regions of subtrees as it is added. Cross-region edges get entry flags (orange). References added later make a region too heavy, and it splits. Emptied sections make light regions merge back, and deleting the document deletes its regions.",
     options: { deferral: 0, regionCap: 10 },
     run(session) {
       let font, doc;
@@ -209,10 +209,18 @@ export const scenarios = [
         font = tx.create({ name: "Serif" });
         tx.set(ROOT, "font", ref(font));
       });
-      session.explain("Everything lands in its tree parent's region, r0. The structure task (dashed region) will split it.");
+      session.explain("A new object goes into its tree parent's region if it fits, with what it brings below it. A section that does not fit gets a region of its own, as it is added: no region is filled past the cap.");
       session.transaction("Create a document", (tx) => {
         doc = createDocument(tx, "Doc", 4, 3, font);
         tx.set(ROOT, "doc", ref(doc));
+      });
+      session.collect();
+      session.explain("The first section's paragraphs come to refer to each other. Each reference adds to the weight of its region, which goes past the cap: the structure task (dashed region) splits it into branches.");
+      session.transaction("Paragraphs refer to each other", (tx) => {
+        const paragraphs = tx.get(tx.get(doc).sections[0].$ref).paragraphs.map((item) => item.$ref);
+        for (const [i, id] of paragraphs.entries()) {
+          for (const [j, other] of paragraphs.entries()) if (i !== j) tx.set(id, `see${j}`, ref(other));
+        }
       });
       session.collect();
       session.explain("Three sections lose their paragraphs, and their regions become light.");

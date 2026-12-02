@@ -592,17 +592,12 @@ export class Fountain {
       lastCommit = well.lastCommit;
       let progressed = false;
       try {
-        // One step at a time, until the turn has taken its time, or done its steps: steps differ
-        // much in what they cost, and a turn is bounded by how long clients wait (B1).
-        const deadline = performance.now() + budget;
-        let done = 0;
-        for (;;) {
-          const result = well.work(1, { flush: quiet });
-          remaining = result.remaining;
-          done += result.steps;
-          if (!remaining || result.steps === 0 || done >= steps || performance.now() >= deadline) break;
-        }
-        progressed = done > 0;
+        // Steps until the turn has taken its time, or done its steps: steps differ much in what
+        // they cost, and a turn is bounded by how long clients wait (B1). The collector's steps
+        // in a turn share one commit, and what is left is read once, at its end.
+        const result = well.work(steps, { flush: quiet, budget });
+        remaining = result.remaining;
+        progressed = result.steps > 0;
       } catch (error) {
         remaining = false;
         onError(error);

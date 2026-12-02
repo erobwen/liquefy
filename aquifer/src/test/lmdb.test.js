@@ -88,4 +88,41 @@ describe("A database on LMDB", () => {
       stores.length = 0;
     }
   });
+
+  it("shares one commit among the transactions of a batch, and aborts all of them if one throws", () => {
+    const store = open();
+    const before = store.db.transactions; // lmdb's count of the write transactions it commits
+    store.batch(() => {
+      for (let i = 0; i < 10; i++) store.transaction((tx) => tx.put("t/" + i, { i }));
+    });
+    assert.equal(store.db.transactions - before, 1);
+    assert.equal(store.keys("t/").length, 10);
+    // A transaction that throws is undone; the rest of the batch is kept.
+    store.batch(() => {
+      store.transaction((tx) => tx.put("u/1", { i: 1 }));
+      assert.throws(() => store.transaction((tx) => { tx.put("u/2", { i: 2 }); throw new Error("refused"); }), /refused/);
+      store.transaction((tx) => tx.put("u/3", { i: 3 }));
+    });
+    assert.deepEqual(store.keys("u/"), ["u/1", "u/3"]);
+    assert.throws(() => store.read((view) => view.put("v/1", {})), /writes nothing/);
+    assert.equal(store.read((view) => view.keys("t/").length), 10);
+  });
+
+  it("runs the collector's steps of a turn in one commit", () => {
+    const store = open();
+    const db = new Database({ store, options });
+    db.transaction((tx) => {
+      const items = [];
+      for (let i = 0; i < 30; i++) items.push(ref(tx.create({ i })));
+      tx.set(ROOT, "list", ref(tx.create({ items })));
+    });
+    db.transaction((tx) => tx.delete(ROOT, "list"));
+    const before = store.db.transactions;
+    const steps = db.collector.run(Infinity, { flush: true });
+    const commits = store.db.transactions - before;
+    assert.ok(steps > 3, "steps: " + steps);
+    assert.ok(commits < steps, steps + " steps in " + commits + " commits");
+    assert.deepEqual(checkIntegrity(store, { quiescent: true }), []);
+    assert.equal(db.collector.backlog().cohorts, 0);
+  });
 });

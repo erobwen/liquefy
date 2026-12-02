@@ -80,9 +80,32 @@ export class Collector {
    * Runs up to `maxSteps` steps. Returns the number of steps run.
    * With `flush`, deferrals are resolved even before their deadline.
    */
-  run(maxSteps = Infinity, { flush = false } = {}) {
+  run(maxSteps = Infinity, { flush = false, deadline = Infinity } = {}) {
+    // Steps run in batches of the store: one commit for the steps of a turn, not one for each
+    // (the store's batch()). A step that pins what is held is an application transaction, which
+    // can be refused, and runs on its own. With `deadline` (performance.now()), steps stop when
+    // it has passed.
     let steps = 0;
-    while (steps < maxSteps && this.step({ flush })) steps++;
+    let idle = false;
+    const batch = typeof(this.store.batch) === "function" ? (fn) => this.store.batch(fn) : (fn) => fn();
+    while (steps < maxSteps && !idle) {
+      if (this.pinRequests.length > 0) {
+        this.step({ flush });
+        steps++;
+      } else {
+        batch(() => {
+          while (steps < maxSteps && this.pinRequests.length === 0) {
+            if (!this.step({ flush })) {
+              idle = true;
+              return;
+            }
+            steps++;
+            if (performance.now() >= deadline) return;
+          }
+        });
+      }
+      if (performance.now() >= deadline) break;
+    }
     return steps;
   }
 
@@ -568,7 +591,8 @@ export class Collector {
    * keys, so it costs in proportion to the backlog it reports.
    */
   backlog() {
-    return this.store.transaction((tx) => {
+    // A read: no write transaction, which would pay for a commit each time it is asked.
+    return this.store.read((tx) => {
       const gc = this.gc(tx);
       const cohorts = gc.activeCohorts();
       let items = 0;

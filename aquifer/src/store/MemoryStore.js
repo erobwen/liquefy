@@ -112,6 +112,16 @@ export class MemoryStore {
     return this.sortedKeys.length;
   }
 
+  /** Runs `fn(view)` with a view that reads and does not write. */
+  read(fn) {
+    return fn(readView(this));
+  }
+
+  /** Runs `fn()`: in memory, a commit costs nothing, and each transaction stays its own. */
+  batch(fn) {
+    return fn();
+  }
+
   /**
    * Runs `fn(transaction)` and commits its writes atomically. Returns what `fn` returns.
    * If `fn` throws, the writes are discarded and the error is rethrown.
@@ -141,6 +151,22 @@ export class MemoryStore {
     this.sortedKeys.splice(lowerBound(this.sortedKeys, key), 1);
     this.values.delete(key);
   }
+}
+
+
+/** What a read needs of a store, and nothing that writes: for `read(fn)`. */
+function readView(store) {
+  const refuse = () => { throw new Error("A read writes nothing: use transaction()."); };
+  return {
+    get: (key) => store.get(key),
+    has: (key) => store.has(key),
+    first: (prefix) => store.first(prefix),
+    range: (prefix) => store.range(prefix),
+    keys: (prefix) => store.keys(prefix),
+    keysBetween: (start, end, limit) => store.keysBetween(start, end, limit),
+    put: refuse,
+    delete: refuse,
+  };
 }
 
 export class Transaction {

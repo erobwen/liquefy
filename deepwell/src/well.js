@@ -1065,14 +1065,19 @@ export class Well {
    * Runs up to `steps` steps of background work, and reports how much is left: the collector's
    * work, migrations being completed, and the keys of indexes that are to be computed again.
    */
-  work(steps = 1, { flush = false } = {}) {
+  work(steps = 1, { flush = false, budget = Infinity } = {}) {
+    // With `budget` (milliseconds), steps stop when it has been spent; the collector has half of
+    // it when indexes or migrations have work too. Its steps share commits (Collector.run).
+    const start = performance.now();
+    const deadline = start + budget;
+    const others = budget !== Infinity && (this.migrationScan !== null || this.indexes.hasWork(this));
     // With `flush`, cuts that are deferred are taken up without waiting for their time: for a
     // store that is otherwise idle, where no later transaction would bring it.
-    let done = this.db.collector.run(steps, { flush });
+    let done = this.db.collector.run(steps, { flush, deadline: others ? start + budget / 2 : deadline });
     // Indexes that are stale get as many steps as the collector was offered.
-    for (let step = 0; step < steps && this.indexStep(); step++) done++;
+    for (let step = 0; step < steps && performance.now() < deadline && this.indexStep(); step++) done++;
     // Migrations being completed get as many steps as the collector was offered.
-    for (let step = 0; step < steps && this.migrationScan !== null; step++) {
+    for (let step = 0; step < steps && performance.now() < deadline && this.migrationScan !== null; step++) {
       this.migrationStep();
       done++;
     }

@@ -57,16 +57,16 @@ runs.
 
 | | 1,000 pictures | 3,000 pictures |
 |---|---|---|
-| import, 25 a transaction | 1.9 s; the server answers in 25 ms (median), 63 ms at most | 6.8 s; 37 ms, 63 ms at most |
-| a new client: the whole library, computed 500 objects a turn and sent 50 records a message | 0.3 s, 0.5 MB, the longest message 26 ms to apply; the server answers in 2 ms (median) | 1.0 s, 1.4 MB, the longest message 13 ms; 2 ms |
-| 300 previews, 8 at once | 15 s; the server answers in 55 ms (median), 230 ms at most | 14 s; 50 ms, 245 ms at most |
-| removing all, 100 at a time | answered in 0.6 s; the slowest call 95 ms | 1.7 s; 103 ms |
-| deleting the 300 directories, 20 ms each | after 12 s; the server answers in 0.8 ms meanwhile | after 30 s; 0.9 ms |
+| import, 25 a transaction | 1.4 s; the server answers in 19 ms (median), 45 ms at most | 4.5 s; 21 ms, 45 ms at most |
+| a new client: the whole library, computed 500 objects a turn and sent 50 records a message | 0.3 s, 0.5 MB, the longest message 10 ms to apply; the server answers in 2.7 ms (median) | 0.8 s, 1.4 MB, the longest message 7 ms; 2.7 ms |
+| 300 previews, 8 at once | 13 s; the server answers in 33 ms (median), 139 ms at most | 14 s; 38 ms, 165 ms at most |
+| removing all, 100 at a time | answered in 0.26 s; the slowest call 46 ms | 1.3 s; 68 ms |
+| deleting the 300 directories, 20 ms each | after 11 s; the server answers in 0.7 ms meanwhile | after 29 s; 1.0 ms |
 
 On 2026-12-01, at 1,000 pictures: the new client 0.3 s, the previews 16.5 s with answers in 78 ms
 (330 ms at most), removing all 3.7 s with the slowest call 770 ms.
 
-Clients do not freeze while they watch the work: no message took them more than 12 ms. A new client is busy with no message for more than 13 ms with 3,000 pictures. Before gradual delivery (whitepaper 8.18), the whole library came in one message, which took 340 ms to apply, and the server answered others in 138 ms (median) meanwhile; with delivery gradual and the selection still computed whole, the first message took 91 ms. The server does, while it works:
+Clients do not freeze while they watch the work: no message took them more than 9 ms. A new client is busy with no message for more than 10 ms. Before gradual delivery (whitepaper 8.18), the whole library came in one message, which took 340 ms to apply, and the server answered others in 138 ms (median) meanwhile; with delivery gradual and the selection still computed whole, the first message took 91 ms. The server does, while it works:
 it should answer in milliseconds. Found so far, measured in one process without disk, converters
 or network:
 
@@ -127,9 +127,17 @@ or network:
 - **Fixed: releasing thousands of tombstones was quadratic.** Each release read every
   tombstone's key to find the next. With 3,000 pictures, the directories took 524 s to delete;
   they take 32 s, nearly all of it the slow disk.
-- **Open: each transaction waits for the disk.** LMDB's commits are synchronous and durable;
-  without flushing to disk, the server's answers are about twice as fast. Committing
-  asynchronously, or grouping commits, is a question for the store.
+- **Fixed: starting each converter held up the server.** Starting a process blocks the thread
+  that does it, on Windows for 5 to 20 ms. The previews started one for each picture, and the
+  server answered in 34 ms (median) meanwhile. `runProcess` starts programs from a thread of its
+  own: 11 ms.
+- **Not the disk: commits.** Each transaction's commit costs about 0.7 ms here, durable or not:
+  writing its pages, not waiting for the disk. Without flushing to disk the server answers no
+  faster (2026-12-02; this said otherwise before). There were 7,000 commits in a run at 1,000
+  pictures, half of them the collector's steps and its reading of its backlog in a transaction
+  of its own. It reads the backlog without one now, and the steps of a turn share a commit
+  (Aquifer's `store.batch()`, child transactions of LMDB's): 2,400 are left, most of them
+  tombstones released one at a time in the background, and jobs' transactions.
 - **Open: a selection is still walked whole when what a rule selects loses objects**, as when
   pictures are removed: only that tells what is no longer reached. When rules only add, the
   selection is extended from what they added.

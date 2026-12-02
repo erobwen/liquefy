@@ -25,7 +25,7 @@
  * throws fails its job, with the error's message in `error`.
  */
 
-import { spawn } from "node:child_process";
+import { Worker } from "node:worker_threads";
 import { Synchronized, Index } from "@liquefy/deepwell";
 
 /**
@@ -62,43 +62,68 @@ export const jobClasses = { "Fountain.Job": Job, "Fountain.JobsBySequence": Jobs
  * Runs a program, and waits for it: resolves with `{ code, stdout, stderr }` when it exits
  * with code 0, and rejects otherwise, with the end of what it wrote to stderr. `signal` stops
  * it, as does `timeout`, in milliseconds.
+ *
+ * The program is started by a thread of its own (spawner.js): starting a process blocks the
+ * thread that does it, on Windows for 5 to 20 ms, and a server that starts one for each job
+ * answered its clients that much later each time (the picture library's previews, 2026-12-02).
  */
 export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, input = null } = {}) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) return reject(new Error("Cancelled."));
-    const child = spawn(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-    let stdout = "";
-    let stderr = "";
-    let ended = false;
+    const spawner = spawnerThread();
+    const id = spawner.next++;
     let timer = null;
     const end = (error, result) => {
-      if (ended) return;
-      ended = true;
+      if (!spawner.pending.has(id)) return;
+      spawner.pending.delete(id);
+      if (spawner.pending.size === 0) spawner.worker.unref();
       if (timer !== null) clearTimeout(timer);
       if (signal) signal.removeEventListener("abort", stop);
       if (error) reject(error);
       else resolve(result);
     };
     const stop = () => {
-      child.kill();
+      spawner.worker.postMessage({ kill: id });
       end(new Error("Cancelled."));
     };
+    spawner.pending.set(id, (message) => {
+      if (message.error !== undefined) end(new Error("Could not run " + command + ": " + message.error));
+      else if (message.code === 0) end(null, { code: 0, stdout: message.stdout, stderr: message.stderr });
+      else end(new Error((message.stderr.trim().split("\n").slice(-3).join("\n") || command + " failed") + " (exit code " + message.code + ")"));
+    });
+    spawner.worker.ref(); // the process stays while a program runs
     if (signal) signal.addEventListener("abort", stop, { once: true });
     if (timeout > 0) {
       timer = setTimeout(() => {
-        child.kill();
+        spawner.worker.postMessage({ kill: id });
         end(new Error("Timed out after " + timeout + " ms: " + command));
       }, timeout);
     }
-    child.stdout.on("data", (chunk) => { stdout = (stdout + chunk).slice(-65536); });
-    child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-65536); });
-    child.on("error", (error) => end(new Error("Could not run " + command + ": " + error.message)));
-    child.on("close", (code) => {
-      if (code === 0) end(null, { code, stdout, stderr });
-      else end(new Error((stderr.trim().split("\n").slice(-3).join("\n") || command + " failed") + " (exit code " + code + ")"));
-    });
-    child.stdin.end(input === null ? undefined : input);
+    spawner.worker.postMessage({ run: id, command, args, cwd, env, input });
   });
+}
+
+/** The thread that starts programs, made when the first is run, and shared by all. */
+let spawner = null;
+function spawnerThread() {
+  if (spawner !== null) return spawner;
+  const worker = new Worker(new URL("./spawner.js", import.meta.url));
+  const made = { worker, next: 1, pending: new Map() };
+  worker.on("message", (message) => {
+    const handler = made.pending.get(message.id);
+    if (handler) handler(message);
+  });
+  worker.on("error", (error) => {
+    for (const handler of [...made.pending.values()]) handler({ error: "the spawner thread failed: " + error.message });
+    if (spawner === made) spawner = null;
+  });
+  worker.on("exit", () => {
+    for (const handler of [...made.pending.values()]) handler({ error: "the spawner thread ended" });
+    if (spawner === made) spawner = null;
+  });
+  worker.unref();
+  spawner = made;
+  return made;
 }
 
 /**

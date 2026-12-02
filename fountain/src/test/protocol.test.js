@@ -44,7 +44,7 @@ const shelfRules = {
 
 function server(store = new MemoryStore(), options = {}) {
   const well = open({ store });
-  const fountain = createFountain({ well, Session: WireSession, superUser: { name: "admin", password: "secret" }, scrypt: SCRYPT, ...options });
+  const fountain = createFountain({ well, Session: WireSession, superUser: { name: "admin", password: "secret" }, scrypt: SCRYPT, asyncPasswords: false, ...options });
   fountain.registerSelector("shelf", shelfRules);
   return { well, fountain, store };
 }
@@ -606,5 +606,97 @@ describe("protocol: connections that give text", function () {
     assert.ok(texts.some((message) => message.type === "commit" && message.objects.length >= 2), "the commit sent objects");
     assert.deepEqual(texts, sent, "the same messages, by value");
     assert.deepEqual(textClient.objects.get(id(shelf)), valueClient.objects.get(id(shelf)));
+  });
+});
+
+describe("protocol: passwords hashed off the server's thread", function () {
+
+  /** Pumps until a test says it is done, letting the thread pool's work come back between. */
+  async function pumpUntil(channels, done) {
+    for (let turn = 0; turn < 500 && !done(); turn++) {
+      pump(channels);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    pump(channels);
+    assert.ok(done(), "it came");
+  }
+
+  it("answers others while a sign-in is checked, and keeps its own connection's order", async function () {
+    const world = started(undefined, { asyncPasswords: true });
+    users(world.fountain);
+    const signing = connectClient(world);
+    const other = connectClient(world);
+    pump([signing.channel, other.channel]);
+    const order = [];
+    const receive = signing.client.receive.bind(signing.client);
+    signing.client.receive = (message) => { order.push(message.type); receive(message); };
+    let token;
+    signing.client.call("signIn", ["alice", "a"], (error, value) => { token = value; });
+    signing.channel.toServer.push({ type: "ping" }); // sent after the call: answered after it
+    pump([signing.channel]);
+    assert.equal(token, undefined, "not answered yet: the password is being checked");
+    let pong = false;
+    other.channel.connection.transmit = ((send) => (message) => { if (message.type === "pong") pong = true; send(message); })(other.channel.connection.transmit);
+    other.channel.connection.receive({ type: "ping" });
+    assert.ok(pong, "another client is answered meanwhile");
+    await pumpUntil([signing.channel], () => typeof(token) === "string");
+    assert.ok(order.indexOf("result") < order.indexOf("pong"), "its own ping after its call: " + order.join(", "));
+    assert.ok(signing.client.objects.get(signing.client.session).user, "signed in");
+  });
+
+  it("refuses a wrong password and an unknown name, and checks again what changed meanwhile", async function () {
+    const world = started(undefined, { asyncPasswords: true });
+    const { alice } = users(world.fountain);
+    const { client, channel } = connectClient(world);
+    pump([channel]);
+    const answers = [];
+    client.call("signIn", ["alice", "wrong"], (error, value) => answers.push(value));
+    client.call("signIn", ["nobody", "a"], (error, value) => answers.push(value));
+    await pumpUntil([channel], () => answers.length === 2);
+    assert.deepEqual(answers, [null, null]);
+    // The password changes while the right one is checked: the call checks again, and refuses.
+    client.call("signIn", ["alice", "a"], (error, value) => answers.push(value));
+    pump([channel]);
+    world.fountain.call(world.fountain.sessionFor(alice), "changePassword", ["a", "b"]);
+    await pumpUntil([channel], () => answers.length === 3);
+    assert.equal(answers[2], null, "the old password no longer signs in");
+  });
+
+  it("prepares changing a password, and making a user", async function () {
+    const world = started(undefined, { asyncPasswords: true });
+    users(world.fountain);
+    const { client, channel } = connectClient(world);
+    pump([channel]);
+    let token;
+    client.call("signIn", ["admin", "secret"], (error, value) => { token = value; });
+    await pumpUntil([channel], () => token !== undefined);
+    let made;
+    client.call("createUser", [{ name: "cy", password: "c" }], (error, value) => { made = error || value; });
+    await pumpUntil([channel], () => made !== undefined);
+    assert.ok(!(made instanceof Error), String(made));
+    let changed;
+    client.call("changePassword", ["secret", "new secret"], (error, value) => { changed = value; });
+    await pumpUntil([channel], () => changed !== undefined);
+    assert.equal(changed, true);
+    const fresh = connectClient(world);
+    pump([fresh.channel]);
+    const answers = [];
+    fresh.client.call("signIn", ["cy", "c"], (error, value) => answers.push(typeof(value)));
+    fresh.client.call("signIn", ["admin", "new secret"], (error, value) => answers.push(typeof(value)));
+    await pumpUntil([fresh.channel], () => answers.length === 2);
+    assert.deepEqual(answers, ["string", "string"]);
+    assert.equal(world.fountain.passwordHashes.size, 0, "nothing of a password is kept");
+  });
+
+  it("forgets a call whose connection closed while it was prepared", async function () {
+    const world = started(undefined, { asyncPasswords: true });
+    users(world.fountain);
+    const { client, channel } = connectClient(world);
+    pump([channel]);
+    client.call("signIn", ["alice", "a"]);
+    pump([channel]);
+    channel.connection.close();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(channel.connection.phase, "closed");
   });
 });

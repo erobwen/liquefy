@@ -5,7 +5,7 @@
  * Nothing here knows of objects: these are functions of strings and bytes.
  */
 
-import { scryptSync, randomBytes, timingSafeEqual, createHash, createHmac, createVerify, createPublicKey } from "node:crypto";
+import { scrypt as scryptCallback, scryptSync, randomBytes, timingSafeEqual, createHash, createHmac, createVerify, createPublicKey } from "node:crypto";
 
 export class AuthenticationError extends Error {
   constructor(message) {
@@ -28,12 +28,36 @@ function scrypt(password, salt, parameters) {
   return scryptSync(String(password).normalize("NFKC"), salt, HASH_LENGTH, { N, r, p, maxmem: 256 * N * r });
 }
 
+/** scrypt on Node's thread pool: the thread that asks goes on meanwhile. */
+function scryptAsync(password, salt, parameters) {
+  const { N, r, p } = parameters;
+  return new Promise((resolve, reject) => {
+    scryptCallback(String(password).normalize("NFKC"), salt, HASH_LENGTH, { N, r, p, maxmem: 256 * N * r }, (error, key) => (error ? reject(error) : resolve(key)));
+  });
+}
+
 /** What is stored for a password: a salt, the cost it was hashed with, and the hash. Never the password. */
 export function hashPassword(password, parameters = DEFAULT_SCRYPT) {
   if (typeof(password) !== "string" || password.length === 0) throw new AuthenticationError("A password is a string that is not empty.");
   const salt = randomBytes(16);
   const { N, r, p } = parameters;
   return Object.freeze({ salt: salt.toString("base64"), hash: scrypt(password, salt, parameters).toString("base64"), N, r, p });
+}
+
+/** hashPassword, on Node's thread pool. */
+export async function hashPasswordAsync(password, parameters = DEFAULT_SCRYPT) {
+  if (typeof(password) !== "string" || password.length === 0) throw new AuthenticationError("A password is a string that is not empty.");
+  const salt = randomBytes(16);
+  const { N, r, p } = parameters;
+  return Object.freeze({ salt: salt.toString("base64"), hash: (await scryptAsync(password, salt, parameters)).toString("base64"), N, r, p });
+}
+
+/** verifyPassword, on Node's thread pool. */
+export async function verifyPasswordAsync(password, stored) {
+  if (typeof(password) !== "string") return false;
+  const expected = Buffer.from(stored.hash, "base64");
+  const actual = await scryptAsync(password, Buffer.from(stored.salt, "base64"), stored);
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
 /** Whether a password is the one that was hashed. Takes the same time whether it is or not. */

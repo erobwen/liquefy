@@ -144,8 +144,11 @@ or network:
   decoding each anew: 100 ms for a check step on LMDB. A step now does one budget of work, a
   reclaim deletes 50 objects a step, and a step keeps the cluster records it has read. While the
   collector works in the background, the server answers in 64 ms at most, from 80 to 160.
-- **Open: signing in holds the server up for 100 to 130 ms.** The password is checked with
-  scrypt, which is slow on purpose, on the server's thread: a session method is synchronous.
+- **Fixed: signing in held the server up for 100 to 130 ms.** The password is checked with
+  scrypt, which is slow on purpose, and a session method is synchronous. A call that hashes
+  passwords is now prepared first, on Node's thread pool, and then runs as any other (Fountain's
+  user model, A1a). While a new client signs in, the server answers others in 22 to 56 ms at
+  most, from 110 to 130.
 - **Open: a call that queues 100 previews takes 100 to 200 ms.** Half of it is the transaction
   itself; the rest is the selections walked whole, because each picture's finished job leaves
   them (the next point), the job index, and the deliveries.

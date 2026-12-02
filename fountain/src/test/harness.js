@@ -10,7 +10,7 @@ export const SCRYPT = { N: 1 << 10, r: 8, p: 1 };
 /** A server on a store, with a session class and selectors: `{ well, fountain, store }`. */
 export function server({ store = new MemoryStore(), Session, selectors = {}, ...options } = {}) {
   const well = open({ store });
-  const fountain = createFountain({ well, Session, superUser: { name: "admin", password: "secret" }, scrypt: SCRYPT, ...options });
+  const fountain = createFountain({ well, Session, superUser: { name: "admin", password: "secret" }, scrypt: SCRYPT, asyncPasswords: false, ...options });
   for (const [name, rules] of Object.entries(selectors)) fountain.registerSelector(name, rules);
   return { well, fountain, store };
 }

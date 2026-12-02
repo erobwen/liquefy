@@ -17,7 +17,7 @@
  */
 
 import { Synchronized, synchronized, Index, registerClasses, model, world } from "@liquefy/deepwell";
-import { AuthenticationError, DEFAULT_SCRYPT, hashPassword, verifyPassword, newToken, tokenHash, jwtVerifier } from "./credentials.js";
+import { AuthenticationError, DEFAULT_SCRYPT, hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync, newToken, tokenHash, jwtVerifier } from "./credentials.js";
 import { ChangeSet, ALL, recordReads, touches, makeDelivery, applyDelivery, clientRecord } from "./observation.js";
 import { isPart, withParts, wholeSelection } from "./selections.js";
 import { ServerConnection, PROTOCOL, classesDigest } from "./protocol.js";
@@ -224,7 +224,7 @@ export class Session extends Synchronized {
     const account = fountain.accountNamed(name);
     // The same work whether the name is known or not, so that the time says nothing.
     const stored = account && account.password ? account.password : fountain.decoyPassword;
-    const right = verifyPassword(password, stored);
+    const right = fountain.checkPassword(password, stored);
     if (!right || !account || !account.password || account.user.disabled) return null;
     return fountain.bind(this, account);
   }
@@ -281,8 +281,8 @@ export class Session extends Synchronized {
   /** Changes the password of the user that is signed in, who gives the present one. */
   changePassword(present, next) {
     const account = this.user && this.user.account;
-    if (!account || !account.password || !verifyPassword(present, account.password)) return false;
-    account.password = hashPassword(next, this.fountain.scrypt);
+    if (!account || !account.password || !this.fountain.checkPassword(present, account.password)) return false;
+    account.password = this.fountain.passwordHash(next);
     return true;
   }
 
@@ -441,7 +441,7 @@ function referencesIn(value, into) {
 }
 
 export class Fountain {
-  constructor({ well, Session: SessionClass = Session, superUser, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {} } = {}) {
+  constructor({ well, Session: SessionClass = Session, superUser, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true } = {}) {
     if (!well) throw new Error("createFountain() needs a Deepwell store: { well }.");
     if (SessionClass !== Session && !(SessionClass.prototype instanceof Session)) throw new Error("A Fountain's session class extends Session.");
     if (!registered) {
@@ -472,6 +472,12 @@ export class Fountain {
     // gradually too, `select` objects walked a turn (D11). `gradual: false` does both at once.
     this.gradual = gradual === false ? null : { threshold: 100, batch: 50, select: 500, ...gradual };
     this.unsentViews = new Set(); // the views with records announced and not yet sent
+    // Passwords hashed before a call, on Node's thread pool, so that a sign-in does not hold the
+    // server up for the 100 ms that scrypt takes on purpose (user-model.md A1): what a check
+    // found, by stored hash and password, and hashes made of new passwords, each used once.
+    this.asyncPasswords = asyncPasswords;
+    this.passwordChecks = new WeakMap(); // stored hash → Map(password → whether it is right)
+    this.passwordHashes = new Map(); // password → hashes made of it, not yet used
     this.unsentTimer = null;
     this.connections = new Set();
     this.views = new Set(); // every view not yet closed: released when the Fountain is
@@ -1124,7 +1130,7 @@ export class Fountain {
       const user = fields instanceof User ? fields : new User(fields);
       if (user.account !== null) throw new AuthenticationError("This user has an account already.");
       const account = new Account(user, signInName);
-      if (password !== undefined) account.password = hashPassword(password, this.scrypt);
+      if (password !== undefined) account.password = this.passwordHash(password);
       user.account = account;
       this.stored.accounts.add(account);
       return user;
@@ -1390,6 +1396,87 @@ export class Fountain {
     }
     for (const effect of after) effect();
     return result;
+  }
+
+  /** Whether a password is the one stored: what was found before the call, if it was, or found now. */
+  checkPassword(password, stored) {
+    const known = this.passwordChecks.get(stored);
+    if (known !== undefined && known.has(password)) {
+      const right = known.get(password);
+      known.delete(password);
+      return right;
+    }
+    return verifyPassword(password, stored);
+  }
+
+  /** What is stored for a new password: a hash made before the call, if one was, or made now. */
+  passwordHash(password) {
+    const made = this.passwordHashes.get(password);
+    if (made !== undefined && made.length > 0) {
+      const hash = made.shift();
+      if (made.length === 0) this.passwordHashes.delete(password);
+      return hash;
+    }
+    return hashPassword(password, this.scrypt);
+  }
+
+  /**
+   * Whether a remote method hashes passwords, and its call is prepared: the built-in ones that
+   * sign in, change a password, and make a user.
+   */
+  preparesCall(name) {
+    return this.asyncPasswords && (name === "signIn" || name === "changePassword" || name === "createUser");
+  }
+
+  /**
+   * Does, before a call and outside any transaction, the password hashing that the call would
+   * do, on Node's thread pool: the method then finds it done (checkPassword, passwordHash), and
+   * the server answers others meanwhile. Resolves with a function that forgets what the call did
+   * not use. What it finds is the server's own: a client cannot give it. If anything changed by
+   * the time the call runs, such as the account's password, the method hashes again itself.
+   */
+  async prepareCall(target, name, args) {
+    const session = viewOf(target).session;
+    const checks = [];
+    const hashes = [];
+    const check = async (password, stored) => {
+      if (typeof(password) !== "string" || !stored) return;
+      const right = await verifyPasswordAsync(password, stored);
+      let known = this.passwordChecks.get(stored);
+      if (known === undefined) this.passwordChecks.set(stored, known = new Map());
+      known.set(password, right);
+      checks.push([stored, password]);
+    };
+    const hash = async (password) => {
+      if (typeof(password) !== "string" || password.length === 0) return;
+      const made = await hashPasswordAsync(password, this.scrypt);
+      if (!this.passwordHashes.has(password)) this.passwordHashes.set(password, []);
+      this.passwordHashes.get(password).push(made);
+      hashes.push([password, made]);
+    };
+    if (name === "signIn") {
+      const [signInName, password] = args;
+      const account = this.accountNamed(signInName);
+      // The decoy for a name that is not known, as signIn does: the time says nothing.
+      await check(password, account && account.password ? account.password : this.decoyPassword);
+    } else if (name === "changePassword") {
+      const [present, next] = args;
+      const account = session.user && session.user.account;
+      if (account && account.password) await Promise.all([check(present, account.password), hash(next)]);
+    } else if (name === "createUser") {
+      const [fields] = args;
+      if (fields && typeof(fields) === "object") await hash(fields.password);
+    }
+    return () => {
+      for (const [stored, password] of checks) this.passwordChecks.get(stored)?.delete(password);
+      for (const [password, made] of hashes) {
+        const list = this.passwordHashes.get(password);
+        if (list === undefined) continue;
+        const at = list.indexOf(made);
+        if (at >= 0) list.splice(at, 1);
+        if (list.length === 0) this.passwordHashes.delete(password);
+      }
+    };
   }
 
   /*------------------------------------------------------------------

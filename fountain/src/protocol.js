@@ -135,6 +135,8 @@ export class ServerConnection {
     this.transmit = send;
     this.text = text; // whether the transport is given JSON text, rather than values
     this.onClose = null; // called once when the connection closes, from either side: the transport closes
+    this.preparing = false; // a call is being prepared: messages wait (receive)
+    this.waiting = [];
     this.phase = "hello"; // "hello", "open", "closed"
     this.view = null;
     this.client = null;
@@ -156,9 +158,26 @@ export class ServerConnection {
     if (this.phase !== "closed") this.transmit(this.text ? messageText(message) : message);
   }
 
-  /** Takes one message from the client. Never throws: what goes wrong is answered, or closes the connection. */
+  /**
+   * Takes one message from the client. Never throws: what goes wrong is answered, or closes the
+   * connection. While a call is being prepared (passwords hashed off this thread), the client's
+   * later messages wait, so that they are taken in the order sent; other clients go on.
+   */
   receive(message) {
     if (this.phase === "closed") return;
+    if (this.preparing) {
+      this.waiting.push(message);
+      return;
+    }
+    this.take(message);
+  }
+
+  /** Takes the messages that waited for a prepared call, until one starts preparing again. */
+  takeWaiting() {
+    while (!this.preparing && this.waiting.length > 0 && this.phase !== "closed") this.take(this.waiting.shift());
+  }
+
+  take(message) {
     try {
       if (message === null || typeof(message) !== "object" || typeof(message.type) !== "string") throw new Error("A message is an object with a type.");
       if (this.phase === "hello") {
@@ -517,6 +536,26 @@ export class ServerConnection {
     } catch (error) {
       return this.send({ type: "error", call: message.call, message: error instanceof Missing ? "missing" : "The arguments could not be read." });
     }
+    // A call that hashes passwords is prepared first, off this thread; then it runs as any does.
+    if (fountain.preparesCall(message.method)) {
+      this.preparing = true;
+      fountain.prepareCall(this.view, message.method, args).catch(() => () => {}).then((forget) => {
+        this.preparing = false;
+        try {
+          if (this.phase !== "closed") this.answerCall(message, args);
+        } finally {
+          forget();
+        }
+        this.takeWaiting();
+      });
+      return;
+    }
+    this.answerCall(message, args);
+  }
+
+  /** Runs a call, and answers it. */
+  answerCall(message, args) {
+    const fountain = this.fountain;
     let value;
     try {
       value = fountain.call(this.view, message.method, args);

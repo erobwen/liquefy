@@ -353,3 +353,94 @@ describe("the edge index in two orders", function () {
     assertIntegrity({ store });
   });
 });
+
+describe("lazy pins (H2)", function () {
+
+  /** A database whose layer above holds the ids in `held`. */
+  function heldSetup(options = {}) {
+    const held = new Set();
+    const reclaimed = [];
+    const db = new Database({ isHeld: (id) => held.has(id), onReclaimed: (ids) => reclaimed.push(...ids), options });
+    return { db, held, reclaimed };
+  }
+
+  /** ROOT.doc → a document of `sections` sections of `paragraphs` paragraphs. */
+  function document(db, sections, paragraphs) {
+    const ids = { doc: null, paragraphs: [] };
+    db.transaction((tx) => {
+      const list = [];
+      for (let s = 0; s < sections; s++) {
+        const items = [];
+        for (let p = 0; p < paragraphs; p++) {
+          const id = tx.create({ text: `${s}.${p}` });
+          ids.paragraphs.push(id);
+          items.push(ref(id));
+        }
+        list.push(ref(tx.create({ items })));
+      }
+      ids.doc = tx.create({ sections: list });
+      tx.set(ROOT, "doc", ref(ids.doc));
+    });
+    return ids;
+  }
+
+  it("writes nothing for what is held and stays reachable", function () {
+    const { db, held } = heldSetup();
+    const ids = document(db, 3, 4);
+    for (const id of ids.paragraphs) held.add(id);
+    collectAll(db);
+    assert.equal(db.get(ROOT)[PINS_FIELD], undefined);
+    assert.equal(db.store.get("o/" + ROOT)[PINS_FIELD], undefined, "no pins object was made");
+    assertIntegrity(db);
+  });
+
+  it("keeps a held object of a removed document, and lets it go when it is released", function () {
+    const { db, held, reclaimed } = heldSetup({ deferral: 0 });
+    const ids = document(db, 3, 4);
+    const kept = ids.paragraphs[5];
+    held.add(kept);
+    db.transaction((tx) => tx.delete(ROOT, "doc"));
+    collectAll(db);
+    assert.ok(db.get(kept), "the held paragraph is still there");
+    assert.ok(!db.get(ids.doc) && reclaimed.includes(ids.doc), "the rest of the document is reclaimed");
+    assert.equal(ids.paragraphs.filter((id) => db.get(id)).length, 1);
+    assert.ok(db.lazyPins.has(kept), "pinned when it would have been reclaimed");
+    assertIntegrity(db);
+    held.delete(kept);
+    db.released(kept);
+    db.releaseNow();
+    collectAll(db);
+    assert.ok(!db.get(kept), "reclaimed once it is no longer held");
+    assert.equal(db.lazyPins.size, 0);
+    assertIntegrity(db);
+  });
+
+  it("keeps held objects inside regions that are suspended and reclaimed whole", function () {
+    const { db, held } = heldSetup({ deferral: 0, regionCap: 12 });
+    const ids = document(db, 8, 6);
+    collectAll(db);
+    const kept = [ids.paragraphs[3], ids.paragraphs[30]];
+    for (const id of kept) held.add(id);
+    const before = db.collector.stats.suspended;
+    db.transaction((tx) => tx.delete(ROOT, "doc"));
+    collectAll(db);
+    assert.ok(db.collector.stats.suspended > before, "regions were suspended");
+    for (const id of kept) assert.ok(db.get(id), `held ${id} is kept`);
+    assert.equal(ids.paragraphs.filter((id) => db.get(id)).length, 2, "and nothing else of the document");
+    assertIntegrity(db);
+  });
+
+  it("keeps a held object that is cut directly, with cuts not deferred", function () {
+    const { db, held } = heldSetup({ deferCuts: false });
+    let note;
+    db.transaction((tx) => {
+      note = tx.create({ text: "held" });
+      tx.set(ROOT, "note", ref(note));
+    });
+    held.add(note);
+    db.transaction((tx) => tx.delete(ROOT, "note"));
+    collectAll(db);
+    assert.ok(db.get(note));
+    assertIntegrity(db);
+  });
+});

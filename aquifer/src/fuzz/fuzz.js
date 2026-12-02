@@ -213,14 +213,20 @@ export function runSeed(seed, { transactions = 300, maxSteps = 4, integrityEvery
   const options = seedOptions(rng, () => time);
   const clipboard = [];
   let reclaimed = 0;
+  // Holds by the layer above (lazy pins, invariant H2), from a random sequence of their own, so
+  // that the transactions of a seed are what they were before holds were added.
+  const holdRng = random(seed * 7919 + 1);
+  const held = new Set();
   let db;
   db = new Database({
     store,
     options,
+    isHeld: (id) => held.has(id),
     onReclaim: (ids) => {
       const reachable = reachableFromRoot(db.store);
       for (const id of ids) {
         if (reachable.has(id)) throw new Error(`seed ${seed}: reclaimed reachable object ${id}`);
+        if (held.has(id)) throw new Error(`seed ${seed}: reclaimed held object ${id}`);
       }
       reclaimed += ids.length;
     },
@@ -234,10 +240,28 @@ export function runSeed(seed, { transactions = 300, maxSteps = 4, integrityEvery
   for (let i = 0; i < transactions; i++) {
     time += rng.int(1000);
     randomTransaction(db, rng, clipboard);
+    // Now and then the layer above holds an object, or lets one go. It holds only what it can
+    // reach, as a selection does: it holds on to it if that is cut later.
+    if (holdRng.next() < 0.3) {
+      const ids = [...reachableFromRoot(db.store)];
+      if (ids.length > 0) held.add(ids[holdRng.int(ids.length)]);
+    }
+    if (held.size > 0 && holdRng.next() < 0.25) {
+      const id = [...held][holdRng.int(held.size)];
+      held.delete(id);
+      db.released(id);
+    }
     db.collector.run(rng.int(maxSteps + 1));
     if (i % integrityEvery === 0) assertIntegrity(`transaction ${i}`);
   }
 
+  db.collector.runUntilIdle(1_000_000);
+  assertIntegrity("quiescent, holding", { quiescent: true });
+  for (const id of held) if (db.store.get(`o/${id}`) === undefined) throw new Error(`seed ${seed}: held object ${id} is gone`);
+  // Everything let go: what only the holds kept is reclaimed.
+  for (const id of held) db.released(id);
+  held.clear();
+  db.releaseNow();
   db.collector.runUntilIdle(1_000_000);
   assertIntegrity("quiescent", { quiescent: true });
   const stored = db.objectIds().length;

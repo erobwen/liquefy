@@ -31,10 +31,15 @@ export class Collector {
    *                   above uses it to forget them: what is called here is final.
    * @param options    collector options (GcState.defaultOptions)
    */
-  constructor(store, { onReclaim, onReclaimed, options = {} } = {}) {
+  constructor(store, { onReclaim, onReclaimed, isHeld = null, pinHeld = null, isPinnedIn = () => false, options = {} } = {}) {
     this.store = store;
     this.onReclaim = onReclaim;
     this.onReclaimed = onReclaimed;
+    // Lazy pins (design §9.4, invariant H2): what the layer above holds, and how to pin it.
+    this.isHeld = isHeld;
+    this.pinHeld = pinHeld;
+    this.pinRequests = [];
+    this.isPinnedIn = isPinnedIn;
     this.reclaimedInStep = [];
     this.options = options;
     this.lastCohort = null;
@@ -107,6 +112,16 @@ export class Collector {
    * reverse.
    */
   step({ flush = false } = {}) {
+    // Held objects that a cohort was about to reclaim are pinned first, in an application
+    // transaction of their own: its barrier rescues them, or materializes their clusters (H2).
+    if (this.pinRequests.length > 0) {
+      const ids = this.pinRequests;
+      this.pinRequests = [];
+      this.stats.steps++;
+      this.pinHeld(ids);
+      this.lastStep = { kind: "pin", ids };
+      return true;
+    }
     this.reclaimedInStep = [];
     let worked;
     try {
@@ -181,12 +196,46 @@ export class Collector {
       this.check(gc, batch, cohort.id);
       const { pending } = gc.cohort(gc.findCohort(cohort.id));
       if (pending.expand > 0 || pending.mark > 0 || pending.check > 0) return;
+      if (this.holdsBack(gc, cohort.id)) return;
       this.lastStep.reclaimed = true;
     } else {
+      if (cohort.state !== "reclaiming" && this.holdsBack(gc, cohort.id)) return;
       this.lastStep = { kind: "reclaim", cohort: cohort.id, ids: [] };
     }
     this.stats.reclaim++;
     this.reclaim(gc, cohort.id);
+  }
+
+  /**
+   * Before a cohort is reclaimed (invariant H2): the objects in it that the layer above holds are
+   * not reclaimed, but pinned, in the next step; the pins rescue them, and the cohort is decided
+   * again. Its members are read from keys: its explicit members, and those of the regions inside
+   * its suspended clusters. Returns whether pins were asked for.
+   */
+  holdsBack(gc, root) {
+    if (this.isHeld === null) return false;
+    const held = [];
+    for (const familyId of gc.cohortFamily(root)) {
+      for (const key of gc.tx.keys(keys.memberPrefix(familyId))) {
+        const id = key.slice(keys.memberPrefix(familyId).length);
+        if (this.isHeld(id)) held.push(id);
+      }
+      for (const cluster of gc.suspendedRegions(familyId)) {
+        for (const region of gc.levelZeroRegions(cluster)) {
+          for (const id of gc.regionMembers(region)) if (this.isHeld(id)) held.push(id);
+        }
+      }
+    }
+    if (held.length === 0) return false;
+    // A pin rescues what it pins: a held object that is in a cohort though its pin is stored means
+    // the pin did not work, and the cohort would never be decided. That is said, rather than
+    // waited for for ever. The stored pin is read, not remembered: an object pinned, let go,
+    // unpinned (by the release, or by the application), cut and held again is asked for again.
+    const stuck = held.filter((id) => this.isPinnedIn(gc.tx, id));
+    if (stuck.length > 0) throw new Error(`Held objects ${stuck.join(", ")} stay in cohort ${root} though they are pinned (invariant H2)`);
+    this.pinRequests.push(...held);
+    this.lastStep = { kind: "hold", cohort: root, ids: held };
+    return true;
   }
 
   /** A deferred cut is due: retry quick swap, otherwise it becomes the start of a new cohort. */

@@ -32,6 +32,7 @@ What is left to do on the store, the collector and the visualizer, from a review
   - A commit looks up only the references the transaction added, not every reference of every changed record; pins are kept in two levels of 64; `tombstones(limit)` reads only as many keys as asked for. An import transaction no longer costs more as the database grows, and releasing thousands of tombstones is linear.
   - Deferred cuts that come due together, the cuts of one transaction, are resolved in one step into one cohort (design §9.3), and the round robin over cohorts reads one key a step. Collecting 3,000 removed pictures: from 100 s and 10,560 steps, quadratic in what was removed, to 2.9 s and 890 steps, linear.
   - New objects are placed by subtrees, depth first, so that regions stay near the cap as they fill (invariant A5): an import no longer makes one region dozens of times the cap, whose splits took up to a second each.
+  - Lazy pins (invariant H2): the layer above says what it holds, `isHeld(id)`, and the collector pins a held object only when a cohort is about to reclaim it; `released(id)` ends such a pin. Deepwell no longer writes a pin for each object a load selects. An import page with one subscriber: from 125 ms to 65 ms (47 ms with none).
 
 ## Suggested order for the rest
 

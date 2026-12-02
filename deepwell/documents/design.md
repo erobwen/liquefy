@@ -118,7 +118,7 @@ A load made inside a reactive computation belongs to that computation: it is rel
 
 ## 3.3 Held objects are volatile roots
 
-An object that a load holds must not be reclaimed, though nothing in the database may refer to it any longer: code is working on it, and may link it in again. Deepwell pins it in Aquifer for as long as it is held (Aquifer's volatile roots).
+An object that a load holds must not be reclaimed, even if nothing in the database refers to it any longer: code is working on it, and may link it in again. Deepwell tells Aquifer which objects are held (`isHeld`), and Aquifer pins a held object only when the collector would otherwise reclaim it (Aquifer's lazy pins, invariant H2). When the last hold ends, Deepwell calls `released`, and the pin, if one was made, is removed in the next transaction. A held object that stays reachable costs no write. Before this, every hold was pinned at once, so a subscriber to the picture library made importing a page cost 125 ms instead of 47 ms; with lazy pins it costs 65 ms.
 
 Pins are kept in memory only. They are gone when the process ends, and there are none when a store is opened.
 
@@ -459,7 +459,7 @@ Lazy migration avoids rewriting the database whenever a class changes. A migrati
 
 Most of what Deepwell needs exists in Aquifer: transactions, `create`, `get`, `set`, `delete`, `replace`, strong and weak references. Five things were missing. They are now built ([Aquifer's backlog](../../aquifer/documents/backlog.md), "The interface upward"):
 
-1. **Volatile roots.** Pinning an object across transactions, for as long as a load holds it (section 3.3). Pins are in memory only, and are cleared when a store is opened.
+1. **Volatile roots.** Keeping an object across transactions for as long as a load holds it, by a pin that Aquifer makes only when it would otherwise reclaim the object (section 3.3). Pins are in memory only, and are cleared when a store is opened.
 2. **A commit number per transaction**, from one counter, and a report of what the collector did. The field-level change set is built by Deepwell itself, from Cascade's events (section 4).
 3. **Notification of a reclaim**, `onReclaimed(ids)`, so that an index removes its entry for a member (section 7.2), weak references are cleared, and an object still in memory becomes local again (section 3.5). It comes right after the collector's step has committed, before anything else runs, rather than inside the step: what Deepwell does with it is in memory, and must not act on a reclaim that could still be rolled back. An index's entry for a reclaimed member is removed in Deepwell's next transaction, and dangles, weakly, until then.
 4. **The commit that last changed each record.** Deepwell does not need it itself. Fountain does, for reconnecting clients, and it is Aquifer that knows.
@@ -564,8 +564,8 @@ Each step is tested against a model before the next is begun, as Aquifer was: a 
    - **Failed transactions are rolled back** in memory, from the old values the events carry.
    - **Not yet:** the open question of what a local-again object's references to objects reclaimed with it read as (they read as `null`); explicit loading and unloading (step 4). Classes are registered per data model, so two stores in one process share their classes.
 4. **Loading**: `load`, hold counts, volatile roots, selections as Cascade repeaters that follow the graph, first by running the whole selector again, unloading. *Done*, in `src/well.js`. How it came out:
-   - `load(start, selector, action)` runs the selector in an independent repeater, holds what it selects, pins the stored objects among it in Aquifer, and runs `action(selection)`. It returns a handle with `selection` and `release()`. When the selection changes, joined objects are held and pinned and left objects let go, in the same Aquifer transaction as the write that changed it.
-   - Objects that are held but still local are pinned in the transaction that stores them.
+   - `load(start, selector, action)` runs the selector in an independent repeater, holds what it selects, and runs `action(selection)`. It returns a handle with `selection` and `release()`. When the selection changes, joined objects are held and left objects let go.
+   - Since 2026-12-02, holding writes nothing. Aquifer pins a held object only when it would otherwise reclaim it (section 3.3, lazy pins). Before that, every stored object a load held was pinned at once, and so was every held object in the transaction that stored it.
    - Unloading is section 3.4: weakly held identity map, and reference fields that look their objects up rather than keep them.
    - **Not yet:** a load made inside a repeater does not belong to that repeater (section 3.2); it is independent, and released through its handle. Cascade gives no hook when a repeater is retracted, which ownership would need.
 5. **Checks before writes, and volatile objects**: what Fountain needs (section 9.2). *Done*, in `src/well.js`. How it came out:

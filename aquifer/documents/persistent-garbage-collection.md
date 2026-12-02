@@ -639,6 +639,16 @@ Objects that a server session or a connected client currently holds must not be 
 
 Either way, the deferral delay (§9.3) also covers short gaps.
 
+**What is built: pins, made lazily.** A pin is an ordinary strong reference from a bucket under ROOT (invariant R4). Writing one for every held object cost a write for every object a client was shown. Most of those objects never needed it, because they stayed reachable. So the layer above tells Aquifer what it holds, `isHeld(id)`, and the collector pins a held object only when a cohort is about to reclaim it (invariant H2):
+
+1. Before reclaiming a cohort, the collector checks its members against `isHeld`.
+2. If any are held, it reclaims nothing.
+3. In the next step, it pins them in an application transaction.
+4. That transaction's barrier rescues them, as it rescues any object referred to again.
+5. The cohort is decided again, without them.
+
+When the hold ends, `released(id)` unpins it in the next transaction. Nothing is written for a held object that stays reachable. The one-step delay only defers a reclaim. It never lets a held object go.
+
 ## 9.5 The verified walk
 
 Quick swap, cancelling a deferred cut and the replacement-parent search all re-parent an object `c` under a referrer `s′` without marking anything. They may do so only if the walk below succeeds. It is the one place where reachability is *proven* rather than tracked.

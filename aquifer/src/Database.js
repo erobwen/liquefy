@@ -20,6 +20,8 @@
  * For the layer above (documents/backlog.md, "The interface upward"):
  *
  *   tx.pin(id), tx.unpin(id), tx.isPinned(id)   volatile roots
+ *   isHeld(id), db.released(id)                  lazy pins: what the layer above holds is pinned
+ *                                                only when it would otherwise be reclaimed
  *   tx.commit, db.lastCommit, db.commit()        the commit number of a transaction
  *   tx.lastChanged(id), db.lastChanged(id)       the commit that last changed an object
  *   onReclaimed(ids)                             called after a collector step has committed
@@ -54,8 +56,19 @@ function pinPlace(id) {
   return { group: "g" + (hash % PIN_FANOUT), bucket: "b" + (Math.floor(hash / PIN_FANOUT) % PIN_FANOUT) };
 }
 
+/** Whether an id's pin is stored, read through a store transaction: the record, not bookkeeping. */
+function storedPin(storeTransaction, id) {
+  const read = (objectId) => storeTransaction.get(keys.objectKey(objectId)) || {};
+  const pins = read(ROOT)[PINS_FIELD];
+  if (pins === undefined) return false;
+  const { group, bucket } = pinPlace(id);
+  const groupRef = read(pins.$ref)[group];
+  const bucketRef = groupRef && read(groupRef.$ref)[bucket];
+  return bucketRef !== undefined && read(bucketRef.$ref)[id] !== undefined;
+}
+
 export class Database {
-  constructor({ store = new MemoryStore(), onReclaim, onReclaimed, tombstone, options = {} } = {}) {
+  constructor({ store = new MemoryStore(), onReclaim, onReclaimed, tombstone, isHeld = null, options = {} } = {}) {
     // A tombstone hook is given to the collector with its options: it is asked as a record is deleted.
     if (typeof(tombstone) === "function") options = { ...options, tombstone };
     this.options = options;
@@ -89,7 +102,26 @@ export class Database {
       tx.put(keys.regionMemberKey(ROOT_REGION, ROOT), true);
       tx.put("meta/cohortKeys", true);
     });
-    this.collector = new Collector(store, { onReclaim, onReclaimed, options });
+    // Lazy pins (design §9.4, invariant H2): the ids pinned because they were held when they would
+    // have been reclaimed, and those of them whose hold has ended, to be unpinned.
+    this.isHeld = isHeld;
+    this.lazyPins = new Set();
+    this.pendingUnpins = new Set();
+    this.collector = new Collector(store, {
+      onReclaim, onReclaimed, options,
+      isHeld,
+      isPinnedIn: storedPin,
+      pinHeld: (ids) => this.transaction((tx) => {
+        for (const id of ids) {
+          if (!tx.exists(id)) continue;
+          this.pendingUnpins.delete(id);
+          // A pin the application made stays the application's: the release does not end it.
+          if (tx.isPinned(id)) continue;
+          tx.pin(id);
+          this.lazyPins.add(id);
+        }
+      }),
+    });
     /** The commit number of the last application transaction run through this object. */
     this.lastCommit = this.commit();
     this.clearPins();
@@ -117,12 +149,33 @@ export class Database {
     let tx;
     const result = this.store.transaction((storeTransaction) => {
       tx = new ObjectTransaction(storeTransaction, this.options);
+      // Lazy pins whose holds have ended go with the next transaction.
+      if (this.pendingUnpins.size > 0) {
+        for (const id of this.pendingUnpins) {
+          if (tx.exists(id) && tx.isPinned(id)) tx.unpin(id);
+          this.lazyPins.delete(id);
+        }
+        this.pendingUnpins.clear();
+      }
       const value = fn(tx);
       tx.finish();
       return value;
     });
     this.lastCommit = tx.commit;
     return result;
+  }
+
+  /**
+   * The layer above no longer holds an object. If it was pinned because it was held (lazily), it
+   * is unpinned in the next transaction; `releaseNow()` makes that transaction at once.
+   */
+  released(id) {
+    if (this.lazyPins.has(id)) this.pendingUnpins.add(id);
+  }
+
+  /** Unpins what is no longer held, in a transaction of its own, unless there is nothing to unpin. */
+  releaseNow() {
+    if (this.pendingUnpins.size > 0) this.transaction(() => {});
   }
 
   /** The commit number of the last committed application transaction: the logical clock. */
@@ -301,9 +354,14 @@ export class ObjectTransaction {
     return bucket !== undefined && this.read(bucket)[id] !== undefined;
   }
 
-  /** The bucket object for an id's pin, made, with the pins object and its group, if `make` and missing. */
+  /**
+   * The bucket object for an id's pin, made, with the pins object and its group, if `make` and
+   * missing. The identities of the pins object, its groups and their buckets are remembered for
+   * the transaction: a hundred pins read each of those records once, not a hundred times.
+   */
   pinBucketOf(id, make) {
-    let pins = this.read(ROOT)[PINS_FIELD];
+    this.pinPlaces ??= new Map(); // a pins object, group or bucket, by path → its identity
+    let pins = this.pinPlaces.has("") ? ref(this.pinPlaces.get("")) : this.read(ROOT)[PINS_FIELD];
     if (pins === undefined) {
       if (!make) return undefined;
       pins = ref(this.create({}));
@@ -311,8 +369,10 @@ export class ObjectTransaction {
       root[PINS_FIELD] = pins;
       this.tx.put(keys.objectKey(ROOT), root);
     }
+    this.pinPlaces.set("", pins.$ref);
     const { group, bucket } = pinPlace(id);
-    const child = (parent, name) => {
+    const child = (parent, name, path) => {
+      if (this.pinPlaces.has(path)) return this.pinPlaces.get(path);
       let found = this.read(parent)[name];
       if (found === undefined) {
         if (!make) return undefined;
@@ -321,10 +381,11 @@ export class ObjectTransaction {
         record[name] = found;
         this.tx.put(keys.objectKey(parent), record);
       }
+      this.pinPlaces.set(path, found.$ref);
       return found.$ref;
     };
-    const groupId = child(pins.$ref, group);
-    return groupId === undefined ? undefined : child(groupId, bucket);
+    const groupId = child(pins.$ref, group, group);
+    return groupId === undefined ? undefined : child(groupId, bucket, group + "/" + bucket);
   }
 
   /** The commit that last changed an object (0 if it has not changed since this was kept). */

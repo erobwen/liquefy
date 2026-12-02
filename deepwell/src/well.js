@@ -91,8 +91,6 @@ export class Well {
     // Loads (design section 3): how many loads hold each object, which held objects are pinned
     // in Aquifer, and the pins and unpins not yet written.
     this.holds = new Map();
-    this.pinned = new Set();
-    this.pendingPins = new Set();
 
     // Checks before writes (design section 4), and volatile objects (design section 2).
     this.checks = [];
@@ -127,6 +125,13 @@ export class Well {
       store,
       options: options.aquifer || {},
       onReclaimed: (ids) => this.reclaimed(ids),
+      // Lazy pins (design section 3.3): Aquifer asks, before it reclaims an object, whether a load
+      // holds it, and pins it then. Nothing is written for what is held and stays reachable.
+      isHeld: (id) => {
+        const entry = this.objects.get(id);
+        const object = entry && entry.deref();
+        return object !== undefined && this.holds.has(object);
+      },
       tombstone: (id, record) => this.tombstoneFor(record),
     });
     this.lastCommit = this.db.commit();
@@ -170,7 +175,6 @@ export class Well {
     this.objects.set(id, new WeakRef(object));
     this.forget.register(object, id);
     this.stubs.delete(id);
-    if (this.holds.has(object) && !this.pinned.has(object)) this.pendingPins.add(object);
   }
 
   /*------------------------------------------------------------------
@@ -572,10 +576,6 @@ export class Well {
       for (const object of storedChanged) {
         if (this.isStored(object)) tx.replace(this.model.identityOf(object), this.encode(object, identify, identityOf));
       }
-      for (const object of created) {
-        if (this.holds.has(object)) tx.pin(newIds.get(object));
-      }
-      this.applyPins(tx);
       commit = tx;
       });
     } catch (error) {
@@ -583,10 +583,7 @@ export class Well {
       throw error;
     }
     this.lastCommit = commit.commit;
-    for (const object of created) {
-      if (this.holds.has(object)) this.pinned.add(object);
-      this.adoptAs(object, newIds.get(object));
-    }
+    for (const object of created) this.adoptAs(object, newIds.get(object));
     const change = { commit: this.lastCommit, created, changed, events, volatileCreated, volatileChanged, migration };
     for (const listener of this.commitListeners) listener(change);
   }
@@ -891,9 +888,7 @@ export class Well {
   }
 
   hold(object) {
-    const count = (this.holds.get(object) || 0) + 1;
-    this.holds.set(object, count);
-    if (count === 1 && this.owns(object) && !this.pinned.has(object)) this.pendingPins.add(object);
+    this.holds.set(object, (this.holds.get(object) || 0) + 1);
   }
 
   release(object) {
@@ -903,8 +898,9 @@ export class Well {
       return;
     }
     this.holds.delete(object);
-    if (this.pinned.has(object)) this.pendingPins.add(object);
-    else this.pendingPins.delete(object);
+    // If Aquifer pinned it while it was held, the pin goes with the next transaction.
+    const id = this.model.identityOf(object);
+    if (id !== undefined) this.db.released(id);
   }
 
   /** How many loads hold an object. */
@@ -912,32 +908,18 @@ export class Well {
     return this.holds.get(object) || 0;
   }
 
-  /** Whether an object is pinned in Aquifer, because a load holds it. */
+  /**
+   * Whether an object is kept from the collector because a load holds it: a stored object that is
+   * held. Aquifer pins it only when it would otherwise be reclaimed (design section 3.3).
+   */
   isPinned(object) {
-    return this.pinned.has(object);
+    return this.holds.has(object) && this.isStored(object);
   }
 
-  /** Writes pins and unpins in a transaction of their own, unless there are none. */
+  /** Unpins, in a transaction of its own, what Aquifer pinned and is no longer held. */
   writePins() {
-    if (this.pendingPins.size === 0) return;
-    this.db.transaction((tx) => this.applyPins(tx));
+    this.db.releaseNow();
     this.lastCommit = this.db.lastCommit;
-  }
-
-  /** Pins what is held and not pinned, and unpins what is pinned and no longer held. */
-  applyPins(tx) {
-    for (const object of this.pendingPins) {
-      if (!this.owns(object)) continue;
-      const id = this.model.identityOf(object);
-      if (this.holds.has(object) && !this.pinned.has(object)) {
-        tx.pin(id);
-        this.pinned.add(object);
-      } else if (!this.holds.has(object) && this.pinned.has(object)) {
-        tx.unpin(id);
-        this.pinned.delete(object);
-      }
-    }
-    this.pendingPins.clear();
   }
 
   /** An object in memory whose record is reclaimed becomes local again. */
@@ -950,7 +932,6 @@ export class Well {
       const info = this.model.infoOf(object);
       this.model.clearIdentity(object);
       info.well = undefined;
-      this.pinned.delete(object);
     }
   }
 

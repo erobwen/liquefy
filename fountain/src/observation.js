@@ -137,6 +137,17 @@ export function clientRecord(well, object) {
   return record;
 }
 
+/**
+ * The identities a client record refers to, found once for the record: the records of a commit
+ * are shared by the deliveries of every session (D7), and so is this. Never changed.
+ */
+const recordReferenceSets = new WeakMap();
+function referencesOfRecord(record) {
+  let ids = recordReferenceSets.get(record);
+  if (ids === undefined) recordReferenceSets.set(record, ids = recordReferences(record));
+  return ids;
+}
+
 /** The identities a record refers to, strongly or weakly. */
 export function recordReferences(encoded, into = new Set()) {
   if (encoded === null || typeof(encoded) !== "object") return into;
@@ -222,7 +233,9 @@ export function makeDelivery(well, state, commit, eventsByObject, recordOf = (ob
     const holders = state.holders.get(object);
     const id = model.identityOf(object);
     if (holders === undefined || id === undefined) continue;
-    memberships[id] = [...holders].map((subscription) => subscription.sub).sort((a, b) => (typeof(a) === "number" && typeof(b) === "number" ? a - b : String(a) < String(b) ? -1 : 1));
+    // Most objects are held by one subscription.
+    memberships[id] = holders.size === 1 ? [holders.values().next().value.sub]
+      : [...holders].map((subscription) => subscription.sub).sort((a, b) => (typeof(a) === "number" && typeof(b) === "number" ? a - b : String(a) < String(b) ? -1 : 1));
     membershipCount++;
   }
   state.pendingMemberships.clear();
@@ -235,7 +248,7 @@ export function makeDelivery(well, state, commit, eventsByObject, recordOf = (ob
     return object !== undefined && state.sentIds.get(object) === id;
   };
   const referred = new Set();
-  for (const { record } of joined) recordReferences(record, referred);
+  for (const { record } of joined) for (const id of referencesOfRecord(record)) referred.add(id);
   for (const change of changed) {
     if (change.fields) recordReferences(change.fields, referred);
     else for (const splice of change.splices) recordReferences(splice.added, referred);

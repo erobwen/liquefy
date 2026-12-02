@@ -27,9 +27,10 @@ export function serveWebSockets(fountain, { server, port, path = "/fountain", he
 
   sockets.on("connection", (socket) => {
     alive.set(socket, true);
-    const connection = fountain.connect((message) => {
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
-    });
+    // As text: the records a commit sends to many connections are serialized once for all.
+    const connection = fountain.connect((text) => {
+      if (socket.readyState === WebSocket.OPEN) socket.send(text);
+    }, { text: true });
     // The server closes the connection after reload, refused and protocolError; the socket follows.
     connection.onClose = () => {
       if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close(1000);

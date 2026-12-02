@@ -705,8 +705,8 @@ export class Fountain {
    * connection's `receive(message)` is how the client's arrive. Call its `close()` when the
    * transport closes.
    */
-  connect(send) {
-    return new ServerConnection(this, send);
+  connect(send, options = {}) {
+    return new ServerConnection(this, send, options);
   }
 
   openConnection(connection, session) {

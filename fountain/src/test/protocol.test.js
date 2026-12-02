@@ -563,3 +563,48 @@ describe("protocol: the simulator", function () {
     });
   }
 });
+
+describe("protocol: connections that give text", function () {
+
+  it("send what connections that give values send, with the records of a commit serialized once", function () {
+    const world = started();
+    const { shelf } = stocked(world.fountain, world.well);
+    // One client through a connection that gives values, one through a connection that gives text.
+    const valueClient = new PlainClient({ classes: classesDigest() });
+    const valueChannel = link(world, valueClient);
+    valueChannel.client = valueClient;
+    const textClient = new PlainClient({ classes: classesDigest() });
+    const textChannel = { toClient: [], toServer: [], connection: null, cut: false, client: textClient, texts: [] };
+    textChannel.connection = world.fountain.connect((text) => {
+      assert.equal(typeof(text), "string");
+      textChannel.texts.push(text);
+      textChannel.toClient.push(JSON.parse(text));
+    }, { text: true });
+    textClient.connect((message) => textChannel.toServer.push(JSON.parse(JSON.stringify(message))));
+    const channels = [valueChannel, textChannel];
+    pump(channels);
+    for (const [client, channel] of [[valueClient, valueChannel], [textClient, textChannel]]) {
+      signIn(client, channel, "admin", "secret");
+      world.fountain.give(channel.connection.view.session, shelf);
+      pump(channels);
+      client.subscribe(1, "shelf", id(shelf));
+      pump(channels);
+    }
+    textChannel.toClient.length = 0;
+    const sent = [];
+    const send = valueChannel.connection.transmit;
+    valueChannel.connection.transmit = (message) => { sent.push(JSON.parse(JSON.stringify(message))); send(message); };
+    const before = textChannel.texts.length;
+    transaction(() => {
+      const note = new Note(null, "new");
+      note.tags.push("a", "b");
+      shelf.notes.push(note);
+      shelf.name = "objects";
+    });
+    pump(channels);
+    const texts = textChannel.texts.slice(before).map((text) => JSON.parse(text));
+    assert.ok(texts.some((message) => message.type === "commit" && message.objects.length >= 2), "the commit sent objects");
+    assert.deepEqual(texts, sent, "the same messages, by value");
+    assert.deepEqual(textClient.objects.get(id(shelf)), valueClient.objects.get(id(shelf)));
+  });
+});

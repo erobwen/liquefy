@@ -58,8 +58,9 @@ its selections, and the fields that changed (`fountain.takeDeliveries(session)`,
 with what the server holds for it. `fountain.observe(compute, changed)` runs a
 computation again when a commit writes what it read.
 
-`fountain.connect(send)` opens a connection of the protocol, over any transport
-that carries JSON messages in order; `PlainClient` is a client of it that keeps
+`fountain.connect(send, { text })` opens a connection of the protocol, over any transport
+that carries JSON messages in order (as JSON text, with `text`, serialized once for all
+the connections a commit reaches); `PlainClient` is a client of it that keeps
 plain records, and writes. Simulators cut connections and restart the server,
 with clients reading and writing, and check that they converge, and that every
 transaction is applied once.

@@ -3,12 +3,12 @@
 *Part of [Fountain](../README.md). [The protocol](protocol.md) is the specification; this document says how much of it the server implements, in `src/protocol.js` and `src/transactions.js`, and where the implementation differs from it. It covers the seventh step of [the whitepaper](../whitepaper.md)'s roadmap: authenticated connections, subscribing, receiving a selection and its changes, and reconnecting; and the server's half of the eighth: writes from clients.*
 
 ```javascript
-const connection = fountain.connect((message) => socket.send(JSON.stringify(message)));
+const connection = fountain.connect((text) => socket.send(text), { text: true });
 socket.on("message", (text) => connection.receive(JSON.parse(text)));
 socket.on("close", () => connection.close());
 ```
 
-The server takes any transport that delivers JSON messages in order. [The WebSocket transport](websocket.md) is `serveWebSockets(fountain, { server })`, with `connectWebSocket(store, url)` on the client.
+The server takes any transport that delivers JSON messages in order. With `{ text: true }`, a connection gives its messages as JSON text, and takes the text of the objects a commit sends from what it made for the other connections given the same commit. Each record is serialized once, not once per connection. Without it, a connection gives messages as values, which the transport serializes. [The WebSocket transport](websocket.md) is `serveWebSockets(fountain, { server })`, with `connectWebSocket(store, url)` on the client.
 
 `PlainClient` (`src/plainClient.js`) is a client that keeps plain records, with no Cascade world. It keeps the server's state as far as it knows it, and the transactions it has sent and not had answered; what the application sees is the first with the second applied on top, made again after every message. It is what the simulators check the server against, what a script can use, and the reference for [the client store](client-store.md), which does the same inside a Cascade world.
 

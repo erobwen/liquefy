@@ -3,11 +3,12 @@
  * Specified in documents/protocol.md; what is implemented of it is listed in
  * documents/protocol-status.md.
  *
- *   const connection = fountain.connect((message) => socket.send(JSON.stringify(message)));
+ *   const connection = fountain.connect((text) => socket.send(text), { text: true });
  *   socket.on("message", (text) => connection.receive(JSON.parse(text)));
  *   socket.on("close", () => connection.close());
  *
- * Messages are plain JSON values; values inside them are encoded as in the data model.
+ * Messages are plain JSON values; values inside them are encoded as in the data model. Without
+ * `text`, the connection gives them as values, for the transport to serialize.
  */
 
 import { createHash } from "node:crypto";
@@ -25,6 +26,37 @@ class Missing extends Error {
   constructor() {
     super("missing");
   }
+}
+
+/**
+ * The objects that deliveries send, in the protocol's form, and their JSON text. The records of
+ * one commit are shared by the deliveries of every session (observation.md D7), and so are these:
+ * a hundred connections given the same new picture copy and serialize it once, not a hundred
+ * times. Both are kept by the record, and go with it.
+ */
+const objectForms = new WeakMap(); // record → { id, ...record }
+const objectTexts = new WeakMap(); // { id, ...record } → its JSON
+
+function objectForm(id, record) {
+  let form = objectForms.get(record);
+  if (form === undefined || form.id !== id) objectForms.set(record, form = { id, ...record });
+  return form;
+}
+
+/** A message as JSON text, with the text of the objects it sends taken from what was made before. */
+function messageText(message) {
+  const objects = message.objects;
+  if (!Array.isArray(objects) || objects.length === 0) return JSON.stringify(message);
+  const texts = objects.map((form) => {
+    let text = objectTexts.get(form);
+    if (text === undefined) objectTexts.set(form, text = JSON.stringify(form));
+    return text;
+  });
+  // The objects first, where their place in the text is known: `{"objects":[`.
+  const { objects: _, ...others } = message;
+  const rest = JSON.stringify({ objects: [], ...others });
+  const at = "{\"objects\":[".length;
+  return rest.slice(0, at) + texts.join(",") + rest.slice(at);
 }
 
 /** Whether an identity is a volatile object's (protocol VO1). */
@@ -90,9 +122,10 @@ function publicMessage(error) {
 }
 
 export class ServerConnection {
-  constructor(fountain, send) {
+  constructor(fountain, send, { text = false } = {}) {
     this.fountain = fountain;
     this.transmit = send;
+    this.text = text; // whether the transport is given JSON text, rather than values
     this.onClose = null; // called once when the connection closes, from either side: the transport closes
     this.phase = "hello"; // "hello", "open", "closed"
     this.view = null;
@@ -112,7 +145,7 @@ export class ServerConnection {
   }
 
   send(message) {
-    if (this.phase !== "closed") this.transmit(message);
+    if (this.phase !== "closed") this.transmit(this.text ? messageText(message) : message);
   }
 
   /** Takes one message from the client. Never throws: what goes wrong is answered, or closes the connection. */
@@ -235,7 +268,14 @@ export class ServerConnection {
       this.memberships.delete(id);
     }
     for (const [id, subs] of Object.entries(delivery.memberships || {})) {
-      const before = this.memberships.get(id) || new Set();
+      const before = this.memberships.get(id);
+      if (before === undefined) {
+        // What joins for the first time, as most of what a delivery's memberships name.
+        for (const sub of subs) add(joined, sub, id);
+        this.memberships.set(id, new Set(subs));
+        this.stubs.delete(id);
+        continue;
+      }
       const after = new Set(subs);
       for (const sub of after) if (!before.has(sub)) add(joined, sub, id);
       for (const sub of before) if (!after.has(sub)) add(left, sub, id);
@@ -274,8 +314,8 @@ export class ServerConnection {
 
   sendDelivery(delivery) {
     const tx = this.currentTx !== null && !this.currentTx.answered ? this.currentTx : null;
-    const storedObjects = delivery.joined.filter(({ id }) => !isVolatileId(id)).map(({ id, record }) => ({ id, ...record }));
-    const volatileObjects = delivery.joined.filter(({ id }) => isVolatileId(id)).map(({ id, record }) => ({ id, ...record }));
+    const storedObjects = delivery.joined.filter(({ id }) => !isVolatileId(id)).map(({ id, record }) => objectForm(id, record));
+    const volatileObjects = delivery.joined.filter(({ id }) => isVolatileId(id)).map(({ id, record }) => objectForm(id, record));
     let storedChanges = this.changesOf(delivery, false);
     let volatileChanges = this.changesOf(delivery, true);
     if (tx !== null) {

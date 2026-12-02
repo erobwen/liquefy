@@ -1537,7 +1537,7 @@ Where the content is stored, in the object store or in files beside it, is an im
 
 ## 8.18 Large selections
 
-*Status: built, 2026-12-02 (protocol S1, observation D10). The selection is still computed whole on the server, below.*
+*Status: built, 2026-12-02 (protocol S1, observation D10 and D11), the selection computed gradually on the server too.*
 
 A client receives a whole selection before it uses any of it (section 3.4). For a document of tens of thousands of paragraphs that is slow.
 
@@ -1560,7 +1560,7 @@ What is missing is support for doing it smoothly. The proposal is a selection th
 **Order.** Breadth first from the starting object, so that the outline of a structure arrives before its details. Later, the client could ask for what it shows first, so that the wave follows the scroll.
 
 **What it does not solve.**
-- The server still computes the whole selection before it sends any of it: its rules run over every member, which loads every member into the server's memory at once. Gradual delivery ends the client's freeze, not that. If the server stalls at the sizes measured, computing the selection gradually too is a second, larger step.
+- ~~The server still computes the whole selection before it sends any of it.~~ Built as well: a client's selection is walked a slice at a time, 500 objects a turn, breadth first. Each slice's members are announced and delivered as they are reached, and the client is told when the server has walked the selection whole (protocol S1). With 3,000 pictures, the server is busy with a subscribe for under 20 ms at a time, where it was up to 270 ms. What grows is only added to: a removal made while a selection grows is taken up by a whole walk once it is complete. Every member is still in the server's memory once it has been reached.
 - A page that builds twenty thousand elements freezes whatever the network does. A long list renders what is visible; that is the user interface library's concern, not Fountain's.
 
 Whether it is needed, and at what size, is to be measured with the test bench of section 8.19: a library of thousands of pictures.

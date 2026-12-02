@@ -98,6 +98,8 @@ What each session adds is its memberships, its delivery, and its filter where `c
 
 **D10. A large delivery is spread out.** When more objects join a session at once than a threshold (`createFountain({ gradual: { threshold, batch } })`, 100 and 50 by default), the delivery carries the records of a batch, and announces the rest in `announced`, by identity and class. They are kept in the view's `unsent`, and `Fountain.sendUnsent` sends a batch for each such view in a turn of its own, until none are left. An object announced and not sent is not in `sentIds`: a change to it is not sent, and when it leaves it is in `left`. `clientView` leaves out what has not been sent. `gradual: false` sends everything at once (whitepaper 8.18, protocol S1).
 
+**D11. A client's selection is computed gradually.** The protocol subscribes with `gradual`: Deepwell's load walks `gradual.select` objects a turn (500 by default), in `well.grow()`, and after each slice `Fountain.selectionProgress` delivers what it joined, outside any transaction. When the walk is complete, `subscription.selected` is true and `subscription.onSelected` is called, after that delivery: the protocol sends `selected` then. Server code that subscribes gets its selection whole, unless it asks for `gradual`.
+
 `applyDelivery(copy, delivery)` is how a client applies one.
 
 ---

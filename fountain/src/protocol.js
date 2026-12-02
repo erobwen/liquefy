@@ -396,7 +396,9 @@ export class ServerConnection {
     try {
       // The client's options are its own (gated and send are not implemented here); none of
       // them chooses how the server computes the selection.
-      subscription = fountain.subscribe(this.view, start, message.selector, { sub });
+      // Computed gradually, as delivered gradually, unless the client asks for it whole, or
+      // resumes (observation D11).
+      subscription = fountain.subscribe(this.view, start, message.selector, { sub, gradual: message.whole !== true && resume === null });
       // Whole when the client asks for it, and when it resumes: what it keeps is decided record
       // by record below, which needs them all. Otherwise a large selection arrives gradually.
       fountain.takeDeliveries(this.view, { whole: message.whole === true || resume !== null });
@@ -436,6 +438,12 @@ export class ServerConnection {
     const selection = { type: "selection", sub, commit: this.lastCommit, members, objects, stubs: this.newStubs(stubs) };
     // Members whose records come later, by class: the client makes them, not yet loaded (8.18).
     if (Object.keys(pending).length > 0) selection.pending = pending;
+    // Still being computed: more members join in commit messages, and `selected` says when
+    // the server has walked it whole (S1).
+    if (!subscription.selected) {
+      selection.selecting = true;
+      subscription.onSelected = () => this.send({ type: "selected", sub, commit: this.lastCommit });
+    }
     if (this.reclaimed !== null) {
       selection.reclaimed = this.reclaimed;
       this.reclaimed = null;

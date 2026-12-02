@@ -105,6 +105,8 @@ export class Well {
     this.inRule = 0; // a rule is running: a reference to what is not in memory reads as a stub
     this.pendingSettles = new Set(); // selections to settle at the end of the transaction under way
     this.ruleTables = new Map(); // rules → Map(object → its application), shared by the loads using them
+    this.growing = new Set(); // loads whose selections grow a slice at a time (design section 3.7)
+    this.growTimer = null;
     this.direct = 0; // a read that may go to the store though the store waits
     this.arrived = new Map(); // identity → record, of what a read brought and is being made
     this.gone = new Set(); // identities asked for that have no record
@@ -142,6 +144,10 @@ export class Well {
   }
 
   close() {
+    this.closed = true;
+    if (this.growTimer !== null) clearTimeout(this.growTimer);
+    this.growTimer = null;
+    this.growing.clear();
     this.removeTransactionEndListener();
     this.removeWriteCheck();
     this.onClose();
@@ -782,6 +788,26 @@ export class Well {
     }
     this.flush();
     return result;
+  }
+
+  /**
+   * Runs a slice of each load that grows gradually (design section 3.7), and, while any still
+   * grows, another turn after the messages that are waiting. Called by a timer; tests call it to
+   * go on at once.
+   */
+  grow() {
+    if (this.growTimer !== null) clearTimeout(this.growTimer);
+    this.growTimer = null;
+    for (const load of [...this.growing]) load.growStep();
+    if (this.growing.size > 0) this.scheduleGrowth();
+  }
+
+  scheduleGrowth() {
+    if (this.growTimer !== null || this.closed) return;
+    this.growTimer = setTimeout(() => {
+      this.growTimer = null;
+      this.grow();
+    }, 0);
   }
 
   /** Settles the selections that asked for it, until none is left: settling one may change another. */

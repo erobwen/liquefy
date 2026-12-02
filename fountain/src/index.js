@@ -468,8 +468,9 @@ export class Fountain {
     this.code = code; // the application's code version, which clients must have (protocol section 4.1)
     // Gradual delivery (whitepaper 8.18, observation.md D10): when more than `threshold`
     // objects join a session at once, their records are sent `batch` at a time, in turns of
-    // their own, and the rest are announced meanwhile. `gradual: false` sends everything at once.
-    this.gradual = gradual === false ? null : { threshold: 100, batch: 50, ...gradual };
+    // their own, and the rest are announced meanwhile. A client's subscription is computed
+    // gradually too, `select` objects walked a turn (D11). `gradual: false` does both at once.
+    this.gradual = gradual === false ? null : { threshold: 100, batch: 50, select: 500, ...gradual };
     this.unsentViews = new Set(); // the views with records announced and not yet sent
     this.unsentTimer = null;
     this.connections = new Set();
@@ -1531,9 +1532,13 @@ export class Fountain {
    * parts of what it selects along, and follows both the data and the rights as they change.
    *
    * Options: `sub`, the subscription's number, which the client chooses, unique within the
-   * session (one is given if it is left out); and `whole`, for a table of rules.
+   * session (one is given if it is left out); `whole`, for a table of rules; and `gradual`:
+   * true to compute the selection a slice at a time, in turns of its own (observation D11), as
+   * the protocol does for a client. `subscription.selected` says when it is complete, and
+   * `subscription.onSelected`, if set, is called then, after what the last slice joined has been
+   * delivered.
    *
-   * Returns `{ sub, selector, root, selection, release() }`.
+   * Returns `{ sub, selector, root, selection, selected, release() }`.
    */
   subscribe(target, start, selector, options = {}) {
     const state = viewOf(target);
@@ -1559,7 +1564,9 @@ export class Fountain {
       whole: entry.whole,
       root: start,
       handle: null,
+      onSelected: null,
       get selection() { return subscription.handle.selection; },
+      get selected() { return subscription.handle === null || subscription.handle.selected !== false; },
       release: () => {
         if (!state.subscriptions.has(subscription)) return;
         state.subscriptions.delete(subscription);
@@ -1572,10 +1579,12 @@ export class Fountain {
     const filter = (object) => this.mayRead(state, object);
     const fixedFilter = (object) => this.fixedReadRight(state, object);
     const onChange = (joined, left) => this.selectionChanged(state, subscription, joined, left);
+    const gradual = options.gradual === true && this.gradual !== null ? { batch: this.gradual.select } : null;
+    const onProgress = () => this.selectionProgress(state, subscription);
     try {
       subscription.handle = entry.whole
         ? this.well.load(start, (from, selection) => wholeSelection(this.well, from, entry.rules, filter, selection), { onChange })
-        : this.well.load(start, entry.effective || withParts(this.well, entry.rules), { filter, fixedFilter, onChange });
+        : this.well.load(start, entry.effective || withParts(this.well, entry.rules), { filter, fixedFilter, onChange, gradual, onProgress });
       subscription.handle.rules = entry.rules;
     } catch (error) {
       state.subscriptions.delete(subscription);
@@ -1583,6 +1592,24 @@ export class Fountain {
       throw error;
     }
     return subscription;
+  }
+
+  /**
+   * A slice of a selection that is computed gradually has been walked, outside any transaction
+   * (observation D11): what it joined is delivered now, and when the selection is complete, the
+   * subscription says so.
+   */
+  selectionProgress(state, subscription) {
+    if (subscription.handle === null || !state.subscriptions.has(subscription)) return;
+    if (this.touched.has(state)) {
+      this.touched.delete(state);
+      this.deliver(state, null, new Map());
+    }
+    if (subscription.selected && subscription.onSelected !== null) {
+      const onSelected = subscription.onSelected;
+      subscription.onSelected = null;
+      onSelected(subscription);
+    }
   }
 
   subscriptionsOf(target) {

@@ -307,7 +307,7 @@ export class ClientStore {
       if (!recovered.recovered || recovered.adopted || recovered.selector !== selector || recovered.start !== id) continue;
       recovered.adopted = true;
       recovered.action = action;
-      if (recovered.answered && recovered.waiting === 0 && action !== null && !recovered.acted) {
+      if (recovered.answered && !recovered.selecting && recovered.waiting === 0 && action !== null && !recovered.acted) {
         recovered.acted = true;
         action(recovered);
       }
@@ -335,6 +335,7 @@ export class ClientStore {
     const subscription = {
       sub, selector, start, members: new Set(), action, answered: false,
       waiting: 0, // members announced whose records have not arrived
+      selecting: false, // the server is still computing the selection: more members are to come
       progress: this.world.observable({ whole: false, arrived: 0, total: 0 }),
       release: () => this.unsubscribe(sub),
     };
@@ -573,9 +574,9 @@ export class ClientStore {
     }
     // A subscription's action runs when its selection is whole: with the selection message, or,
     // when it arrives gradually, with the message that brings its last record.
-    if (message.type === "selection" || message.type === "commit") {
+    if (message.type === "selection" || message.type === "commit" || message.type === "selected") {
       for (const subscription of [...this.subscriptions.values()]) {
-        if (subscription.answered && subscription.waiting === 0 && subscription.action && !subscription.acted) {
+        if (subscription.answered && !subscription.selecting && subscription.waiting === 0 && subscription.action && !subscription.acted) {
           subscription.acted = true;
           subscription.action(subscription);
         }
@@ -590,7 +591,7 @@ export class ClientStore {
       const { progress } = subscription;
       const total = subscription.members.size;
       const arrived = total - subscription.waiting;
-      const whole = subscription.waiting === 0;
+      const whole = !subscription.selecting && subscription.waiting === 0;
       if (progress.total !== total) progress.total = total;
       if (progress.arrived !== arrived) progress.arrived = arrived;
       if (progress.whole !== whole) progress.whole = whole;
@@ -682,10 +683,17 @@ export class ClientStore {
         this.applyRecords(message.objects || [], message.stubs);
         this.setMembers(subscription, new Set(message.members));
         subscription.answered = true;
+        subscription.selecting = message.selecting === true;
         this.resuming.delete(message.sub);
         for (const id of message.reclaimed || []) this.drop(id);
         this.lastCommit = Math.max(this.lastCommit, message.commit);
         this.settleMembership();
+        return;
+      }
+      case "selected": {
+        // The server has computed the selection whole: what is still to come are records.
+        const subscription = this.subscriptions.get(message.sub);
+        if (subscription !== undefined) subscription.selecting = false;
         return;
       }
       case "subscribeRefused":

@@ -168,4 +168,40 @@ describe("gradual delivery (whitepaper 8.18)", function () {
     assert.equal(seen.at(-1), "32/32 whole");
     assert.ok(seen.length >= 7, "progress, observably: " + seen.join(", "));
   });
+
+  it("computes a client's selection a slice at a time, and says when it is whole", async function () {
+    const world = started(30, { threshold: 10, batch: 4, select: 8 });
+    const store = createClientStore();
+    class ClientShelf extends store.Synchronized {}
+    class ClientItem extends store.Synchronized {}
+    store.registerClasses({ GradualShelf: ClientShelf, GradualItem: ClientItem });
+    const messages = [];
+    const channel = link(world, store, (_, message) => messages.push(message));
+    pump([channel]);
+    store.token = await (() => { const signed = store.session.signIn("admin", "secret"); pump([channel]); return signed; })();
+    let acted = 0;
+    const subscription = store.subscribe(store.session.home, "shelf", () => { acted++; });
+    pump([channel]);
+    const selection = messages.find((message) => message.type === "selection");
+    assert.equal(selection.selecting, true, "still being computed");
+    assert.equal(selection.members.length, 8, "the first slice");
+    assert.equal(subscription.progress.whole, false);
+    let slices = 0;
+    while (world.well.growing.size > 0 || world.fountain.unsentViews.size > 0) {
+      world.well.grow();
+      world.fountain.sendUnsent();
+      pump([channel]);
+      slices++;
+    }
+    assert.ok(slices >= 3, "32 members, 8 a turn, the first at once: " + slices);
+    const selected = messages.filter((message) => message.type === "selected");
+    assert.equal(selected.length, 1);
+    const at = messages.indexOf(selected[0]);
+    assert.ok(messages.slice(at + 1).every((message) => message.type !== "commit" || Object.keys(message.joined).length === 0), "no member joins after selected");
+    assert.equal(acted, 1, "the action ran once, when computed and arrived whole");
+    assert.equal(subscription.progress.total, 32);
+    assert.equal(subscription.progress.whole, true);
+    assert.equal(store.session.home.items.length, 30);
+    assert.ok(store.session.home.items.every((item) => item.text !== undefined));
+  });
 });

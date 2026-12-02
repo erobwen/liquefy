@@ -198,6 +198,8 @@ A reference to an object that is not in memory reads, inside a rule, as a stub: 
 
 **A selector written as one function** remains, for a store that answers at once. It is the simplest to write, and it is the reference that the rules are tested against: a selection built from rules must equal the one the whole function gives.
 
+**A selection that grows gradually.** `load(start, rules, { gradual: { batch }, onProgress })` walks `batch` objects at once, and the rest a slice at a time, in turns of their own (`well.grow()`, on a timer), breadth first from where the last slice stopped. What is reached is held and told to `onChange` as joined; objects not in memory are read together at the end of a slice. `handle.selected` is false until the walk is complete, and `onProgress(handle)` is called after each later slice and at the end; the action runs when it is complete. Growing only adds: what rules add meanwhile is walked by a later slice, and what they take away, or a filter that changes, waits for a whole walk once the selection is complete. A store that waits does not grow gradually. Fountain grows a client's selections so (its observation D11): with 3,000 pictures, a new client's subscription kept the server busy up to 270 ms at once, and now under 20.
+
 **More inside an action.** An algorithm that finds, while it runs, that it needs objects outside its selection makes another `load`, and continues in that load's action. It does not follow the reference.
 
 **Open.**

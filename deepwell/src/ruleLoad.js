@@ -141,6 +141,11 @@ export class RuleLoad {
     this.filter = options.filter || null;
     this.fixedFilter = options.fixedFilter || null; // the filter's answers that cannot change: true, false, or undefined
     this.onChange = options.onChange || null; // (joined, left), each an array, when the selection changes
+    // Growing gradually (design section 3.7): `gradual.batch` objects walked a turn, and
+    // `onProgress(handle)` after each turn but the first, and when the walk is complete.
+    this.gradual = options.gradual && options.gradual.batch > 0 && well.wait === null ? options.gradual : null;
+    this.onProgress = options.onProgress || null;
+    this.growth = null;
 
     this.entries = new Map(); // object → { application, filter (a repeater), excluded, needs, started }
     this.held = new Set();
@@ -157,10 +162,118 @@ export class RuleLoad {
     this.handle = {
       selection: new Selection(),
       loaded: false, // false while objects the selection reaches are on their way
+      selected: false, // whether the selection has been walked whole once: false while it grows
       released: false,
       release: () => this.release(),
     };
-    this.settle();
+    if (this.gradual !== null) {
+      this.full = false;
+      this.growth = { queue: [start], next: 0, visited: new Set(), retryFilters: [], retryRules: [] };
+      this.growStep(); // the first slice at once
+      if (this.growth !== null) {
+        well.growing.add(this);
+        well.scheduleGrowth();
+      }
+    } else {
+      this.settle();
+    }
+  }
+
+  /**
+   * One slice of a selection that grows gradually: up to `gradual.batch` objects more, walked
+   * breadth first from where the last slice stopped, held as they are reached, and told to
+   * `onChange` as joined. Growing only adds: what rules add meanwhile is walked in a later slice,
+   * and what they take away waits for a whole walk once the selection is complete. Objects not in
+   * memory are read at the end of a slice, together; the store answers at once, or a load does
+   * not grow gradually.
+   */
+  growStep() {
+    const growth = this.growth;
+    if (growth === null || this.handle.released) return;
+    const well = this.well;
+    const walk = new Set(); // identities to walk once they have arrived
+    const needed = new Set(); // identities that a rule or the filter needs, to be read only
+    const want = (id, into) => {
+      const object = well.inMemory(id);
+      if (object !== undefined) return object;
+      if (!well.gone.has(id)) into.add(id);
+      return undefined;
+    };
+    const resolve = (item) => (typeof(item) === "string" ? want(item, walk) : item);
+    for (const item of this.additions) {
+      const object = resolve(item);
+      if (object !== undefined) growth.queue.push(object);
+    }
+    this.additions = [];
+    const joined = [];
+    let walked = 0;
+    while (growth.next < growth.queue.length && walked < this.gradual.batch) {
+      const object = growth.queue[growth.next++];
+      if (this.held.has(object) || growth.visited.has(object)) continue;
+      walked++;
+      const entry = this.entryFor(object);
+      if (entry.excluded) {
+        if (entry.needs !== null) {
+          want(entry.needs, needed);
+          growth.retryFilters.push(object); // decided again when what its filter reads has arrived
+        } else {
+          growth.visited.add(object);
+        }
+        continue;
+      }
+      growth.visited.add(object);
+      const application = this.applicationOf(entry, object);
+      if (application.needs !== null) {
+        want(application.needs, needed);
+        growth.retryRules.push(application);
+      }
+      this.held.add(object);
+      well.hold(object);
+      joined.push(object);
+      for (const item of application.selects) {
+        const selected = resolve(item);
+        if (selected !== undefined && !this.held.has(selected)) growth.queue.push(selected);
+      }
+    }
+    this.handle.selection = this.held;
+    if (this.onChange !== null && joined.length > 0) this.onChange(joined, []);
+
+    if (walk.size > 0 || needed.size > 0) {
+      let made = [];
+      well.readMany([...walk, ...needed], (arrived) => { made = arrived; }); // at once: the store does not wait
+      this.arrivals.push(...made);
+      for (const id of walk) {
+        const object = well.inMemory(id);
+        if (object !== undefined) growth.queue.push(object);
+      }
+    }
+    // What stopped a filter or a rule may have arrived: it is applied again.
+    const arrived = (id) => well.inMemory(id) !== undefined || well.gone.has(id);
+    for (const object of growth.retryFilters.splice(0)) {
+      const entry = this.entries.get(object);
+      if (entry === undefined || entry.needs === null || !arrived(entry.needs)) continue;
+      this.drop(object);
+      growth.queue.push(object);
+    }
+    for (const application of growth.retryRules.splice(0)) {
+      if (application.needs === null || !arrived(application.needs)) continue;
+      application.retry(this);
+      for (const item of application.selects) {
+        const selected = resolve(item);
+        if (selected !== undefined && !this.held.has(selected)) growth.queue.push(selected);
+      }
+    }
+
+    if (growth.next >= growth.queue.length && growth.retryFilters.length === 0 && growth.retryRules.length === 0 && this.additions.length === 0) {
+      // Walked whole: what changed meanwhile is settled as any change is, and the action runs.
+      this.growth = null;
+      well.growing.delete(this);
+      this.arrivals = [];
+      this.handle.selected = true;
+      this.settle();
+    }
+    if (this.onProgress !== null && (this.growth === null || growth.started)) this.onProgress(this.handle);
+    growth.started = true;
   }
 
   /**
@@ -169,6 +282,8 @@ export class RuleLoad {
    */
   settle() {
     if (this.handle.released) return;
+    // While it grows, what rules add is walked by the next slice; the rest waits for the end.
+    if (this.growth !== null) return;
     if (this.settling || this.fetching) {
       this.dirty = true;
       return;
@@ -193,6 +308,7 @@ export class RuleLoad {
     }
     this.arrivals = [];
     this.handle.loaded = complete;
+    if (complete) this.handle.selected = true;
     if (complete && !this.acted) {
       this.acted = true;
       // What the action reads is no rule's: it is not recorded by a rule that is running.
@@ -202,7 +318,7 @@ export class RuleLoad {
 
   /** Asks for the selection to be settled at the end of the transaction under way. */
   settleLater() {
-    if (this.handle.released) return;
+    if (this.handle.released || this.growth !== null) return;
     if (this.settling || this.fetching) {
       this.dirty = true;
       return;
@@ -436,6 +552,10 @@ export class RuleLoad {
   release() {
     if (this.handle.released) return;
     this.handle.released = true;
+    if (this.growth !== null) {
+      this.growth = null;
+      this.well.growing.delete(this);
+    }
     for (const object of [...this.entries.keys()]) this.drop(object);
     for (const object of this.held) this.well.release(object);
     const left = [...this.held];

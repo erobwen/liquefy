@@ -383,6 +383,83 @@ describe("rule loads that share their rules", function () {
   });
 });
 
+describe("rule loads that grow gradually (design section 3.7)", function () {
+
+  /** Runs the slices of growing loads until none grows. */
+  function growAll(well) {
+    let turns = 0;
+    while (well.growing.size > 0) {
+      well.grow();
+      turns++;
+    }
+    return turns;
+  }
+
+  it("walk a slice at a time, breadth first, and end where a whole load is", function () {
+    const well = withTree(5); // 31 nodes, in memory
+    const progress = [];
+    let acted = 0;
+    const handle = load(well.root.tree, selectTree, () => { acted++; }, {
+      gradual: { batch: 4 },
+      onProgress: (h) => progress.push([h.selection.size, h.selected]),
+    });
+    assert.equal(handle.selected, false);
+    assert.equal(handle.selection.size, 4, "the first slice at once");
+    assert.deepEqual(keys(handle.selection), [7, 15, 23, 3].sort((a, b) => a - b), "breadth first: the root, then its children's level");
+    assert.equal(acted, 0);
+    const turns = growAll(well);
+    assert.ok(turns >= 6, "in slices: " + turns);
+    assert.equal(handle.selected, true);
+    assert.equal(handle.loaded, true);
+    assert.equal(acted, 1, "the action ran once, when whole");
+    assert.equal(handle.selection.size, 31);
+    assert.deepEqual(progress.at(-1), [31, true]);
+    for (const node of handle.selection) assert.equal(well.holdsOf(node), 1);
+    const whole = load(well.root.tree, selectTreeWhole);
+    assert.deepEqual(keys(handle.selection), keys(whole.selection));
+  });
+
+  it("take up what changes while they grow: additions in a slice, removals once whole", function () {
+    const well = withTree(5);
+    const handle = load(well.root.tree, selectTree, { gradual: { batch: 3 } });
+    const root = well.root.tree;
+    // Taken away while growing: a subtree that was already reached, and one that was not.
+    transaction(() => { root.left.left = null; });
+    const extra = new Node();
+    extra.key = 100;
+    transaction(() => { root.right.right.right.right.right = extra; });
+    growAll(well);
+    const whole = load(root, selectTreeWhole);
+    assert.deepEqual(keys(handle.selection), keys(whole.selection));
+    assert.ok(handle.selection.has(extra));
+    handle.release();
+    whole.release();
+  });
+
+  it("read what is not in memory a level at a time, at the end of each slice", function () {
+    const well = reopen(withTree(5)); // none in memory
+    const start = well.root.tree;
+    const counts = countReads(well);
+    const handle = load(start, selectTree, { gradual: { batch: 100 } });
+    assert.equal(handle.selection.size, 1, "the root; its children are read at the end of the slice");
+    growAll(well);
+    assert.equal(handle.selection.size, 31);
+    assert.equal(counts.getMany, 4, "one read for each level below the root");
+    assert.equal(counts.get, 0);
+  });
+
+  it("stop when released while growing, holding nothing", function () {
+    const well = withTree(5);
+    const handle = load(well.root.tree, selectTree, { gradual: { batch: 3 } });
+    well.grow();
+    const held = [...handle.selection];
+    assert.ok(held.length > 3 && held.length < 31);
+    handle.release();
+    assert.equal(well.growing.size, 0);
+    assert.ok(held.every((node) => well.holdsOf(node) === 0));
+  });
+});
+
 describe("rule loads with a fixed filter", function () {
 
   it("decide once what fixedFilter settles, and watch only the rest", function () {

@@ -105,7 +105,8 @@ async function member(world, name, password) {
   store.subscribe(store.session.home, "board", () => { arrived = true; });
   pump([channel]);
   // Records announced and not yet sent, when the selection arrives gradually (whitepaper 8.18).
-  while (world.fountain.unsentViews.size > 0) {
+  while (world.fountain.unsentViews.size > 0 || world.well.growing.size > 0) {
+    world.well.grow();
     world.fountain.sendUnsent();
     pump([channel]);
   }
@@ -292,7 +293,7 @@ describe("the client store: the simulator", function () {
   // Seeds 64 and 65 deliver every selection gradually, a record at a time, with the server's
   // turns that send them coming between everything else (whitepaper 8.18).
   for (const seed of [61, 62, 63, 64, 65]) {
-    const gradual = seed >= 64 ? { threshold: 0, batch: 1 } : undefined;
+    const gradual = seed >= 64 ? { threshold: 0, batch: 1, select: 2 } : undefined;
     it("keeps client stores converged, with the application writing objects, through cuts and restarts (seed " + seed + (gradual ? ", gradually" : "") + ")", async function () {
       this.timeout(60000);
       const next = random(seed);
@@ -317,6 +318,16 @@ describe("the client store: the simulator", function () {
 
       for (let step = 0; step < 150; step++) {
         const choice = next();
+        if (gradual && next() < 0.08) {
+          // Subscribes again: the selection is computed, and delivered, a little at a time,
+          // while everything else goes on.
+          const { store } = members[pick([0, 1, 2])];
+          if (store.open && store.session && store.session.home) {
+            for (const subscription of [...store.subscriptions.values()]) subscription.release();
+            store.subscribe(store.session.home, "board");
+            done.resubscribed = (done.resubscribed || 0) + 1;
+          }
+        }
         if (choice < 0.6) {
           // The application writes its objects, as it would in a component.
           const { store, board } = members[pick([0, 1, 2])];
@@ -358,12 +369,14 @@ describe("the client store: the simulator", function () {
         }
         // The server's turn that sends announced records, now and then, as its timer would.
         if (gradual && next() < 0.5) {
+          if (next() < 0.5) world.well.grow(); // a slice of what is still being selected
           world.fountain.sendUnsent();
           done.turns = (done.turns || 0) + 1;
         }
         if (next() < 0.4) continue; // not quiet: messages stay in flight while the application goes on
         pump(channels, next);
 
+        if (gradual && world.well.growing.size > 0) done.checkedGrowing = (done.checkedGrowing || 0) + 1;
         if (gradual && world.fountain.unsentViews.size > 0) done.checkedUnsent = (done.checkedUnsent || 0) + 1;
         for (let i = 0; i < members.length; i++) {
           const { store } = members[i];
@@ -384,7 +397,7 @@ describe("the client store: the simulator", function () {
       world.well.workUntilIdle();
       assert.deepEqual(checkIntegrity(world.store, { quiescent: true }), []);
       assert.ok(done.writes >= 50 && done.cuts >= 5 && done.restarts >= 2, "the simulation did what it is for: " + JSON.stringify(done));
-      if (gradual) assert.ok(done.checkedUnsent >= 10, "records were checked while some were still to be sent: " + JSON.stringify(done));
+      if (gradual) assert.ok(done.checkedUnsent >= 10 && done.checkedGrowing >= 3, "checked while records were still to be sent, and while selections grew: " + JSON.stringify(done));
     });
   }
 });

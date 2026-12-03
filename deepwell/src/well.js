@@ -39,6 +39,23 @@ function isVolatileClass(object) {
   return Boolean(prototype && prototype.constructor && prototype.constructor.volatile === true);
 }
 
+/**
+ * The fields of each object that a transaction's events set: object → Set of field names. A
+ * field that was deleted refers to nothing; an array is not in it, to be read whole. Only the
+ * names are taken: the values are read again, since a field set twice holds the last.
+ */
+function writtenFields(events) {
+  const written = new Map();
+  for (const event of events) {
+    const object = event.object;
+    if (Array.isArray(object)) continue;
+    let fields = written.get(object);
+    if (fields === undefined) written.set(object, fields = new Set());
+    if (event.type === "set") fields.add(String(event.property));
+  }
+  return written;
+}
+
 /** Whether an encoded value contains a strong reference anywhere. */
 function holdsReference(encoded) {
   if (encoded === null || typeof(encoded) !== "object") return false;
@@ -83,6 +100,7 @@ export class Well {
       if (entry !== undefined && entry.deref() === undefined) this.objects.delete(id);
     });
     this.changed = new Set(); // objects of this store written in the current transaction
+    this.noted = new Set(); // of those, objects written only for what their records say of their indexes (noteChanged)
     this.events = [];
     this.commitListeners = [];
     this.loading = 0;
@@ -355,8 +373,9 @@ export class Well {
     if (stored > entry.version) {
       give(new DataModelError("Object " + id + " is stored under version " + stored + " of class \"" + entry.name + "\", which is newer than the registered version " + entry.version + "."));
     }
-    const saved = { changed: this.changed, events: this.events, journal: this.indexes.state.journal, computing: this.indexes.state.computing };
+    const saved = { changed: this.changed, noted: this.noted, events: this.events, journal: this.indexes.state.journal, computing: this.indexes.state.computing };
     this.changed = new Set([object]); // written back even if no field changed: the version did
+    this.noted = new Set();
     this.events = [];
     this.indexes.state.journal = [];
     this.indexes.state.computing = 0; // a load made by a key still migrates what it loads (design section 8)
@@ -384,6 +403,7 @@ export class Well {
       this.migrating--;
       this.skipChecks--;
       this.changed = saved.changed;
+      this.noted = saved.noted;
       this.events = saved.events;
       this.indexes.state.journal = saved.journal;
       this.indexes.state.computing = saved.computing;
@@ -509,6 +529,7 @@ export class Well {
     } catch (error) {
       const failed = this.events;
       this.changed = new Set();
+      this.noted = new Set();
       this.events = [];
       this.rollBack(failed, this.indexes.takeJournal());
       throw error;
@@ -530,6 +551,7 @@ export class Well {
       } catch (error) {
         const failed = this.events;
         this.changed = new Set();
+        this.noted = new Set();
         this.events = [];
         this.rollBack(failed, [...journal, ...this.indexes.takeJournal()]);
         throw error;
@@ -547,15 +569,17 @@ export class Well {
     }
     const changed = [...this.changed];
     const events = this.events;
+    const noted = this.noted;
     this.changed = new Set();
+    this.noted = new Set();
     this.events = [];
 
     // What becomes shared: local synchronized objects reachable from what changed. Those that
     // stored objects reach are stored; those that only volatile objects reach become volatile.
     const created = [];
     const newIds = new Map();
-    const visit = (object) => {
-      for (const value of this.referencedObjects(object)) {
+    const visit = (object, fields) => {
+      for (const value of this.referencedObjects(object, fields)) {
         if (this.model.identityOf(value) !== undefined || newIds.has(value)) continue;
         if (isVolatileClass(value)) {
           this.rollBack(events, journal);
@@ -568,7 +592,13 @@ export class Well {
     };
     const storedChanged = changed.filter((object) => !this.isVolatile(object));
     const volatileChanged = changed.filter((object) => this.isVolatile(object));
-    for (const object of storedChanged) visit(object);
+    // A stored object refers to something new only through a field written in this transaction:
+    // only those are read again, not every field (an index node has dozens). An array, or an
+    // object changed without an event of its own, such as by a migration, is read whole; one
+    // written only for what its record says of its indexes refers to nothing new.
+    const written = writtenFields(events);
+    const NOTHING = new Set();
+    for (const object of storedChanged) visit(object, written.get(object) ?? (noted.has(object) ? NOTHING : undefined));
     // An index that is stored now is named from now on by the records of its members, and of
     // the objects its keys read: those that were stored already are written again.
     for (const object of created) {
@@ -604,7 +634,12 @@ export class Well {
       const identityOf = (object) => this.model.identityOf(object) ?? newIds.get(object);
       for (const object of created) tx.replace(newIds.get(object), this.encode(object, identify, identityOf));
       for (const object of storedChanged) {
-        if (this.isStored(object)) tx.replace(this.model.identityOf(object), this.encode(object, identify, identityOf));
+        if (!this.isStored(object)) continue;
+        const id = this.model.identityOf(object);
+        // Written only for what its record says of its indexes: those fields are written, and
+        // the rest of the record is as it was stored, since no field of the object changed.
+        if (noted.has(object) && !written.has(object)) this.writeIndexRecords(tx, id, object, identityOf);
+        else tx.replace(id, this.encode(object, identify, identityOf));
       }
       commit = tx;
       });
@@ -730,7 +765,9 @@ export class Well {
    * changed: what its record says of its indexes did (indexes.md section 5).
    */
   noteChanged(object) {
-    if (this.isStored(object)) this.changed.add(object);
+    if (!this.isStored(object)) return;
+    this.changed.add(object);
+    this.noted.add(object);
   }
 
   /** The index with the given identity, for a member that names it, or null if it is gone. */
@@ -744,8 +781,11 @@ export class Well {
     }
   }
 
-  /** The synchronized objects an object refers to strongly, without loading unread fields. */
-  referencedObjects(object) {
+  /**
+   * The synchronized objects an object refers to strongly, without loading unread fields: in
+   * `fields` only, if given (a Set of field names), and otherwise in all of them.
+   */
+  referencedObjects(object, fields = undefined) {
     const found = [];
     const add = (value) => {
       if (this.model.isSynchronized(value)) found.push(value);
@@ -757,12 +797,23 @@ export class Well {
       return found;
     }
     const target = this.world.innerMeta(object).target;
-    for (const key of Object.keys(object)) {
+    for (const key of fields === undefined ? Object.keys(object) : fields) {
       const descriptor = Object.getOwnPropertyDescriptor(target, key);
       if (descriptor && descriptor.get && descriptor.get.encoded !== undefined) continue; // unread: stored already
       add(object[key]);
     }
     return found;
+  }
+
+  /** Writes what an object's record says of its indexes (`$indexes`, `$dependents`), and nothing else of it. */
+  writeIndexRecords(tx, id, object, identityOf) {
+    const fields = {};
+    this.indexes.encodeRecords(object, fields, identityOf);
+    const stored = tx.read(id);
+    for (const key of ["$indexes", "$dependents"]) {
+      if (fields[key] !== undefined) tx.set(id, key, fields[key]);
+      else if (stored[key] !== undefined) tx.delete(id, key);
+    }
   }
 
   /** An object's record (data model 8.1), copying fields that were never read. */
@@ -803,6 +854,7 @@ export class Well {
     } catch (error) {
       const events = this.events;
       this.changed = new Set();
+      this.noted = new Set();
       this.events = [];
       this.rollBack(events, this.indexes.takeJournal());
       throw error;

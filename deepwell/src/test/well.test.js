@@ -138,6 +138,33 @@ describe("persistence by reachability (data model O2)", function () {
     assert.equal(well.db.objectIds().filter((id) => id !== "root").length, 0);
   });
 
+  it("stores what a field holds at the end of the transaction, not what it held before, nor fields not written", function () {
+    const well = openWell();
+    const document = new Document();
+    well.root.document = document;
+    const before = well.db.objectIds().length;
+    const first = new Chapter();
+    const last = new Chapter();
+    well.atomic(() => {
+      document.title = "Two writes";
+      document.draft = first; // and then another: only the last is reachable
+      document.draft = last;
+      delete document.title;
+    });
+    assert.equal(model.identityOf(first), undefined, "the object the field held for a while is not stored");
+    assert.ok(well.owns(last));
+    assert.equal(well.db.objectIds().length, before + 1);
+    // A local object reached through an array that was written is stored, with what it refers to.
+    const nested = new Chapter();
+    const inner = new Chapter();
+    nested.next = inner;
+    well.atomic(() => { document.chapters.push(nested); });
+    assert.ok(well.owns(nested) && well.owns(inner));
+    const again = reopen(well);
+    assert.ok(again.root.document.draft instanceof Chapter);
+    assert.ok(again.root.document.chapters[0].next instanceof Chapter);
+  });
+
   it("stores later writes to an object that became stored", function () {
     const well = openWell();
     const chapter = new Chapter();

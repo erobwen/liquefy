@@ -76,6 +76,13 @@ deployed, `fountain.setCode(code)` tells clients of the old code to reload; the
 store saves what it has with `saveState()`, and the new page takes it up with
 `createClientStore({ recover })`.
 
+`fountain.fork(module, { user, give })` starts a worker client: a child process
+that connects to the server as a client of the protocol, over its IPC channel,
+signed in as `user`, and works in parallel with the server on what it subscribes
+to; `connectParent(store)`, from `@liquefy/fountain/client/parent`, connects a
+client store in the child. Its results are shared objects, which every client
+sees as they are written ([worker clients](documents/workers.md)).
+
 `serveWebSockets(fountain, { server })`, from `@liquefy/fountain/websocket`,
 serves the protocol over WebSockets; `connectWebSocket(store, url)`, from
 `@liquefy/fountain/client/websocket`, connects a store, and connects it again

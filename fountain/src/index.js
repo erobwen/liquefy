@@ -16,6 +16,7 @@
  * calls and writes; until then they are how server code, and tests, act as a user.
  */
 
+import { fork as forkProcess } from "node:child_process";
 import { Synchronized, synchronized, Index, registerClasses, model, world } from "@liquefy/deepwell";
 import { AuthenticationError, DEFAULT_SCRYPT, hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync, newToken, tokenHash, jwtVerifier } from "./credentials.js";
 import { ChangeSet, ALL, recordReads, touches, makeDelivery, applyDelivery, clientRecord } from "./observation.js";
@@ -681,6 +682,7 @@ export class Fountain {
   }
 
   close() {
+    this.closed = true;
     if (this.jobRunner) this.jobRunner.stop();
     if (this.worker) this.worker.stop();
     for (const connection of [...this.connections]) connection.close();
@@ -716,6 +718,59 @@ export class Fountain {
    * connection's `receive(message)` is how the client's arrive. Call its `close()` when the
    * transport closes.
    */
+  /**
+   * Starts a worker client (whitepaper section 8.21): a child process that connects to this
+   * server as a client of the protocol, over its IPC channel, signed in as `user`. It works on
+   * what it subscribes to, in parallel with the server, and writes what it finds in
+   * transactions, which every client sees as it is written. In the child, `connectParent(store)`
+   * (`@liquefy/fountain/client/parent`) connects a client store.
+   *
+   * `give`: objects the worker may subscribe from, by name; `connectParent` gives them to the
+   * child under the same names. It is given no rights by this: it reads and writes what its user
+   * may. `args`, `env` and `execArgv` go to the child.
+   *
+   * Returns `{ child, session, exited, stop() }`: `exited` resolves with the child's exit code.
+   * When the child exits, its connection closes and its sign-in ends, with its token.
+   */
+  fork(module, { user, give = {}, args = [], env = {}, execArgv } = {}) {
+    if (!user || !user.account) throw new Error("A worker client signs in as a user with an account: fork(module, { user }).");
+    const given = {};
+    for (const [name, object] of Object.entries(give)) {
+      const id = model.identityOf(object);
+      if (id === undefined) throw new Error("A worker is given stored objects: \"" + name + "\" is not one.");
+      given[name] = { id, class: model.classNameOf(object) };
+    }
+    const session = this.createSession();
+    const token = this.well.atomic(() => this.bind(session, user.account));
+    for (const object of Object.values(give)) this.give(session, object);
+    const child = forkProcess(module, args, {
+      env: { ...process.env, ...env, FOUNTAIN_TOKEN: token, FOUNTAIN_CODE: this.code === null ? "" : this.code, FOUNTAIN_GIVEN: JSON.stringify(given) },
+      ...(execArgv ? { execArgv } : {}),
+      serialization: "json",
+    });
+    const connection = this.connect((message) => {
+      if (child.connected) child.send(message);
+    });
+    child.on("message", (message) => connection.receive(message));
+    const exited = new Promise((resolve) => {
+      child.on("exit", (code) => {
+        connection.close();
+        if (!this.closed) this.unbind(session, true); // its token ends with it
+        resolve(code);
+      });
+    });
+    child.on("error", () => connection.close());
+    return {
+      child,
+      session,
+      exited,
+      stop: (signal = "SIGTERM") => {
+        if (child.exitCode === null) child.kill(signal);
+        return exited;
+      },
+    };
+  }
+
   connect(send, options = {}) {
     return new ServerConnection(this, send, options);
   }

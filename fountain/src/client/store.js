@@ -149,6 +149,7 @@ export class ClientStore {
     this.pending = []; // { message, fields: Map(object → Set(field)), arrays: Set(array), created: [object] }
     this.savedFields = new Map(); // object → Map(field → saved value), for fields with pending writes
     this.savedArrays = new Map(); // array → saved elements, for arrays with pending changes
+    this.rebuilding = null; // while a message is applied: the arrays to rebuild at its end
     this.buffer = null; // the writes of the transaction under way
     this.applying = 0; // the store is applying what the server sent: not the application's writes
     this.lastCommit = 0;
@@ -560,7 +561,16 @@ export class ClientStore {
     this.applying++;
     try {
       this.world.transaction(() => {
-        this.handle(message);
+        // Arrays with pending writes are rebuilt once, when the whole message has been applied
+        // and its confirmations counted: a commit that inserted 200 elements is 200 changes.
+        this.rebuilding = new Set();
+        try {
+          this.handle(message);
+        } finally {
+          const arrays = this.rebuilding;
+          this.rebuilding = null;
+          for (const array of arrays) if (this.savedArrays.has(array)) this.rebuildArray(array);
+        }
         this.settleProgress();
       });
     } finally {
@@ -915,28 +925,49 @@ export class ClientStore {
     }
   }
 
-  /** An array with pending changes: its saved elements, with the pending changes applied again on top. */
+  /**
+   * An array with pending changes: its saved elements, with the pending changes applied again on
+   * top. While a message is applied, only noted, and done once at its end. The identities of the
+   * elements are kept beside them, so that finding an element compares strings.
+   */
   rebuildArray(array) {
+    if (this.rebuilding) {
+      this.rebuilding.add(array);
+      return;
+    }
     const elements = [...this.savedArrays.get(array)];
+    const ids = elements.map((item) => (item !== null && typeof(item) === "object" ? this.idOf(item) : undefined));
+    const idsOf = (items) => items.map((item) => (item !== null && typeof(item) === "object" ? this.idOf(item) : undefined));
     const id = this.idOf(array);
     for (const pending of this.pending) {
       if (!pending.arrays.has(array)) continue;
       for (const write of pending.message.writes) {
         if (write.id !== id) continue;
-        if (write.splice) elements.splice(Math.min(write.splice.at, elements.length), write.splice.remove, ...write.splice.insert.map((item) => this.decodeLocal(item)));
-        else if (write.remove) {
-          const at = elements.findIndex((item) => this.idOf(item) === write.remove.element);
-          if (at !== -1) elements.splice(at, 1);
+        if (write.splice) {
+          const items = write.splice.insert.map((item) => this.decodeLocal(item));
+          const at = Math.min(write.splice.at, elements.length);
+          elements.splice(at, write.splice.remove, ...items);
+          ids.splice(at, write.splice.remove, ...idsOf(items));
+        } else if (write.remove) {
+          const at = ids.indexOf(write.remove.element);
+          if (at !== -1) {
+            elements.splice(at, 1);
+            ids.splice(at, 1);
+          }
         } else if (write.insert) {
           const items = write.insert.elements.map((item) => this.decodeLocal(item));
           for (const item of items) {
             const at = elements.indexOf(item);
-            if (at !== -1) elements.splice(at, 1);
+            if (at !== -1) {
+              elements.splice(at, 1);
+              ids.splice(at, 1);
+            }
           }
-          const after = write.insert.after == null ? -1 : elements.findIndex((item) => this.idOf(item) === write.insert.after);
-          const before = write.insert.before == null ? -1 : elements.findIndex((item) => this.idOf(item) === write.insert.before);
+          const after = write.insert.after == null ? -1 : ids.indexOf(write.insert.after);
+          const before = write.insert.before == null ? -1 : ids.indexOf(write.insert.before);
           const at = after !== -1 ? after + 1 : before !== -1 ? before : Math.min(write.insert.at, elements.length);
           elements.splice(at, 0, ...items);
+          ids.splice(at, 0, ...idsOf(items));
         }
       }
     }

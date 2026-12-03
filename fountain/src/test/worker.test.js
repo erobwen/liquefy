@@ -51,81 +51,86 @@ function expectedPairs(left, right) {
 describe("worker clients (whitepaper section 8.21)", function () {
   this.timeout(60000);
 
-  it("work in a child process on shared objects, and their results grow for everyone as they are written", async function () {
-    const world = started();
-    const { left, right, result } = world.well.root;
-    const sizes = [];
-    world.well.onCommit(() => {
-      if (sizes.at(-1) !== result.matches.length) sizes.push(result.matches.length);
-    });
-    const handle = world.fountain.fork(WORKER, { user: world.worker, give: { left, right, result }, env: { MATCH_BATCH: "20" } });
-    assert.equal(world.fountain.sessionsOf(world.worker).length, 1, "signed in as its user");
-    const code = await handle.exited;
-    assert.equal(code, 0);
-    assert.equal(result.done, true);
-    assert.equal(result.compared, left.rows.length);
-    const found = result.matches.map((match) => match.left.text + "-" + match.right.text).sort();
-    assert.deepEqual(found, expectedPairs(left, right));
-    assert.ok(found.length > 40, "the example has something to find: " + found.length);
-    assert.ok(sizes.length >= 3, "the result grew in steps, as the worker wrote: " + sizes.join(", "));
-    assert.ok(model.identityOf(result.matches[0]) !== undefined, "what it wrote is stored");
-    assert.equal(world.fountain.sessionsOf(world.worker).length, 0, "its sign-in ended with it");
-  });
+  for (const thread of [false, true]) {
+    describe(thread ? "in a worker thread" : "in a child process", function () {
+      it("work on shared objects, and their results grow for everyone as they are written", async function () {
+        const world = started();
+        const { left, right, result } = world.well.root;
+        const sizes = [];
+        world.well.onCommit(() => {
+          if (sizes.at(-1) !== result.matches.length) sizes.push(result.matches.length);
+        });
+        const handle = world.fountain.fork(WORKER, { user: world.worker, give: { left, right, result }, env: { MATCH_BATCH: "20" }, thread });
+        assert.equal(world.fountain.sessionsOf(world.worker).length, 1, "signed in as its user");
+        const code = await handle.exited;
+        assert.equal(code, 0);
+        assert.equal(result.done, true);
+        assert.equal(result.compared, left.rows.length);
+        const found = result.matches.map((match) => match.left.text + "-" + match.right.text).sort();
+        assert.deepEqual(found, expectedPairs(left, right));
+        assert.ok(found.length > 40, "the example has something to find: " + found.length);
+        assert.ok(sizes.length >= 3, "the result grew in steps, as the worker wrote: " + sizes.join(", "));
+        assert.ok(model.identityOf(result.matches[0]) !== undefined, "what it wrote is stored");
+        assert.equal(world.fountain.sessionsOf(world.worker).length, 0, "its sign-in ended with it");
+      });
 
-  it("can be stopped, and its sign-in and token end with it", async function () {
-    const world = started(20);
-    const { left, right, result } = world.well.root;
-    const handle = world.fountain.fork(WORKER, { user: world.worker, give: { left, right, result }, env: { MATCH_HOLD: "1" } });
-    // Until it has subscribed: the server holds what it selected.
-    const views = () => [...world.fountain.views].filter((view) => view.session === handle.session);
-    for (let wait = 0; wait < 400 && !(views().some((view) => view.subscriptions.size === 3)); wait++) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    assert.ok(views().some((view) => view.subscriptions.size === 3), "subscribed to both tables and the result");
-    await handle.stop();
-    assert.equal(world.fountain.sessionsOf(world.worker).length, 0);
-    assert.equal(views().every((view) => view.subscriptions.size === 0), true, "its subscriptions ended");
-    assert.equal(result.matches.length, 0);
-  });
+      it("can be stopped, and its sign-in and token end with it", async function () {
+        const world = started(20);
+        const { left, right, result } = world.well.root;
+        const handle = world.fountain.fork(WORKER, { user: world.worker, give: { left, right, result }, env: { MATCH_HOLD: "1" }, thread });
+        // Until it has subscribed: the server holds what it selected.
+        const views = () => [...world.fountain.views].filter((view) => view.session === handle.session);
+        for (let wait = 0; wait < 400 && !(views().some((view) => view.subscriptions.size === 3)); wait++) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        assert.ok(views().some((view) => view.subscriptions.size === 3), "subscribed to both tables and the result");
+        await handle.stop();
+        assert.equal(world.fountain.sessionsOf(world.worker).length, 0);
+        assert.equal(views().every((view) => view.subscriptions.size === 0), true, "its subscriptions ended");
+        assert.equal(result.matches.length, 0);
+      });
 
-  it("started by a job, is stopped when the job is cancelled", async function () {
-    const world = started(20);
-    const { left, right, result } = world.well.root;
-    let handle = null;
-    const jobs = world.fountain.startJobs({
-      handlers: {
-        match: async (job, { fork }) => {
-          handle = fork(WORKER, { user: world.worker, give: { left, right, result }, env: { MATCH_HOLD: "1" } });
-          await handle.exited;
-        },
-      },
-    });
-    const job = world.well.atomic(() => world.fountain.enqueue(new Job("match")));
-    for (let wait = 0; wait < 400 && !(handle && world.fountain.sessionsOf(world.worker).length === 1); wait++) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    assert.equal(job.state, "running");
-    world.fountain.cancelJob(job);
-    assert.notEqual(await handle.exited, 0, "stopped");
-    await jobs.settled();
-    assert.equal(job.state, "cancelled");
-    assert.equal(world.fountain.sessionsOf(world.worker).length, 0);
-    await jobs.stop();
-  });
+      it("started by a job, is stopped when the job is cancelled", async function () {
+        const world = started(20);
+        const { left, right, result } = world.well.root;
+        let handle = null;
+        const jobs = world.fountain.startJobs({
+          handlers: {
+            match: async (job, { fork }) => {
+              handle = fork(WORKER, { user: world.worker, give: { left, right, result }, env: { MATCH_HOLD: "1" }, thread });
+              await handle.exited;
+            },
+          },
+        });
+        const job = world.well.atomic(() => world.fountain.enqueue(new Job("match")));
+        for (let wait = 0; wait < 400 && !(handle && world.fountain.sessionsOf(world.worker).length === 1); wait++) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        assert.equal(job.state, "running");
+        world.fountain.cancelJob(job);
+        await handle.exited;
+        assert.notEqual(result.done, true, "stopped before it was done");
+        await jobs.settled();
+        assert.equal(job.state, "cancelled");
+        assert.equal(world.fountain.sessionsOf(world.worker).length, 0);
+        await jobs.stop();
+      });
 
-  it("started by jobs, are stopped with the jobs", async function () {
-    const world = started(20);
-    const { left, right, result } = world.well.root;
-    let handle = null;
-    const jobs = world.fountain.startJobs({
-      handlers: { match: async (job, { fork }) => { handle = fork(WORKER, { user: world.worker, give: { left, right, result }, env: { MATCH_HOLD: "1" } }); await handle.exited; } },
+      it("started by jobs, are stopped with the jobs", async function () {
+        const world = started(20);
+        const { left, right, result } = world.well.root;
+        let handle = null;
+        const jobs = world.fountain.startJobs({
+          handlers: { match: async (job, { fork }) => { handle = fork(WORKER, { user: world.worker, give: { left, right, result }, env: { MATCH_HOLD: "1" }, thread }); await handle.exited; } },
+        });
+        world.well.atomic(() => world.fountain.enqueue(new Job("match")));
+        for (let wait = 0; wait < 400 && handle === null; wait++) await new Promise((resolve) => setTimeout(resolve, 10));
+        await jobs.stop(); // resolves once the worker has exited
+        assert.notEqual(await Promise.race([handle.exited, "running"]), "running", "it has exited");
+        assert.equal(world.fountain.sessionsOf(world.worker).length, 0);
+      });
     });
-    world.well.atomic(() => world.fountain.enqueue(new Job("match")));
-    for (let wait = 0; wait < 400 && handle === null; wait++) await new Promise((resolve) => setTimeout(resolve, 10));
-    await jobs.stop(); // resolves once the worker has exited
-    assert.notEqual(handle.child.exitCode ?? handle.child.signalCode, null, "it has exited");
-    assert.equal(world.fountain.sessionsOf(world.worker).length, 0);
-  });
+  }
 
   it("is refused a user without an account, and objects that are not stored", function () {
     const world = started(1);

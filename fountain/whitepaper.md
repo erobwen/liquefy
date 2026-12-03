@@ -1622,7 +1622,7 @@ Not decided: whether to aim for balance over time at all; which signals, with wh
 
 ## 8.21 Worker clients: parallelism through the protocol
 
-*Status: child processes built, 2026-12-02 ([worker clients](documents/workers.md)), and jobs done by them, 2026-12-03, used by the picture library's verifier; worker threads and other machines proposed.*
+*Status: child processes built, 2026-12-02 ([worker clients](documents/workers.md)); jobs done by them, used by the picture library's verifier, and worker threads, 2026-12-03; other machines proposed.*
 
 JavaScript runs one thread of application code per process. Work that takes long, such as matching the rows of two large tables, holds up everything else on the server while it runs: the jobs of [jobs.md](documents/jobs.md) keep it outside transactions, but not off the thread. Node offers child processes (`child_process.fork()`) and worker threads for parallelism, but they share no objects with the server: they talk by messages, and what the messages are, and how the two sides stay consistent, is left to each application.
 
@@ -1793,7 +1793,7 @@ Test every index against one rebuilt from nothing.
 - Shared publications for large readerships (section 8.13).
 - Scaling beyond one server (section 8.7).
 - External resources: proxies for files and folders, deleted as the collector reclaims them (section 8.19).
-- Worker clients: a child process, worker thread or other machine that connects as a client of the protocol, to work in parallel with the server on shared objects (section 8.21). Child processes are built, and jobs that start them: specified in [worker clients](documents/workers.md).
+- Worker clients: a child process, worker thread or other machine that connects as a client of the protocol, to work in parallel with the server on shared objects (section 8.21). Child processes and worker threads are built, and jobs that start them: specified in [worker clients](documents/workers.md).
 
 ---
 

@@ -79,7 +79,7 @@ store saves what it has with `saveState()`, and the new page takes it up with
 `fountain.fork(module, { user, give })` starts a worker client: a child process
 that connects to the server as a client of the protocol, over its IPC channel,
 signed in as `user`, and works in parallel with the server on what it subscribes
-to; `connectParent(store)`, from `@liquefy/fountain/client/parent`, connects a
+to (`thread: true` starts it in a worker thread instead); `connectParent(store)`, from `@liquefy/fountain/client/parent`, connects a
 client store in the child. Its results are shared objects, which every client
 sees as they are written ([worker clients](documents/workers.md)). A job's handler
 starts one with `fork` from its context, and cancelling the job stops it.

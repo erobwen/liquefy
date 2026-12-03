@@ -17,6 +17,7 @@
  */
 
 import { fork as forkProcess } from "node:child_process";
+import { Worker } from "node:worker_threads";
 import { Synchronized, synchronized, Index, registerClasses, model, world } from "@liquefy/deepwell";
 import { AuthenticationError, DEFAULT_SCRYPT, hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync, newToken, tokenHash, jwtVerifier } from "./credentials.js";
 import { ChangeSet, ALL, recordReads, touches, makeDelivery, applyDelivery, clientRecord } from "./observation.js";
@@ -714,25 +715,25 @@ export class Fountain {
   }
 
   /**
-   * A new connection, for one client: `send(message)` is how its messages leave, and the
-   * connection's `receive(message)` is how the client's arrive. Call its `close()` when the
-   * transport closes.
-   */
-  /**
    * Starts a worker client (whitepaper section 8.21): a child process that connects to this
    * server as a client of the protocol, over its IPC channel, signed in as `user`. It works on
    * what it subscribes to, in parallel with the server, and writes what it finds in
    * transactions, which every client sees as it is written. In the child, `connectParent(store)`
    * (`@liquefy/fountain/client/parent`) connects a client store.
    *
+   * `thread: true` starts it in a worker thread instead, connected over its port: it starts
+   * faster, and its messages are copied by structured clone instead of JSON, but it shares the
+   * server's process, and a crash of the process ends both.
+   *
    * `give`: objects the worker may subscribe from, by name; `connectParent` gives them to the
    * child under the same names. It is given no rights by this: it reads and writes what its user
    * may. `args`, `env` and `execArgv` go to the child.
    *
-   * Returns `{ child, session, exited, stop() }`: `exited` resolves with the child's exit code.
-   * When the child exits, its connection closes and its sign-in ends, with its token.
+   * Returns `{ child, session, exited, stop() }` (`{ worker, ... }` for a thread): `exited`
+   * resolves with the exit code. When the worker exits, its connection closes and its sign-in
+   * ends, with its token.
    */
-  fork(module, { user, give = {}, args = [], env = {}, execArgv } = {}) {
+  fork(module, { user, give = {}, args = [], env = {}, execArgv, thread = false } = {}) {
     if (!user || !user.account) throw new Error("A worker client signs in as a user with an account: fork(module, { user }).");
     const given = {};
     for (const [name, object] of Object.entries(give)) {
@@ -743,8 +744,38 @@ export class Fountain {
     const session = this.createSession();
     const token = this.well.atomic(() => this.bind(session, user.account));
     for (const object of Object.values(give)) this.give(session, object);
+    const workerEnv = { ...process.env, ...env, FOUNTAIN_TOKEN: token, FOUNTAIN_CODE: this.code === null ? "" : this.code, FOUNTAIN_GIVEN: JSON.stringify(given) };
+    const ended = (connection, code) => {
+      connection.close();
+      if (!this.closed) this.unbind(session, true); // its token ends with it
+      return code;
+    };
+    if (thread) {
+      const worker = new Worker(module, { argv: args, env: workerEnv, ...(execArgv ? { execArgv } : {}) });
+      let open = true;
+      const connection = this.connect((message) => {
+        if (open) worker.postMessage(message);
+      });
+      worker.on("message", (message) => connection.receive(message));
+      worker.on("error", () => {}); // an error it does not catch ends it, with exit code 1
+      const exited = new Promise((resolve) => {
+        worker.on("exit", (code) => {
+          open = false;
+          resolve(ended(connection, code));
+        });
+      });
+      return {
+        worker,
+        session,
+        exited,
+        stop: () => {
+          if (open) worker.terminate();
+          return exited;
+        },
+      };
+    }
     const child = forkProcess(module, args, {
-      env: { ...process.env, ...env, FOUNTAIN_TOKEN: token, FOUNTAIN_CODE: this.code === null ? "" : this.code, FOUNTAIN_GIVEN: JSON.stringify(given) },
+      env: workerEnv,
       ...(execArgv ? { execArgv } : {}),
       serialization: "json",
     });
@@ -753,11 +784,7 @@ export class Fountain {
     });
     child.on("message", (message) => connection.receive(message));
     const exited = new Promise((resolve) => {
-      child.on("exit", (code) => {
-        connection.close();
-        if (!this.closed) this.unbind(session, true); // its token ends with it
-        resolve(code);
-      });
+      child.on("exit", (code) => resolve(ended(connection, code)));
     });
     child.on("error", () => connection.close());
     return {
@@ -771,6 +798,11 @@ export class Fountain {
     };
   }
 
+  /**
+   * A new connection, for one client: `send(message)` is how its messages leave, and the
+   * connection's `receive(message)` is how the client's arrive. Call its `close()` when the
+   * transport closes.
+   */
   connect(send, options = {}) {
     return new ServerConnection(this, send, options);
   }

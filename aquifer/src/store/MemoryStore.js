@@ -151,6 +151,42 @@ export class MemoryStore {
     this.sortedKeys.splice(lowerBound(this.sortedKeys, key), 1);
     this.values.delete(key);
   }
+
+  /**
+   * Applies a transaction's writes. The keys it adds are merged into the sorted keys in one pass,
+   * and those it deletes taken out in one: a splice for each key was quadratic, as a commit that
+   * adds thousands of keys to a store of a hundred thousand moved them all thousands of times.
+   */
+  commitWrites(writes) {
+    const added = [];
+    const removed = new Set();
+    for (const [key, value] of writes) {
+      if (value === DELETED) {
+        if (this.values.delete(key)) removed.add(key);
+      } else {
+        if (!this.values.has(key)) added.push(key);
+        this.values.set(key, value);
+      }
+    }
+    if (added.length + removed.size <= 4) {
+      for (const key of removed) this.sortedKeys.splice(lowerBound(this.sortedKeys, key), 1);
+      for (const key of added) this.sortedKeys.splice(lowerBound(this.sortedKeys, key), 0, key);
+      return;
+    }
+    added.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const keys = this.sortedKeys;
+    const merged = new Array(keys.length - removed.size + added.length);
+    let at = 0;
+    let next = 0;
+    for (const key of keys) {
+      if (removed.has(key)) continue;
+      while (next < added.length && added[next] < key) merged[at++] = added[next++];
+      merged[at++] = key;
+    }
+    while (next < added.length) merged[at++] = added[next++];
+    merged.length = at;
+    this.sortedKeys = merged;
+  }
 }
 
 
@@ -249,10 +285,7 @@ export class Transaction {
   commit() {
     if (this.committed) throw new Error("Transaction already committed");
     this.committed = true;
-    for (const [key, value] of this.writes) {
-      if (value === DELETED) this.store.deleteCommitted(key);
-      else this.store.putCommitted(key, value);
-    }
+    this.store.commitWrites(this.writes);
     if (this.store.observers.length > 0) {
       const writes = [...this.writes].map(([key, value]) => [key, value === DELETED ? undefined : value]);
       for (const observer of this.store.observers) observer.commit?.(writes);

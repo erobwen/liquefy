@@ -809,11 +809,7 @@ export class Well {
   writeIndexRecords(tx, id, object, identityOf) {
     const fields = {};
     this.indexes.encodeRecords(object, fields, identityOf);
-    const stored = tx.read(id);
-    for (const key of ["$indexes", "$dependents"]) {
-      if (fields[key] !== undefined) tx.set(id, key, fields[key]);
-      else if (stored[key] !== undefined) tx.delete(id, key);
-    }
+    tx.patch(id, { $indexes: fields.$indexes, $dependents: fields.$dependents }); // undefined: deleted
   }
 
   /** An object's record (data model 8.1), copying fields that were never read. */

@@ -20,7 +20,7 @@ import { ROOT, ROOT_REGION, keys, addCount } from "./GcState.js";
 
 /** Re-evaluates a cluster whose membership or edges changed (invariant G3). */
 export function runStructureTask(gc, cluster) {
-  gc.tx.delete(keys.structureKey(cluster));
+  gc.unschedule(keys.structureKey(cluster));
   if (!gc.regionExists(cluster)) return "gone";
   for (const id of gc.chain(cluster)) {
     const record = gc.cluster(id);
@@ -71,6 +71,7 @@ function deleteCluster(gc, cluster) {
   const { container } = gc.cluster(cluster);
   gc.dropFlags(cluster);
   // An empty cluster has no tree edges; these are only cleared for safety.
+  gc.settleCounts();
   for (const key of gc.tx.keys(keys.treeOutPrefix(cluster))) gc.tx.delete(key);
   for (const key of gc.tx.keys(keys.treeInPrefix(cluster))) gc.tx.delete(key);
   gc.deleteClusterRecord(cluster);
@@ -248,7 +249,7 @@ function pin(gc, region) {
  * many are known to be stale: after a pin.
  */
 export function runScrubTask(gc, region) {
-  gc.tx.delete(keys.scrubKey(region));
+  gc.unschedule(keys.scrubKey(region));
   if (!gc.regionExists(region)) return "gone";
   const prefix = keys.flagPrefix(region);
   let members = null;
@@ -424,7 +425,7 @@ function blocked(gc, cluster) {
  * Like every structure task, this only moves membership (invariant G4).
  */
 export function runRehomeTask(gc, cluster) {
-  gc.tx.delete(keys.rehomeKey(cluster));
+  gc.unschedule(keys.rehomeKey(cluster));
   if (!gc.regionExists(cluster)) return "gone";
   if (blocked(gc, cluster)) {
     // Remembered on the cluster: scheduleInside tries again when what blocks it has ended.

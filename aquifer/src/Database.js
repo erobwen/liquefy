@@ -253,6 +253,10 @@ export class ObjectTransaction {
     this.holds = new Map(); // id → hold lifetime
     this.releases = new Set();
     this.changed = new Set(); // ids of existing objects this transaction wrote
+    // The records this transaction wrote, as it last wrote them: a later write to the same
+    // object, and finish(), take the record from here, not from the store, where each read
+    // decodes it anew (a removal of a hundred pictures read 119 records 338 times, 2026-12-03).
+    this.records = new Map();
     /** The commit number of this transaction, once it has finished. */
     this.commit = undefined;
     this.finished = false;
@@ -260,7 +264,7 @@ export class ObjectTransaction {
 
   create(fields = {}) {
     const id = this.gc.nextId("n");
-    this.tx.put(keys.objectKey(id), fields);
+    this.write(id, fields);
     this.created.add(id);
     return id;
   }
@@ -283,18 +287,29 @@ export class ObjectTransaction {
     return this.tx.has(keys.objectKey(id)) && !this.gc.isDead(id);
   }
 
-  set(id, field, value) {
-    refusePinsField(id, field);
-    const record = this.touch(id);
-    record[field] = value;
+  /** Writes an object's record, and remembers it for the rest of the transaction. */
+  write(id, record) {
     this.tx.put(keys.objectKey(id), record);
+    this.records.set(id, record);
+  }
+
+  set(id, field, value) {
+    this.patch(id, { [field]: value });
   }
 
   delete(id, field) {
-    refusePinsField(id, field);
-    const record = this.touch(id);
-    delete record[field];
-    this.tx.put(keys.objectKey(id), record);
+    this.patch(id, { [field]: undefined });
+  }
+
+  /** Sets several fields of an object, and deletes those given as undefined, in one write. */
+  patch(id, fields) {
+    for (const field of Object.keys(fields)) refusePinsField(id, field);
+    const record = { ...this.touch(id) }; // a copy: what was written before may be the caller's
+    for (const [field, value] of Object.entries(fields)) {
+      if (value === undefined) delete record[field];
+      else record[field] = value;
+    }
+    this.write(id, record);
   }
 
   /**
@@ -327,7 +342,7 @@ export class ObjectTransaction {
       if (Object.prototype.hasOwnProperty.call(fields, PINS_FIELD)) refusePinsField(id, PINS_FIELD);
       if (record[PINS_FIELD] !== undefined) fields = { ...fields, [PINS_FIELD]: record[PINS_FIELD] };
     }
-    this.tx.put(keys.objectKey(id), fields);
+    this.write(id, fields);
   }
 
   /**
@@ -365,9 +380,8 @@ export class ObjectTransaction {
     if (pins === undefined) {
       if (!make) return undefined;
       pins = ref(this.create({}));
-      const root = this.touch(ROOT);
-      root[PINS_FIELD] = pins;
-      this.tx.put(keys.objectKey(ROOT), root);
+      const root = { ...this.touch(ROOT), [PINS_FIELD]: pins };
+      this.write(ROOT, root);
     }
     this.pinPlaces.set("", pins.$ref);
     const { group, bucket } = pinPlace(id);
@@ -377,9 +391,7 @@ export class ObjectTransaction {
       if (found === undefined) {
         if (!make) return undefined;
         found = ref(this.create({}));
-        const record = this.touch(parent);
-        record[name] = found;
-        this.tx.put(keys.objectKey(parent), record);
+        this.write(parent, { ...this.touch(parent), [name]: found });
       }
       this.pinPlaces.set(path, found.$ref);
       return found.$ref;
@@ -395,7 +407,7 @@ export class ObjectTransaction {
   }
 
   touch(id) {
-    const record = this.read(id);
+    const record = this.records.get(id) ?? this.read(id);
     if (!this.created.has(id)) this.changed.add(id);
     if (!this.created.has(id) && !this.referencesBefore.has(id)) {
       this.referencesBefore.set(id, strongReferences(record));
@@ -413,7 +425,7 @@ export class ObjectTransaction {
     const counts = [];
 
     for (const id of [...this.created, ...this.referencesBefore.keys()]) {
-      const record = this.read(id);
+      const record = this.records.get(id) ?? this.read(id);
       const before = this.referencesBefore.get(id) ?? new Map();
       const after = strongReferences(record);
       // Strong references must point at existing objects. Weak references may dangle (§4.4).
@@ -440,6 +452,7 @@ export class ObjectTransaction {
       this.tx,
       { created: this.created, added, removed, counts, holds: this.holds, releases: this.releases },
       this.options,
+      this.gc,
     );
 
     // The barrier has ticked the clock: this is the transaction's commit number. Every object it

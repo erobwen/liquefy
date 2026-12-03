@@ -87,7 +87,9 @@ Removing everything is what keeps others waiting longest: the calls follow one a
 pause, each removes a hundred pictures in one transaction and makes every client's page show the
 next hundred, and the server answers others in 30 to 45 ms (median) meanwhile. A call of a
 hundred takes the server about 50 ms, a quarter of it the commit, a fifth Aquifer's write
-barrier, and a seventh the clients' queries computed again; one of ten takes 14 ms.
+barrier, and a seventh the clients' queries computed again; one of ten takes 14 ms. (Measured
+before the barrier was made to read and write each of its keys once a transaction, which took a
+seventh off the time of a call of a hundred without clients: Aquifer's backlog.)
 
 On 2026-12-01, at 1,000 pictures: the new client 0.3 s, the previews 16.5 s with answers in 78 ms
 (330 ms at most), removing all 3.7 s with the slowest call 770 ms.

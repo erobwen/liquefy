@@ -149,6 +149,53 @@ describe("volatile roots (pin, unpin)", function () {
   });
 });
 
+describe("several writes to one object in a transaction", function () {
+
+  it("patches fields in one write, deleting those given as undefined", function () {
+    const { db } = setup();
+    let item;
+    db.transaction((tx) => {
+      item = tx.create({});
+      tx.replace(item, { name: "a", size: 1, gone: true });
+      tx.set(ROOT, "item", ref(item));
+    });
+    db.transaction((tx) => tx.patch(item, { size: 2, gone: undefined, added: "x" }));
+    assert.deepEqual(db.get(item), { name: "a", size: 2, added: "x" });
+    assert.throws(() => db.transaction((tx) => tx.patch(ROOT, { [PINS_FIELD]: 1 })), /Aquifer's/);
+  });
+
+  it("takes each write from the one before, keeps the caller's record as it was, and sees the references of the last", function () {
+    const { db } = setup();
+    let first, second, holder;
+    const given = { name: "holder" };
+    db.transaction((tx) => {
+      first = tx.create({ n: 1 });
+      second = tx.create({ n: 2 });
+      holder = tx.create({});
+      tx.replace(holder, given);
+      tx.set(holder, "child", ref(first)); // on top of what replace wrote
+      tx.set(holder, "child", ref(second)); // and again: only the last reference counts
+      tx.delete(holder, "name");
+      tx.set(ROOT, "holder", ref(holder));
+    });
+    assert.deepEqual(given, { name: "holder" }, "the record given to replace is not changed by later writes");
+    assert.deepEqual(db.get(holder), { child: ref(second) });
+    assert.equal(db.get(first), undefined, "what was referred to for a while was never linked in");
+    assert.ok(db.get(second));
+    // A reference removed and another added, in two writes of one transaction.
+    let third;
+    db.transaction((tx) => {
+      third = tx.create({ n: 3 });
+      tx.delete(holder, "child");
+      tx.set(holder, "other", ref(third));
+    });
+    collectAll(db);
+    assert.equal(db.get(second), undefined);
+    assert.ok(db.get(third));
+    assertIntegrity(db);
+  });
+});
+
 describe("commit numbers, and the commit that last changed an object", function () {
 
   it("numbers every application transaction, in order", function () {

@@ -213,6 +213,18 @@ export class GcState {
     // The same for objects' metadata records (g/): the barrier reads an object's, its parent's
     // and its referrers' several times as it places a transaction's new objects.
     this.metas = new Map();
+    // The same for the counts of tree edges between clusters (T/, P/): a transaction that cuts a
+    // hundred objects from one region read and wrote the same few counts a hundred times each
+    // (the picture bench, 2026-12-03: 628 store operations on 20 keys). The counts read or
+    // changed, by key (0: none), and those changed and not yet written. Written by flush(), and
+    // by settleCounts() before anything reads or deletes such keys by their prefix.
+    this.counts = new Map();
+    this.dirtyCounts = new Set();
+    // The logical clock, once read: a deferral reads it for each cut.
+    this.clockValue = undefined;
+    // The task keys (s/, x/, z/) written in this transaction: a cluster is scheduled once for
+    // each object that moves in or out of it.
+    this.scheduled = new Set();
   }
 
   /**
@@ -235,11 +247,13 @@ export class GcState {
   }
 
   clock() {
-    return this.tx.get("meta/clock") ?? 0;
+    if (this.clockValue === undefined) this.clockValue = this.tx.get("meta/clock") ?? 0;
+    return this.clockValue;
   }
 
   tick() {
-    this.tx.put("meta/clock", this.clock() + 1);
+    this.clockValue = this.clock() + 1;
+    this.tx.put("meta/clock", this.clockValue);
   }
 
   // ---- Objects ----
@@ -325,12 +339,46 @@ export class GcState {
     }
   }
 
-  /** Adds to a count key, deleting it at zero. */
+  /** Adds to a count key, which is deleted at zero. Written by flush() or settleCounts(). */
   bump(key, delta) {
-    const value = (this.tx.get(key) ?? 0) + delta;
+    let value = this.counts.get(key);
+    if (value === undefined) value = this.tx.get(key) ?? 0;
+    value += delta;
     if (value < 0) throw new Error(`Negative count ${key}`);
-    if (value === 0) this.tx.delete(key);
-    else this.tx.put(key, value);
+    this.counts.set(key, value);
+    this.dirtyCounts.add(key);
+  }
+
+  /** Writes the counts changed and not yet written. */
+  writeCounts() {
+    for (const key of this.dirtyCounts) {
+      const value = this.counts.get(key);
+      if (value === 0) this.tx.delete(key);
+      else this.tx.put(key, value);
+    }
+    this.dirtyCounts.clear();
+  }
+
+  /**
+   * Before count keys are read or deleted by their prefix, in the store: writes those held back,
+   * and forgets what was read, since what is deleted there is not seen here.
+   */
+  settleCounts() {
+    this.writeCounts();
+    this.counts.clear();
+  }
+
+  /** Writes a task key, once in a transaction. */
+  schedule(key) {
+    if (this.scheduled.has(key)) return;
+    this.scheduled.add(key);
+    this.tx.put(key, true);
+  }
+
+  /** Deletes a task key: every deletion goes through here, so that the task can be scheduled again. */
+  unschedule(key) {
+    this.scheduled.delete(key);
+    this.tx.delete(key);
   }
 
   /** Deletes an object's records: the reclaim of one object outside a suspended cluster. */
@@ -626,8 +674,9 @@ export class GcState {
     this.dirtyClusters.add(record.id);
   }
 
-  /** Writes what this state holds back: the cluster records changed. At the end of each transaction's work. */
+  /** Writes what this state holds back: the cluster records and the counts changed. At the end of each transaction's work. */
   flush() {
+    this.writeCounts();
     for (const id of this.dirtyClusters) {
       const record = this.clusters.get(id);
       if (record) this.tx.put(regionKey(id), record);
@@ -689,11 +738,13 @@ export class GcState {
 
   /** [cluster, count] of the tree edges from this cluster into others at its level. */
   treeExits(cluster) {
+    this.writeCounts();
     return this.tx.range(treeOutPrefix(cluster)).map(([key, count]) => [key.slice(treeOutPrefix(cluster).length), count]);
   }
 
   /** [cluster, count] of the tree edges into this cluster from others at its level. */
   treeEntries(cluster) {
+    this.writeCounts();
     return this.tx.range(treeInPrefix(cluster)).map(([key, count]) => [key.slice(treeInPrefix(cluster).length), count]);
   }
 
@@ -737,7 +788,7 @@ export class GcState {
   }
 
   scheduleScrub(region) {
-    this.tx.put(scrubKey(region), true);
+    this.schedule(scrubKey(region));
   }
 
   /**
@@ -771,12 +822,12 @@ export class GcState {
   }
 
   scheduleStructure(region) {
-    this.tx.put(structureKey(region), true);
+    this.schedule(structureKey(region));
   }
 
   /** Schedules a check of whether the cluster still hangs from one place (regions.js). */
   scheduleRehome(cluster) {
-    if (this.options.rehome) this.tx.put(rehomeKey(cluster), true);
+    if (this.options.rehome) this.schedule(rehomeKey(cluster));
   }
 
   /** Schedules a cluster and every cluster inside it (not their objects). */
@@ -1271,6 +1322,7 @@ export class GcState {
       explicit += count;
     }
     if (record.objects <= explicit) return false;
+    this.writeCounts();
     if (this.tx.first(treeInPrefix(cluster)) !== undefined) return false;
     return !this.isInside(this.regionOf(ROOT), cluster);
   }
@@ -1454,9 +1506,10 @@ export class GcState {
         for (const key of this.tx.keys(edgePrefix(id))) this.tx.delete(key);
         for (const key of this.tx.keys(reversePrefix(id))) this.tx.delete(key);
       }
+      this.settleCounts();
       for (const key of this.tx.keys(treeOutPrefix(id))) this.tx.delete(key);
       for (const key of this.tx.keys(treeInPrefix(id))) this.tx.delete(key);
-      this.tx.delete(structureKey(id));
+      this.unschedule(structureKey(id));
       this.deleteClusterRecord(id);
     };
     visit(cluster);

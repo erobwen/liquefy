@@ -24,9 +24,10 @@ import { GcState, STABLE } from "./GcState.js";
  *                 objects whose cut in this transaction should be held (invariant H1)
  * @param releases Set of ids whose hold should expire now
  * @param options  collector options (GcState.defaultOptions)
+ * @param gc       the transaction's GcState, if it has one already: what it has read is kept,
+ *                 and what the barrier reads and ticks is its to use afterwards
  */
-export function applyBarrier(tx, { created, added, removed, counts = [], holds = new Map(), releases = new Set() }, options = {}) {
-  const gc = new GcState(tx, options);
+export function applyBarrier(tx, { created, added, removed, counts = [], holds = new Map(), releases = new Set() }, options = {}, gc = new GcState(tx, options)) {
   gc.tick();
 
   const addedBySource = new Map();

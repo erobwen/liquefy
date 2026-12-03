@@ -64,28 +64,30 @@ the server takes to answer while it imports, verifies the originals, searches, m
 client is busy with one message, and how long a client that arrives later waits for the library
 and its first page. The clients show the library's first page, as the page does.
 
-### What it has found (2026-12-02; the verification, the search and the pages as queries 2026-12-03)
+### What it has found (2026-12-03, each size run twice)
 
 On a laptop with performance and efficiency cores, where timings vary by up to two times between
 runs.
 
 | | 1,000 pictures | 3,000 pictures |
 |---|---|---|
-| import, 25 a transaction | 1.3 s; the server answers in 19 ms (median), 58 ms at most | 5.6 s; 27 ms, 67 ms at most |
-| a new client: the library and its first page | 0.11 s, 48 kB, the longest message 6 ms to apply | 0.15 s, 48 kB, the longest message 12 ms |
-| verifying every original, in a worker client, 50 a transaction, a page of a hundred at a time | 1.7 s; the server answers in 0.9 ms (median), 28 ms at most | 4.8 s; 1.0 ms, 26 ms at most |
-| a new client searches every name, a hundred a page | the first page in 54 ms, 53 kB; 10 pages, the slowest 49 ms; the server answers in 1.2 ms (median), 32 ms at most | the first page in 63 ms, 53 kB; 30 pages, the slowest 60 ms; 1.2 ms, 33 ms at most |
-| 300 previews, 8 at once, 10 queued a transaction | 10 s; the slowest call 25 ms; the server answers in 3.6 ms (median), 97 ms at most | 11 s; 35 ms; 4.4 ms, 76 ms at most |
-| removing all, the first page at a time, which then shows the next | answered in 0.9 s; the slowest call 123 ms; the server answers in 66 ms (median) | 2.8 to 3.1 s; 130 to 170 ms; 55 to 70 ms |
-| deleting the 300 directories, 20 ms each | after 10 s; the server answers in 0.7 ms meanwhile, 26 ms at most | after 29 s; 1.3 ms, 83 ms at most |
+| import, 25 a transaction | 1.5 to 2.0 s; the server answers in 18 to 32 ms (median), 59 ms at most | 4.1 s; 15 ms, 51 ms at most |
+| a new client: the library and its first page | 0.07 s, 48 kB, the longest message 6 ms to apply | 0.06 to 0.09 s, 48 kB, the longest message 5 ms |
+| verifying every original, in a worker client, 50 a transaction, a page of a hundred at a time | 1.4 to 1.6 s; the server answers in 0.8 ms (median), 14 ms at most | 4.0 to 5.0 s; 0.8 ms, 16 ms at most |
+| a new client searches every name, a hundred a page | the first page in 31 to 47 ms, 54 kB; 10 pages, the slowest 36 ms; the server answers in 0.9 ms (median), 29 ms at most | the first page in 30 ms, 54 kB; 30 pages, the slowest 58 ms; 2.6 to 3.8 ms, 27 ms at most |
+| 300 previews, 8 at once, 10 queued a transaction | 12 s; the slowest call 17 ms; the server answers in 1.9 to 2.6 ms (median), 54 ms at most | 12 s; 22 ms; 1.5 to 3.0 ms, 100 ms at most |
+| removing all, the first page at a time, which then shows the next | answered in 0.6 s; the slowest call 105 ms; the server answers in 38 to 45 ms (median), 128 ms at most | 1.6 to 2.2 s; 116 ms; 31 to 44 ms, 137 ms at most |
+| deleting the 300 directories, 20 ms each | after 10 s; the server answers in 0.9 ms meanwhile, 41 ms at most | after 25 to 27 s; 0.8 ms, 42 ms at most |
 
-Before the library's pages were queries, a new client was sent the whole library: 0.4 s and
-0.5 MB at 1,000 pictures, 1.4 s and 1.5 MB at 3,000, computed 500 objects a turn and sent 50
-records a message. Now it is sent the page it shows, at any size of library.
+Before the library's pages were queries, a new client was sent the whole library: 0.3 s and
+0.5 MB at 1,000 pictures, 0.8 s and 1.4 MB at 3,000 (2026-12-02), computed 500 objects a turn
+and sent 50 records a message. Now it is sent the page it shows, at any size of library.
 
-Removing everything keeps others waiting longer than it did when the library was in pages,
-since each call now waits for the page to show the next hundred: the calls follow one another
-with no pause, and the server answers others in about 60 ms (median) meanwhile.
+Removing everything is what keeps others waiting longest: the calls follow one another with no
+pause, each removes a hundred pictures in one transaction and makes every client's page show the
+next hundred, and the server answers others in 30 to 45 ms (median) meanwhile. A call of a
+hundred takes the server about 50 ms, a quarter of it the commit, a fifth Aquifer's write
+barrier, and a seventh the clients' queries computed again; one of ten takes 14 ms.
 
 On 2026-12-01, at 1,000 pictures: the new client 0.3 s, the previews 16.5 s with answers in 78 ms
 (330 ms at most), removing all 3.7 s with the slowest call 770 ms.
@@ -174,7 +176,7 @@ or network:
   saves, and nine tenths of a step. After an import of 2,000 pictures the collector, with only
   region upkeep to do, ran turns of 11 to 16 ms back to back for 4 s, and the server answered in
   12 ms (median) meanwhile. The batch is atomic now, not each step in it: the collector is done
-  0.1 s after the import, and the import itself takes 2.1 s, from 3.5.
+  0.1 s after the import, and the import itself takes 2.1 s, from 3.5 (measured beside another busy process: the ratios hold, the times are high).
 - **Fixed: single waits of 80 to 160 ms while the collector worked.** A step that finished a
   check also began the reclaim: up to 200 objects checked and 200 deleted, 90 ms. And a check
   read the same cluster records again and again to tell whether a region is inside a cluster,

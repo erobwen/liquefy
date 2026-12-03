@@ -73,21 +73,19 @@ runs.
 |---|---|---|
 | import, 25 a transaction | 1.3 s; the server answers in 19 ms (median), 58 ms at most | 5.6 s; 27 ms, 67 ms at most |
 | a new client: the library and its first page | 0.11 s, 48 kB, the longest message 6 ms to apply | 0.15 s, 48 kB, the longest message 12 ms |
-| verifying every original, in a worker client, 50 a transaction, a page of a hundred at a time | 1.7 s; the server answers in 6.9 ms (median), 32 ms at most | 5.9 s; 13 ms, 32 ms at most |
+| verifying every original, in a worker client, 50 a transaction, a page of a hundred at a time | 1.7 s; the server answers in 0.9 ms (median), 28 ms at most | 4.8 s; 1.0 ms, 26 ms at most |
 | a new client searches every name, a hundred a page | the first page in 54 ms, 53 kB; 10 pages, the slowest 49 ms; the server answers in 1.2 ms (median), 32 ms at most | the first page in 63 ms, 53 kB; 30 pages, the slowest 60 ms; 1.2 ms, 33 ms at most |
-| 300 previews, 8 at once, 10 queued a transaction | 11 s; the slowest call 37 ms; the server answers in 5.8 ms (median), 39 ms at most | 12 s; 65 ms; 11 ms, 104 ms at most |
-| removing all, the first page at a time, which then shows the next | answered in 0.8 s; the slowest call 140 ms | 2.1 s; 107 ms |
+| 300 previews, 8 at once, 10 queued a transaction | 10 s; the slowest call 25 ms; the server answers in 3.6 ms (median), 97 ms at most | 11 s; 35 ms; 4.4 ms, 76 ms at most |
+| removing all, the first page at a time, which then shows the next | answered in 0.9 s; the slowest call 123 ms; the server answers in 66 ms (median) | 2.8 to 3.1 s; 130 to 170 ms; 55 to 70 ms |
 | deleting the 300 directories, 20 ms each | after 10 s; the server answers in 0.7 ms meanwhile, 26 ms at most | after 29 s; 1.3 ms, 83 ms at most |
 
 Before the library's pages were queries, a new client was sent the whole library: 0.4 s and
 0.5 MB at 1,000 pictures, 1.4 s and 1.5 MB at 3,000, computed 500 objects a turn and sent 50
 records a message. Now it is sent the page it shows, at any size of library.
 
-What keeps the server from answering during the verification is the collector, not the
-verification: for some seconds after an import, Aquifer's collector takes the import's garbage, in
-slices of 10 to 25 ms, in LMDB transactions of its own. Measured 15 s after an import of 2,000
-pictures, when it is done, the server answers in 1.1 ms (median) during the verification; right
-after it, in 7.8 ms. It used to be hidden by the new client, which took a second.
+Removing everything keeps others waiting longer than it did when the library was in pages,
+since each call now waits for the page to show the next hundred: the calls follow one another
+with no pause, and the server answers others in about 60 ms (median) meanwhile.
 
 On 2026-12-01, at 1,000 pictures: the new client 0.3 s, the previews 16.5 s with answers in 78 ms
 (330 ms at most), removing all 3.7 s with the slowest call 770 ms.
@@ -168,8 +166,15 @@ or network:
   faster (2026-12-02; this said otherwise before). There were 7,000 commits in a run at 1,000
   pictures, half of them the collector's steps and its reading of its backlog in a transaction
   of its own. It reads the backlog without one now, and the steps of a turn share a commit
-  (Aquifer's `store.batch()`, child transactions of LMDB's): 2,400 are left, most of them
-  tombstones released one at a time in the background, and jobs' transactions.
+  (Aquifer's `store.batch()`): 2,400 are left, most of them tombstones released one at a time
+  in the background, and jobs' transactions.
+- **Fixed: the collector kept the server busy for seconds after an import** (2026-12-03). The
+  steps of a batch were each a child transaction of LMDB's, for the batch to undo one alone; a
+  child transaction costs 1.2 ms however little it writes, more than the commit the batch
+  saves, and nine tenths of a step. After an import of 2,000 pictures the collector, with only
+  region upkeep to do, ran turns of 11 to 16 ms back to back for 4 s, and the server answered in
+  12 ms (median) meanwhile. The batch is atomic now, not each step in it: the collector is done
+  0.1 s after the import, and the import itself takes 2.1 s, from 3.5.
 - **Fixed: single waits of 80 to 160 ms while the collector worked.** A step that finished a
   check also began the reclaim: up to 200 objects checked and 200 deleted, 90 ms. And a check
   read the same cluster records again and again to tell whether a region is inside a cluster,

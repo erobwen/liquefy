@@ -28,7 +28,9 @@ export class Collector {
    *                   against the committed state.
    * @param onReclaimed optional hook, called after a step that reclaimed objects has
    *                   committed, with their ids, before anything else can run. The layer
-   *                   above uses it to forget them: what is called here is final.
+   *                   above uses it to forget them: what is called here is final. In a batch
+   *                   of a store whose batch is atomic, the steps commit with the batch, and
+   *                   it is called once the batch has.
    * @param options    collector options (GcState.defaultOptions)
    */
   constructor(store, { onReclaim, onReclaimed, isHeld = null, pinHeld = null, isPinnedIn = () => false, options = {} } = {}) {
@@ -42,6 +44,7 @@ export class Collector {
     this.deferralCohort = null; // { group, cohort }: the cohort that the last step's due cuts started
     this.isPinnedIn = isPinnedIn;
     this.reclaimedInStep = [];
+    this.reclaimedInBatch = null; // what the steps of an atomic batch reclaimed, until it commits
     this.options = options;
     this.lastCohort = null;
     /** What the last step did, for tools such as the visualizer: { kind, ... }, or null. */
@@ -88,7 +91,21 @@ export class Collector {
     // it has passed.
     let steps = 0;
     let idle = false;
-    const batch = typeof(this.store.batch) === "function" ? (fn) => this.store.batch(fn) : (fn) => fn();
+    const atomic = this.store.batchIsAtomic === true;
+    const batch = typeof(this.store.batch) !== "function" ? (fn) => fn() : (fn) => {
+      // A batch that is atomic commits its steps at its end, or none of them: what they reclaimed
+      // is final only then.
+      if (!atomic) return this.store.batch(fn);
+      this.reclaimedInBatch = [];
+      let reclaimed;
+      try {
+        this.store.batch(fn);
+        reclaimed = this.reclaimedInBatch;
+      } finally {
+        this.reclaimedInBatch = null;
+      }
+      if (reclaimed.length > 0) this.onReclaimed?.(reclaimed);
+    };
     while (steps < maxSteps && !idle) {
       if (this.pinRequests.length > 0) {
         this.step({ flush });
@@ -156,7 +173,9 @@ export class Collector {
     }
     const reclaimed = this.reclaimedInStep;
     this.reclaimedInStep = [];
-    if (reclaimed.length > 0) this.onReclaimed?.(reclaimed);
+    if (reclaimed.length === 0) return worked;
+    if (this.reclaimedInBatch !== null) this.reclaimedInBatch.push(...reclaimed);
+    else this.onReclaimed?.(reclaimed);
     return worked;
   }
 

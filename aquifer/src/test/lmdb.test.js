@@ -97,20 +97,30 @@ describe("A database on LMDB", () => {
     });
     assert.equal(store.db.transactions - before, 1);
     assert.equal(store.keys("t/").length, 10);
-    // A transaction that throws is undone; the rest of the batch is kept.
-    store.batch(() => {
+    // A transaction that throws aborts the whole batch, even when what it threw is caught: its
+    // transactions are not child transactions of LMDB's, which would cost more than the commit.
+    assert.throws(() => store.batch(() => {
       store.transaction((tx) => tx.put("u/1", { i: 1 }));
       assert.throws(() => store.transaction((tx) => { tx.put("u/2", { i: 2 }); throw new Error("refused"); }), /refused/);
       store.transaction((tx) => tx.put("u/3", { i: 3 }));
-    });
-    assert.deepEqual(store.keys("u/"), ["u/1", "u/3"]);
+    }), /the batch is aborted/);
+    assert.deepEqual(store.keys("u/"), []);
+    assert.throws(() => store.batch(() => store.transaction(() => { throw new Error("refused"); })), /refused/);
+    store.batch(() => store.transaction((tx) => tx.put("u/4", { i: 4 })));
+    assert.deepEqual(store.keys("u/"), ["u/4"], "a batch after one that was aborted");
     assert.throws(() => store.read((view) => view.put("v/1", {})), /writes nothing/);
     assert.equal(store.read((view) => view.keys("t/").length), 10);
   });
 
-  it("runs the collector's steps of a turn in one commit", () => {
+  it("runs the collector's steps of a turn in one commit, and reports what they reclaimed once it is made", () => {
     const store = open();
-    const db = new Database({ store, options });
+    const reported = [];
+    const onReclaimed = (ids) => {
+      assert.equal(store.batchTransaction, null, "after the batch has committed");
+      for (const id of ids) assert.equal(store.get(id), undefined);
+      reported.push(...ids);
+    };
+    const db = new Database({ store, options, onReclaimed });
     db.transaction((tx) => {
       const items = [];
       for (let i = 0; i < 30; i++) items.push(ref(tx.create({ i })));
@@ -124,5 +134,6 @@ describe("A database on LMDB", () => {
     assert.ok(commits < steps, steps + " steps in " + commits + " commits");
     assert.deepEqual(checkIntegrity(store, { quiescent: true }), []);
     assert.equal(db.collector.backlog().cohorts, 0);
+    assert.equal(reported.length, 31, "the list and its items");
   });
 });

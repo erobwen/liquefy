@@ -36,6 +36,8 @@ export class LmdbStore {
     // written without it are still read.
     this.db = open({ path, sharedStructuresKey: Symbol.for("structures"), ...options });
     this.batchTransaction = null; // the write transaction that batch() shares, while one runs
+    this.batchFailed = false; // a transaction in the batch threw: the batch is aborted
+    this.batchIsAtomic = true; // see batch()
     this.inTransaction = false;
     this.observers = [];
     this.writes = null;
@@ -114,18 +116,25 @@ export class LmdbStore {
    * Runs `fn()`, in which every `transaction()` shares one LMDB write transaction, committed
    * once at the end: for many small transactions in a row, such as the collector's steps in one
    * turn, each of which would otherwise pay for a commit of its own (about 0.7 ms here, measured
-   * 2026-12-02, where the steps' own work was a third of that). Each transaction in a batch is
-   * a child transaction of LMDB's: atomic on its own, so that one that throws is undone, and
-   * the rest of the batch kept.
+   * 2026-12-02, where the steps' own work was a third of that).
+   *
+   * The batch is atomic, not each transaction in it: one that throws aborts the whole batch,
+   * even if `fn` catches what it threw, and the error is rethrown. A child transaction of LMDB's
+   * would undo one alone, but costs about 1.2 ms however little it writes (measured 2026-12-03,
+   * on Windows), which is more than the commit that the batch saves.
    */
   batch(fn) {
     if (this.batchTransaction !== null || this.inTransaction) return fn();
     return this.db.transactionSync(() => {
       this.batchTransaction = new Transaction(this);
+      this.batchFailed = false;
       try {
-        return fn();
+        const value = fn();
+        if (this.batchFailed) throw new Error("A transaction in a batch threw: the batch is aborted.");
+        return value;
       } finally {
         this.batchTransaction = null;
+        this.batchFailed = false;
       }
     });
   }
@@ -153,11 +162,18 @@ export class LmdbStore {
     }
   }
 
+  /** A transaction in a batch: its writes go into the batch's transaction (see batch()). */
   transactionInBatch(fn) {
     this.inTransaction = true;
     this.writes = this.observers.length > 0 ? new Map() : null;
     try {
-      const result = this.db.transactionSync(() => fn(this.batchTransaction)); // a child transaction
+      let result;
+      try {
+        result = fn(this.batchTransaction);
+      } catch (error) {
+        this.batchFailed = true; // what it wrote cannot be undone alone
+        throw error;
+      }
       if (this.writes !== null) {
         const writes = [...this.writes];
         for (const observer of this.observers) observer.commit?.(writes);

@@ -11,7 +11,7 @@
 import { Component } from "@liquefy/cascade.component";
 import { div, span, h1, img, select, option, input, text } from "@liquefy/cascade.dom";
 import { button } from "@liquefy/cascade.ui";
-import { store, transport, ui, Picture, signIn, signOut, togglePage, showDetail, toggleSelected, selectedNodes, clearSelection, withSelected } from "./state.js";
+import { store, transport, ui, Picture, signIn, signOut, togglePage, showDetail, toggleSelected, selectedNodes, clearSelection, withSelected, typeSearch, searchPages, turnPage } from "./state.js";
 import { loading, isLoaded, spinner, placeholder } from "./loading.js";
 import { FORMATS, OPERATIONS } from "../shared/classes.js";
 
@@ -133,6 +133,12 @@ function toolbar(library) {
   );
   return div(
     { style: { display: "flex", alignItems: "center", gap: "10px", padding: "8px 20px", background: "#f8f9fa", borderBottom: "1px solid #dde1e6", flexWrap: "wrap" } },
+    input({
+      type: "search", placeholder: "Search by name", value: ui.searchText,
+      oninput: (event) => typeSearch(event.target.value),
+      style: { font: "inherit", padding: "3px 8px", width: "160px", border: "1px solid #ced4da", borderRadius: "4px" },
+    }),
+    span({ style: { width: "1px", height: "22px", background: "#dde1e6" } }),
     button(text("Import originals"), () => store.session.importOriginals()),
     importJob ? jobBadge(importJob) : null,
     button(text("Verify originals"), () => store.session.verify()),
@@ -219,6 +225,31 @@ class PageView extends Component {
   }
 }
 
+/**
+ * A search's results: the pictures whose names begin with what was typed, in order of their
+ * names, a page at a time. They are a live query's items: a picture renamed, imported or removed
+ * meanwhile comes and goes as it happens, in every tab.
+ */
+function searchResults(query) {
+  return loading(query, () => {
+    const pages = searchPages(query);
+    const items = [...query.items];
+    return div(
+      { style: { display: "flex", flexDirection: "column", gap: "8px" } },
+      div(
+        { style: { display: "flex", alignItems: "center", gap: "10px", fontSize: "13px" } },
+        span({ style: { fontWeight: 600 } }, text("Named “" + ui.searchText.trim() + "…”")),
+        span({ style: { color: "#868e96" } }, text(items.length === 0 ? "nothing" : items.length + (pages.next || pages.previous ? " on this page" : ""))),
+        pages.previous ? button(text("‹ Previous"), () => turnPage(false)) : null,
+        pages.next ? button(text("Next ›"), () => turnPage(true)) : null,
+        query.error ? span({ style: { color: colours.failed } }, text(query.error)) : null,
+      ),
+      div({ style: { display: "flex", flexWrap: "wrap", gap: "8px" } },
+        ...items.map((picture) => new PictureTile({ key: "found-" + idOf(picture), picture }))),
+    );
+  }, { height: 64 });
+}
+
 /** A node in the detail panel, with what was converted from it, below. */
 class NodeView extends Component {
   setProperties({ node, depth = 0 }) {
@@ -277,8 +308,12 @@ export class App extends Component {
           { style: { display: "flex", flex: "1 1 auto", minHeight: 0 } },
           div(
             { style: { flex: "1 1 auto", overflowY: "auto", padding: "12px 20px" } },
-            library.pages.length === 0 ? div({ style: { color: "#868e96", padding: "20px 0" } }, text("No pictures yet: import the originals.")) : null,
-            ...[...library.pages].map((page) => new PageView({ key: "page-" + idOf(page), page })),
+            ...(ui.query !== null
+              ? [searchResults(ui.query)]
+              : [
+                library.pages.length === 0 ? div({ style: { color: "#868e96", padding: "20px 0" } }, text("No pictures yet: import the originals.")) : null,
+                ...[...library.pages].map((page) => new PageView({ key: "page-" + idOf(page), page })),
+              ]),
           ),
           ui.detail
             ? div(

@@ -1,6 +1,6 @@
 # Queries
 
-*Specification, draft, 2026-12-03. Part of [Fountain](../README.md): the second half of phase 2 of [the whitepaper's roadmap](../whitepaper.md), live queries delivered as ordered selections (sections 5.5 and 5.6). The first half, indexes whose keys are kept by persistent repeaters, is Deepwell's, and is built: [its indexes](../../deepwell/documents/indexes.md). Implemented in `src/queries.js`, with `well.addFlushStep` and `index.entries` in Deepwell; tested in `src/test/queries.test.js`. The test bed (section 5) is not built yet.*
+*Specification, draft, 2026-12-03. Part of [Fountain](../README.md): the second half of phase 2 of [the whitepaper's roadmap](../whitepaper.md), live queries delivered as ordered selections (sections 5.5 and 5.6). The first half, indexes whose keys are kept by persistent repeaters, is Deepwell's, and is built: [its indexes](../../deepwell/documents/indexes.md). Implemented in `src/queries.js`, with `well.addFlushStep` and `index.entries` in Deepwell; tested in `src/test/queries.test.js`. The test bed (section 5) is built: the picture library's search.*
 
 A client asks the server a question, such as "the fifty newest pictures" or "the pictures whose names begin with *har*", and gets an answer that stays true: a list, in order, that changes as the data does, the change arriving with the commit that caused it. Nothing here is a mechanism of its own. A query reads a range of an index, an index is made of ordinary objects (indexes.md section 4), so what a query read is known like any other read (observation.md O1), and the result is a volatile object that the client subscribes to like any other (selections.md).
 
@@ -25,7 +25,7 @@ class AppSession extends Session {
         return this.fountain.query(this, root.picturesByDate, { reverse: true, limit });
     }
     picturesNamed(prefix) {
-        return this.fountain.query(this, root.picturesByName, { from: prefix, before: prefix + "￿", limit: 100 },
+        return this.fountain.query(this, root.picturesByName, { from: prefix, before: prefix + "\uffff", limit: 100 },
             { filter: (picture) => !picture.broken });
     }
 }
@@ -35,7 +35,7 @@ const query = await store.session.newestPictures(50);
 store.subscribe(query, "query");
 query.items;                                      // the result, in order: a shared array
 query.more;                                       // whether the range has more than the limit
-query.after = query.end;                          // the next page: computed again on the server
+query.pageAfter = query.end;                      // the next page: computed again on the server
 ```
 
 `fountain.query(target, index, range, { filter, keys, scan })` makes a query for a session, computes it, gives the session the query (user model S1), and returns it. `filter(member)` is a function of server code, kept in memory; `keys: true` sends the keys of the result too; `scan` is the most entries one computation examines (Q4).
@@ -51,6 +51,7 @@ What a client sees of a query:
 | `more` | Whether the range has members after the last of `items` that would be in the result. |
 | `start`, `end` | Cursors: the entries of the first and the last item, `{ key, sequence }`, to page from (Q7). Null when `items` is empty. |
 | `from`, `to`, `after`, `before`, `limit`, `reverse` | The range. The client of its session may write them (Q7). |
+| `pageAfter`, `pageBefore` | Cursors to page by, within the range: the page after an entry, or the page before one. The client may write them (Q7). |
 | `stale` | Whether the index has stale members (indexes.md D3): the result may be behind. |
 | `error` | The message of what the computation threw, or null (Q9). |
 
@@ -79,7 +80,7 @@ The index and the filter are not fields of the query: the client knows the query
 **Q6. A query is delivered as a selection.** The client knows the query when the session method returns it. The built-in selector `"query"` selects the query and its items; an application selects more with a rule for `"Fountain.Query"` in a selector of its own (for example the thumbnails of the items). What a client holds of the result is what any selection gives: the members are sent whole when they join, as changes after, and leave when they leave (observation.md D2 to D4).
 *Verified by:* a test of a client over the protocol, which receives the query and its items, a write that moves a member as one commit, and pages by writing the range; and the fuzzer of Q10, which checks that the session holds every item. The protocol's convergence simulator does not make queries yet.
 
-**Q7. A client pages by writing the range.** The client of its session may write the range's fields, and no other, of a query it holds. Each is checked: a key, a cursor or null for the bounds, an integer from 1 to the query's `maxLimit` (100 by default) for `limit`, a boolean for `reverse`. The query is computed again in that transaction (Q2: the range is a read). A cursor narrows: `after` is used in place of `from`, and `before` in place of `to`. `query.after = query.end` gives the next page, also among members of the same key. `before` with neither `after` nor `from` gives the page that ends there: `query.before = query.start; query.after = null` gives the page before.
+**Q7. A client pages by writing the range.** The client of its session may write the range's fields, and no other, of a query it holds. Each is checked: a key, a cursor or null for the bounds, an integer from 1 to the query's `maxLimit` (100 by default) for `limit`, a boolean for `reverse`. The query is computed again in that transaction (Q2: the range is a read). A client pages by the cursors, which leave the range's bounds as they are: `query.pageAfter = query.end` gives the next page, also among members of the same key; `query.pageBefore = query.start; query.pageAfter = null` gives the page before, read from the other end and given in the query's order, and `more` then says whether there is more before it. A cursor replaces the bound on its side, `from` or `after` for the next page of a query in index order, and the range's other bound still holds. Bounds may also be cursors.
 *Maintained by:* the query's `canWrite`, and a check of the range when it is written. *Verified by:* a test that pages through an index with many members of the same key, and finds each once.
 
 **Q8. A query lives while it is held.** A query is computed until no subscription of its session that started from it is left, after one has, or until the session ends, or has no connection left; then it is stopped, and its reads are forgotten. A query that a session method returned and that no subscription has held yet is computed until then. Like every volatile object, a query does not outlive the connection: after reconnecting, a client asks for it again (section 6).
@@ -105,7 +106,11 @@ From the client store: `Fountain.Query` as a built-in class, like `Fountain.Job`
 
 # 5. The test bed
 
-The picture library: an index of its pictures by name, and a search box that shows the pictures whose names begin with what is typed, a hundred at a time, with a next page. Renaming a picture moves it in every client that shows the search, in the commit that renamed it, and a picture imported meanwhile appears where it belongs. The library's own selection, which sends every picture to every client today, can then become the search: a client that shows a hundred pictures holds a hundred.
+The picture library ([its README](../../fountain.pictures/README.md)): an index of its pictures by name, `PicturesByName` in `server.js`, built at startup if the database has none and kept by the import and the removal; a session method `search(text)` that returns a query of the names beginning with the text, a hundred a page; a selector `"search"` that selects the query's items and their thumbnails; and a search box, with a previous and a next page, that the client searches again from after reconnecting. Renaming a picture moves it in every client that shows the search, in the commit that renamed it, and a picture imported meanwhile appears where it belongs.
+
+*Verified by:* the picture library's tests, against a running server with a client over a WebSocket: a rename that moves a picture into the results and out again, a removal, a released subscription that stops the query, and paging through every picture and back. Its bench measures a client that pages through every name: at 3,000 pictures the first page comes in 63 ms and 53 kB, where the whole library takes 1.4 s and 1.5 MB.
+
+The library's own selection still sends every picture to every client. It can become the search, so that a client that shows a hundred pictures holds a hundred, once the pages of the library are queries too.
 
 ---
 

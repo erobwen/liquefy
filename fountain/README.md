@@ -99,7 +99,7 @@ and no client waits for the disk.
 method to return: a range of an index, filtered and limited, whose `items` are kept in
 order as the data changes, computed again in the transaction that changes what it read, so
 that clients receive the change and the new order together. A client subscribes to it with
-the selector `"query"`, and pages by writing its range: `query.after = query.end`
+the selector `"query"`, and pages by writing its cursors: `query.pageAfter = query.end`
 ([queries](documents/queries.md)).
 
 Work that takes time is a job: a session method queues it with

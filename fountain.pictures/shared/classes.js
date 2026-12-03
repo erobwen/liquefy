@@ -16,7 +16,7 @@
  */
 
 /** The code version: a deploy that changes the browser's code changes it. */
-export const CODE = "2";
+export const CODE = "3";
 
 export const FORMATS = ["bmp", "ppm", "pgm"];
 export const OPERATIONS = ["none", "gray", "invert", "sepia", "half"];

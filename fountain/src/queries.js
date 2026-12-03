@@ -15,8 +15,11 @@
 
 import { Synchronized, synchronized, model, world, compareKeys } from "@liquefy/deepwell";
 
-/** The range fields of a query, which the client of its session may write (Q7). */
-export const RANGE_FIELDS = ["from", "to", "after", "before", "limit", "reverse"];
+/**
+ * The fields of a query that the client of its session may write (Q7): the range, and the
+ * cursors it pages by, which leave the range's bounds as they are.
+ */
+export const RANGE_FIELDS = ["from", "to", "after", "before", "limit", "reverse", "pageAfter", "pageBefore"];
 
 const ALL = Symbol("all fields");
 
@@ -39,6 +42,8 @@ export class Query extends Synchronized {
     this.before = null;
     this.limit = 50;
     this.reverse = false;
+    this.pageAfter = null; // a cursor: the page that begins after that entry, in the query's order
+    this.pageBefore = null; // a cursor: the page that ends before that entry (when pageAfter is null)
     this.items = synchronized([]);
     this.keys = null; // with `keys: true`, the key of each item, a frozen array
     this.more = false; // whether the range has more after the last item
@@ -61,6 +66,7 @@ export class Query extends Synchronized {
 function validRangeValue(field, value, maxLimit) {
   if (field === "limit") return Number.isInteger(value) && value >= 1 && value <= maxLimit;
   if (field === "reverse") return value === true || value === false;
+  if (field === "pageAfter" || field === "pageBefore") return value === null || isCursor(value);
   return value === null || isKeyLike(value) || isCursor(value);
 }
 
@@ -166,20 +172,32 @@ export class Queries {
   /**
    * The result of Q1: the members of the range that the filter accepts and the user may read, in
    * order, the first `limit`, read in chunks until one more is found, or `scan` entries have been
-   * examined (Q4). With `before` and neither `after` nor `from`, the page that ends there: the
-   * last `limit` before it, read from the end, and given in order.
+   * examined (Q4). With `pageAfter`, the page that begins after that entry; with `pageBefore`,
+   * the page that ends before it: the last `limit` before it, read from the other end, and
+   * given in the query's order. The range's own bounds still hold.
    */
   result(definition) {
     const { query, index, filter, session } = definition;
     const limit = query.limit;
     const scan = definition.scan === null ? 10 * limit : definition.scan;
     const range = {};
-    // A cursor narrows: `after` is used in place of `from`, `before` in place of `to`.
-    if (query.after !== null) range.after = query.after;
-    else if (query.from !== null) range.from = query.from;
-    if (query.before !== null) range.before = query.before;
-    else if (query.to !== null) range.to = query.to;
-    const backwards = query.before !== null && query.after === null && query.from === null;
+    for (const field of ["from", "to", "after", "before"]) if (query[field] !== null) range[field] = query[field];
+    // A bound that a cursor replaces: the low one when reading in index order, the high one otherwise.
+    const bound = (low, cursor) => {
+      if (low) {
+        delete range.from;
+        range.after = cursor;
+      } else {
+        delete range.to;
+        range.before = cursor;
+      }
+    };
+    let backwards = false;
+    if (query.pageAfter !== null) bound(!query.reverse, query.pageAfter);
+    else if (query.pageBefore !== null) {
+      bound(query.reverse, query.pageBefore);
+      backwards = true;
+    }
     const reverse = backwards ? !query.reverse : query.reverse;
     const accepted = [];
     let examined = 0;

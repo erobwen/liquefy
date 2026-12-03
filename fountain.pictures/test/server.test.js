@@ -230,4 +230,62 @@ describe("the picture library", function () {
     assert.ok(verification.checked > 0 && verification.checked < verification.total, "stopped part way: " + verification.checked);
     assert.deepEqual(client.store.errors, []);
   });
+
+  /** Searches, and waits until the query and its items have arrived. */
+  async function searched(text) {
+    const query = await client.store.session.search(text);
+    let arrived = false;
+    const subscription = client.store.subscribe(query, "search", () => { arrived = true; });
+    await until(() => arrived, "the search");
+    return { query, subscription };
+  }
+  const byName = (a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0);
+  const loaded = (object) => client.store.world.meta(object).sync.loaded === "loaded";
+
+  it("searches by name, live: a renamed picture moves into the results, in every client", async function () {
+    const { query, subscription } = await searched("ha");
+    const expected = () => pictures().filter((picture) => picture.name.toLowerCase().startsWith("ha")).sort(byName).map((picture) => picture.name);
+    assert.ok(expected().length >= 5, "the example has something to find");
+    assert.deepEqual([...query.items].map((picture) => picture.name), expected());
+    assert.ok([...query.items].every(loaded), "the results arrive with the query");
+    // A rename, by this client: the picture moves into the results, where its name belongs.
+    const renamed = named("meadow-00001");
+    client.store.world.transaction(() => { renamed.name = "Hazel"; });
+    await until(() => [...query.items].includes(renamed), "the renamed picture in the results");
+    assert.deepEqual([...query.items].map((picture) => picture.name), expected());
+    // And out again.
+    client.store.world.transaction(() => { renamed.name = "meadow-00001"; });
+    await until(() => ![...query.items].includes(renamed), "the renamed picture to leave");
+    // A picture that is removed leaves the results.
+    const gone = query.items[0];
+    await client.store.session.remove(gone);
+    await until(() => ![...query.items].includes(gone), "the removed picture to leave");
+    assert.deepEqual([...query.items].map((picture) => picture.name), expected());
+    // Let go: the server stops the query.
+    const serverQuery = server.fountain.objectFor(client.store.model.identityOf(query));
+    subscription.release();
+    await until(() => !server.fountain.queries.isLive(serverQuery), "the query to stop");
+    assert.deepEqual(client.store.errors, []);
+  });
+
+  it("pages through every picture, a hundred at a time, forwards and back", async function () {
+    const all = pictures().sort(byName).map((picture) => picture.name);
+    assert.ok(all.length > 100);
+    const whole = await client.store.session.search("");
+    assert.equal(whole.constructor, client.store.Query);
+    let arrived = false;
+    const paged = client.store.subscribe(whole, "search", () => { arrived = true; });
+    await until(() => arrived, "the first page");
+    assert.deepEqual([...whole.items].map((picture) => picture.name), all.slice(0, 100));
+    assert.equal(whole.more, true);
+    client.store.world.transaction(() => { whole.pageAfter = whole.end; });
+    await until(() => whole.items.length === all.length - 100 && loaded(whole.items[0]), "the second page");
+    assert.deepEqual([...whole.items].map((picture) => picture.name), all.slice(100));
+    assert.equal(whole.more, false);
+    client.store.world.transaction(() => { whole.pageBefore = whole.start; whole.pageAfter = null; });
+    await until(() => whole.items.length === 100 && whole.items[0].name === all[0], "the first page again");
+    paged.release();
+    assert.deepEqual(client.store.errors, []);
+    assert.equal(server.well.root.picturesByName.size, server.well.root.library.stats.pictures, "every picture, and nothing else, is indexed");
+  });
 });

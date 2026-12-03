@@ -57,6 +57,8 @@ export const ui = observable({
   detail: null,
   format: "ppm",
   operation: "gray",
+  searchText: "", // what is typed in the search box
+  query: null, // the search's live query, while there is a search (Fountain's queries.md)
 });
 
 const idOf = (object) => store.model.localIdOf(object);
@@ -122,6 +124,67 @@ export function withSelected(method, ...first) {
   return store.session[method](...first, ...nodes);
 }
 
+// The search: a live query on the server, subscribed to while it is shown. Each change of the text
+// asks for a new one, and lets the last go; a page is a write of its cursors, which the server
+// answers by computing it again.
+let searchSubscription = null;
+let searchSession = null; // the session the query belongs to: a new one, after reconnecting, needs a new query
+let searchCount = 0;
+let searchTimer = null;
+
+/** Searches for what is typed, a moment after the typing stops. */
+export function typeSearch(text) {
+  ui.searchText = text;
+  if (searchTimer !== null) clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    searchTimer = null;
+    search(text);
+  }, 150);
+}
+
+export async function search(text) {
+  const count = ++searchCount;
+  if (searchSubscription !== null) searchSubscription.release(); // the server stops the query
+  searchSubscription = null;
+  if (text.trim() === "" || store.session === null || store.session.user === null) {
+    ui.query = null;
+    return;
+  }
+  const session = store.session;
+  const query = await session.search(text);
+  const subscription = store.subscribe(query, "search");
+  if (count !== searchCount) {
+    subscription.release(); // a later search came first
+    return;
+  }
+  searchSubscription = subscription;
+  searchSession = session;
+  ui.query = query;
+}
+
+/** Whether the search has a page after the one shown, and one before. */
+export function searchPages(query) {
+  return {
+    next: query.pageBefore !== null ? true : query.more,
+    previous: query.pageBefore !== null ? query.more : query.pageAfter !== null,
+  };
+}
+
+/** Shows the next page of the search, or the one before: the server computes it again. */
+export function turnPage(forward) {
+  const query = ui.query;
+  if (query === null) return;
+  store.world.transaction(() => {
+    if (forward) {
+      query.pageAfter = query.end;
+      query.pageBefore = null;
+    } else {
+      query.pageBefore = query.start;
+      query.pageAfter = null;
+    }
+  });
+}
+
 // Once signed in: subscribe to the library, once. Done after the repeater, since it writes.
 let subscribed = null;
 ensure(() => {
@@ -130,6 +193,8 @@ ensure(() => {
   const home = session ? session.home : null;
   queueMicrotask(() => {
     if (user && home && subscribed === null) subscribed = store.subscribe(home, "library");
+    // A query does not outlive its connection (queries.md Q8): after reconnecting, search again.
+    if (user && ui.query !== null && session !== searchSession) search(ui.searchText);
     if (!user && subscribed !== null) {
       subscribed = null; // signing out ends the subscriptions
       pageSubscriptions.clear();
@@ -137,6 +202,9 @@ ensure(() => {
       clearSelection();
       detailSubscription = null;
       ui.detail = null;
+      searchSubscription = null;
+      ui.query = null;
+      ui.searchText = "";
     }
   });
 });

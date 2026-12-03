@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { MemoryStore } from "@liquefy/aquifer";
 import { LmdbStore } from "@liquefy/aquifer/src/store/LmdbStore.js";
-import { open, registerClasses, Synchronized, synchronized } from "@liquefy/deepwell";
+import { open, registerClasses, Synchronized, synchronized, Index } from "@liquefy/deepwell";
 import { fileRoot } from "@liquefy/deepwell/files";
 import { createFountain, Session, Job, runProcess, RemoteError } from "@liquefy/fountain";
 import { serveWebSockets } from "@liquefy/fountain/websocket";
@@ -36,6 +36,19 @@ const VERIFIER = join(here, "workers", "verifier.js");
 const classes = defineClasses({ Synchronized, synchronized });
 registerClasses(classes);
 const { PicturesLibrary: Library, PicturesPage: Page, PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail, PicturesVerification: Verification } = classes;
+
+/**
+ * The pictures by name, without regard to case: what the search reads (Fountain's queries.md).
+ * The server's only: it is at the root, which no client holds. A rename moves a picture in it,
+ * in the transaction that renamed it (Deepwell's indexes.md T1).
+ */
+class PicturesByName extends Index {
+  keyOf(picture) { return picture.name.toLowerCase(); }
+}
+registerClasses({ PicturesByName });
+
+/** How many pictures a page of a search shows. */
+export const SEARCH_PAGE = 100;
 
 export const USERS = ["ann", "ben", "cy"];
 export const PASSWORD = "pictures";
@@ -106,6 +119,19 @@ class PicturesSession extends Session {
     return true;
   }
 
+  /**
+   * The pictures whose names begin with `text`, without regard to case, a hundred at a time: a
+   * live query (Fountain's queries.md), which the client subscribes to with the selector
+   * "search", and pages by writing its cursors. Renamed, imported and removed pictures come and
+   * go as it happens. An empty text is every picture, by name.
+   */
+  search(text) {
+    signedInOnly(this);
+    const prefix = String(text ?? "").trim().toLowerCase();
+    const range = prefix === "" ? { limit: SEARCH_PAGE } : { from: prefix, before: prefix + "\uffff", limit: SEARCH_PAGE };
+    return this.fountain.query(this, this.fountain.well.root.picturesByName, range, { maxLimit: SEARCH_PAGE });
+  }
+
   /** Converts each node to a format, with an operation: a new conversion under it, at once, and a job that fills it in. */
   convert(format, operation, ...nodes) {
     signedInOnly(this);
@@ -139,7 +165,10 @@ class PicturesSession extends Session {
       const at = list === null ? -1 : list.indexOf(node);
       if (at === -1) continue;
       list.splice(at, 1);
-      if (node instanceof Picture) this.library.stats.pictures--;
+      if (node instanceof Picture) {
+        this.library.stats.pictures--;
+        this.fountain.well.root.picturesByName.delete(node); // an index holds its members (Deepwell's indexes.md M3)
+      }
       removed++;
     }
     return removed;
@@ -246,6 +275,7 @@ function handlersFor(fountain) {
             picture.broken = each.broken === true;
             picture.work = files.directory(picture.name);
             page.pictures.push(picture);
+            fountain.well.root.picturesByName.add(picture);
           }
           library.imported += found.length;
           library.stats.pictures += found.length;
@@ -339,6 +369,11 @@ export async function startServer({ port = 5191, vite = true, data = null, origi
   const fountain = createFountain({ well, Session: PicturesSession, superUser: { name: "admin", password: PASSWORD }, code: CODE });
   contexts.set(fountain, { files, originals, delay, verifyDelay });
   for (const [name, rules] of Object.entries(selectors)) fountain.registerSelector(name, rules);
+  // A search: the query's pictures, with their jobs and thumbnails, which the results show.
+  fountain.registerSelector("search", {
+    "Fountain.Query": (query, selection) => selection.add(...query.items),
+    PicturesPicture: (picture, selection) => selection.add(picture.job, picture.thumbnail),
+  });
 
   if (well.root.library === undefined) {
     const admin = fountain.sessionFor(fountain.superUser);
@@ -346,6 +381,14 @@ export async function startServer({ port = 5191, vite = true, data = null, origi
     well.atomic(() => { well.root.library = new Library("Pictures"); });
   }
   const library = well.root.library;
+  if (!well.root.picturesByName) {
+    // A library from before the search: its pictures are indexed once, as the server starts.
+    well.atomic(() => {
+      const byName = new PicturesByName();
+      for (const page of library.pages) for (const picture of page.pictures) byName.add(picture);
+      well.root.picturesByName = byName;
+    });
+  }
   if (!library.verifier) {
     // The user the verifier signs in as: one no one signs in as with a password, made for the
     // work, with the rights it needs (Fountain's workers.md, W1).

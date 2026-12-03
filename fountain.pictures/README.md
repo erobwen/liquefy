@@ -17,7 +17,10 @@ and convert a conversion further. Open a second tab as someone else: it shows th
 happens. Remove pictures: they are gone at once, in every tab, and their files go in the
 background. Verify the originals: a worker client, a process of its own, reads and decodes every
 one, and marks the pictures whose original is missing, unreadable or changed, while every tab
-watches the count grow. Change or delete a file in `originals` and verify again.
+watches the count grow. Change or delete a file in `originals` and verify again. Type in the search
+box: the pictures whose names begin with what you typed, a hundred a page, from a live query on the
+server. Rename a picture in another tab, and it moves into the results, or out of them, as it is
+renamed.
 
 The database is on LMDB, in `data`; remove the directory to start over. `DELAY` makes each
 conversion take at least that many milliseconds (300 by default), `CONCURRENCY` sets how many run
@@ -29,8 +32,10 @@ at once (4), and `VERIFY_DELAY` makes the verifier wait between batches, to watc
   pictures, pictures and conversions (both nodes, each owning a work directory), thumbnails, and
   the counts every client shows. And the selectors: the library, a page's thumbnails, and one
   node with everything converted from it.
-- `server.js` - the session's methods, each answered at once (import, verify, preview, convert,
-  remove, drop a preview, cancel), and the job handlers that do the work with the converter.
+- `server.js` - the session's methods, each answered at once (import, verify, search, preview,
+  convert, remove, drop a preview, cancel), the job handlers that do the work with the converter,
+  and the index of the pictures by name, which the search reads as a live query
+  ([Fountain's queries](../fountain/documents/queries.md)).
 - `workers/verifier.js` - the verifier: a worker client ([Fountain's worker clients](../fountain/documents/workers.md)),
   started by the verify job, signed in as the library's verifier user, which may write only what
   it finds out about the originals.
@@ -51,11 +56,11 @@ npm run bench -w @liquefy/fountain.pictures -- --pictures=1000 --previews=300
 ```
 
 runs the server in a process of its own, on LMDB, and measures from other connections how long
-the server takes to answer while it imports, verifies the originals, makes previews and removes everything, how long a
+the server takes to answer while it imports, verifies the originals, searches, makes previews and removes everything, how long a
 client is busy with one message, and how long a client that arrives later waits for the whole
 library.
 
-### What it has found (2026-12-02; the verification 2026-12-03)
+### What it has found (2026-12-02; the verification and the search 2026-12-03)
 
 On a laptop with performance and efficiency cores, where timings vary by up to two times between
 runs.
@@ -65,12 +70,16 @@ runs.
 | import, 25 a transaction | 1.3 s; the server answers in 19 ms (median), 58 ms at most | 5.6 s; 27 ms, 67 ms at most |
 | a new client: the whole library, computed 500 objects a turn and sent 50 records a message | 0.3 s, 0.5 MB, the longest message 11 ms to apply; the server answers in 3.1 ms (median), 61 ms at most | 0.8 s, 1.4 MB, the longest message 11 ms; 3.1 ms, 75 ms at most |
 | verifying every original, in a worker client, 50 a transaction | 1.3 s; the server answers in 0.8 ms (median), 16 ms at most | 3.8 s; 0.9 ms, 12 ms at most |
+| a new client searches every name, a hundred a page | the first page in 54 ms, 53 kB; 10 pages, the slowest 49 ms; the server answers in 1.2 ms (median), 32 ms at most | the first page in 63 ms, 53 kB; 30 pages, the slowest 60 ms; 1.2 ms, 33 ms at most |
 | 300 previews, 8 at once, 10 queued a transaction | 11 s; the slowest call 37 ms; the server answers in 5.8 ms (median), 39 ms at most | 12 s; 65 ms; 11 ms, 104 ms at most |
 | removing all, 100 at a time | answered in 0.13 s; the slowest call 28 ms | 0.9 s; 62 ms |
 | deleting the 300 directories, 20 ms each | after 10 s; the server answers in 0.7 ms meanwhile, 26 ms at most | after 29 s; 1.3 ms, 83 ms at most |
 
 On 2026-12-01, at 1,000 pictures: the new client 0.3 s, the previews 16.5 s with answers in 78 ms
 (330 ms at most), removing all 3.7 s with the slowest call 770 ms.
+
+A search costs a page, not the library: at 3,000 pictures its first page comes in a twentieth of
+the time, and a thirtieth of the bytes, of the whole library.
 
 The verification's reading and decoding, done on the server's thread, would take 2.4 s of it at
 3,000 pictures, 86 ms for each batch of 50; in the worker, it keeps no one waiting.
@@ -187,5 +196,6 @@ npm test -w @liquefy/fountain.pictures
 ```
 
 imports, previews, converts, chains conversions, fails on a broken picture, removes, lets a
-preview go, and verifies the originals in a worker client, finds those missing or changed, and
-stops it when its job is cancelled, against a running server, with a client over a WebSocket.
+preview go, verifies the originals in a worker client, finds those missing or changed, and
+stops it when its job is cancelled, searches by name as the names change, and pages through every
+picture, against a running server, with a client over a WebSocket.

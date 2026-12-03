@@ -6,7 +6,7 @@
  *
  *   node bench.js [--pictures=1000] [--previews=500] [--concurrency=8] [--removeDelay=20]
  *
- * It measures, while it imports, verifies the originals, makes previews, and removes everything:
+ * It measures, while it imports, verifies the originals, searches, makes previews, and removes everything:
  *   - how long the server takes to answer, from a connection that pings it all the while: the
  *     time a click would wait (median, 95th percentile, longest);
  *   - how long a client is busy applying one message from the server: the longest is how long
@@ -190,6 +190,32 @@ try {
   await ann.store.session.verify();
   await until(() => ann.library.verification && ann.library.verification.job && ann.library.verification.job.state === "done", "the verification");
   row("verify", { time: ms(performance.now() - begun), checked: ann.library.verification.checked, "server answers": latency(ping.take()), "clients' longest message": ms(Math.max(ann.busy.longest, ben.busy.longest)) });
+
+  // A search through every picture by name, a hundred a page, by a client that arrives now:
+  // what it waits for the first page, and for each page after, while the server answers others.
+  ping.start();
+  const cy = await client(server.url, "cy");
+  begun = performance.now();
+  const search = await cy.store.session.search("");
+  let found = false;
+  const searching = cy.store.subscribe(search, "search", () => { found = true; });
+  await until(() => found, "the search");
+  const firstPage = performance.now() - begun;
+  const firstBytes = cy.busy.bytes;
+  let slowestPage = 0;
+  let turned = 0;
+  while (search.more) {
+    const before = performance.now();
+    const end = search.end;
+    const start = search.start;
+    cy.store.world.transaction(() => { search.pageAfter = end; });
+    await until(() => search.start !== null && search.start.sequence !== start.sequence && [...search.items].every((picture) => cy.store.world.meta(picture).sync.loaded === "loaded"), "a page");
+    slowestPage = Math.max(slowestPage, performance.now() - before);
+    turned++;
+  }
+  searching.release();
+  row("search, a new client", { "first page": ms(firstPage), size: (firstBytes / 1e3).toFixed(0) + " kB", pages: turned + 1, "slowest page": ms(slowestPage), "server answers": latency(ping.take()) });
+  cy.transport.close();
 
   // Previews of the first pictures, with both clients watching.
   const wanted = ann.library.pages.flatMap((page) => [...page.pictures]).slice(0, options.previews);

@@ -153,13 +153,39 @@ describe("queries (queries.md)", function () {
     world.fountain.subscribe(world.session, query, "query"); // a client writes only what it holds
     const seen = [...names(query.items)];
     while (query.more) {
-      world.fountain.as(world.session, () => { query.after = query.end; });
+      world.fountain.as(world.session, () => { query.pageAfter = query.end; });
       seen.push(...names(query.items));
     }
     assert.deepEqual(seen, names(world.root.byRank.members()), "each item once, in order");
     // Back: the page that ends before the first item.
-    world.fountain.as(world.session, () => { query.before = query.start; query.after = null; });
+    world.fountain.as(world.session, () => { query.pageBefore = query.start; query.pageAfter = null; });
     assert.deepEqual(names(query.items), names(world.root.byRank.members()).slice(15, 20));
+    // Within bounds, back and forth: the cursors leave the range's own bounds as they are.
+    const bounded = world.fountain.call(world.session, "between", [1, 2, 4]); // items 7 to 20
+    world.fountain.subscribe(world.session, bounded, "query");
+    const inRange = names(world.root.byRank.members()).slice(7, 21);
+    const page = (cursor) => world.fountain.as(world.session, () => {
+      if (cursor === "next") { bounded.pageAfter = bounded.end; bounded.pageBefore = null; }
+      else { bounded.pageBefore = bounded.start; bounded.pageAfter = null; }
+    });
+    assert.deepEqual(names(bounded.items), inRange.slice(0, 4));
+    page("next");
+    page("next");
+    assert.deepEqual(names(bounded.items), inRange.slice(8, 12));
+    page("back");
+    assert.deepEqual(names(bounded.items), inRange.slice(4, 8));
+    page("next");
+    page("next");
+    assert.deepEqual(names(bounded.items), inRange.slice(12, 14), "the last page, within the upper bound");
+    assert.equal(bounded.more, false);
+    // A reversed query pages from the end.
+    const reversed = world.fountain.query(world.session, world.root.byRank, { limit: 6, reverse: true });
+    world.fountain.subscribe(world.session, reversed, "query");
+    const backwardsAll = names(world.root.byRank.members()).reverse();
+    world.fountain.as(world.session, () => { reversed.pageAfter = reversed.end; });
+    assert.deepEqual(names(reversed.items), backwardsAll.slice(6, 12));
+    world.fountain.as(world.session, () => { reversed.pageBefore = reversed.start; reversed.pageAfter = null; });
+    assert.deepEqual(names(reversed.items), backwardsAll.slice(0, 6));
     // What may not be written: other fields, a limit above the largest, another session's query.
     assert.throws(() => world.fountain.as(world.session, () => { query.more = false; }), /may not write/);
     assert.throws(() => world.fountain.as(world.session, () => { query.limit = 1000; }), /may not write/);
@@ -220,7 +246,7 @@ describe("queries (queries.md)", function () {
     assert.equal(client.commits.length, commitsBefore + 1, "one delivery");
     assert.deepEqual(itemsOf(), ["item8", "item0", "item1"]);
     // The client pages, by writing the range.
-    client.transaction((tx) => tx.set(queryId, { after: client.objects.get(queryId).end }));
+    client.transaction((tx) => tx.set(queryId, { pageAfter: client.objects.get(queryId).end }));
     pump([channel]);
     assert.deepEqual(itemsOf(), ["item2", "item3", "item4"]);
     assert.deepEqual(client.refusals, []);
@@ -247,7 +273,7 @@ describe("queries (queries.md)", function () {
       for (let i = 0; i < 4; i++) makeQuery();
       const expected = ({ query, filtered }) => {
         const members = world.root.items.filter((item) => world.root.byRank.has(item))
-          .filter((item) => (query.after !== null ? (item.rank > query.after.key || (item.rank === query.after.key && order.get(item) > query.after.sequence)) : query.from === null || item.rank >= query.from))
+          .filter((item) => (query.pageAfter !== null ? (item.rank > query.pageAfter.key || (item.rank === query.pageAfter.key && order.get(item) > query.pageAfter.sequence)) : query.from === null || item.rank >= query.from))
           .filter((item) => !filtered || item.name.length % 2 === 0)
           .filter((item) => item.owner === null || item.owner === world.ann)
           .sort((a, b) => a.rank - b.rank || order.get(a) - order.get(b));
@@ -274,8 +300,8 @@ describe("queries (queries.md)", function () {
         if (choice >= 0.8 && choice < 0.9) {
           const { query } = queries[Math.floor(next() * queries.length)];
           world.fountain.as(world.session, () => {
-            if (query.end !== null && next() < 0.7) query.after = query.end;
-            else { query.after = null; query.limit = 1 + Math.floor(next() * 8); }
+            if (query.end !== null && next() < 0.7) query.pageAfter = query.end;
+            else { query.pageAfter = null; query.limit = 1 + Math.floor(next() * 8); }
           });
         } else if (choice >= 0.9 && next() < 0.3) {
           makeQuery();

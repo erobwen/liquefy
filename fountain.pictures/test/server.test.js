@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClientStore } from "@liquefy/fountain/client";
 import { connectWebSocket } from "@liquefy/fountain/client/websocket";
-import { startServer, PASSWORD } from "../server.js";
+import { synchronized } from "@liquefy/deepwell";
+import { startServer, PASSWORD, PicturesPage } from "../server.js";
 import { defineClasses, CODE } from "../shared/classes.js";
 import { generateOriginals } from "../converter/generate.js";
 import { generate, writeImage } from "../converter/images.js";
@@ -38,25 +39,48 @@ describe("the picture library", function () {
     store.subscribe(store.session.home, "library", () => { arrived = true; });
     await until(() => arrived, "the library's selection");
     client = { store, transport, library: store.session.home };
+    // The library's first page, which the client holds while the tests run; a second, for the
+    // pictures after it, is asked for once they are imported.
+    client.pages = [await shown(() => store.session.browse())];
   });
 
   after(async function () {
+    for (const page of client.pages) page.subscription.release();
     client.transport.close();
     await server.close();
     rmSync(base, { recursive: true, force: true });
   });
 
-  const pictures = () => client.library.pages.flatMap((page) => [...page.pictures]);
+  /** Asks for a query, subscribes to it, and waits until it and its items have arrived. */
+  async function shown(ask, store = client.store) {
+    const query = await ask();
+    let arrived = false;
+    const subscription = store.subscribe(query, "pictures", () => { arrived = true; });
+    await until(() => arrived, "the query");
+    return { query, subscription };
+  }
+  const loaded = (object) => client.store.world.meta(object).sync.loaded === "loaded";
+  /** The pictures the client holds: those of the pages it shows, in the order of the library. */
+  const pictures = () => [...new Set(client.pages.flatMap((page) => [...page.query.items]))];
   const named = (name) => pictures().find((picture) => picture.name === name);
+  const serverNamed = (name) => server.well.root.pictures.members({}).find((picture) => picture.name === name);
 
-  it("imports the originals, a page at a time, and every client sees them arrive", async function () {
+  it("imports the originals, and every client sees them arrive on the page that shows them", async function () {
     const counts = [];
     client.store.world.repeat(() => counts.push(client.library.stats.pictures));
+    const first = client.pages[0].query;
+    assert.deepEqual([...first.items], [], "an empty library");
     assert.equal(await client.store.session.importOriginals(), true);
-    await until(() => client.library.stats.pictures === 120 && pictures().length === 120, "the import");
-    assert.equal(client.library.pages.length, 2);
-    assert.equal(client.library.pages[0].pictures.length, 100);
-    assert.ok(counts.includes(100) && counts.at(-1) === 120, "the count grew as pages were added: " + counts.join(","));
+    await until(() => client.library.stats.pictures === 120 && first.items.length === 100 && first.items.every(loaded), "the import");
+    assert.equal(first.more, true);
+    assert.deepEqual([...first.items].map((picture) => picture.original), server.well.root.pictures.members({ limit: 100 }).map((picture) => picture.original), "in the order of the originals");
+    const second = await shown(() => client.store.session.browse());
+    client.pages.push(second);
+    client.store.world.transaction(() => { second.query.pageAfter = first.end; });
+    await until(() => second.query.items.length === 20 && second.query.items.every(loaded), "the second page");
+    assert.equal(second.query.more, false);
+    assert.equal(pictures().length, 120);
+    assert.ok(counts.includes(100) && counts.at(-1) === 120, "the count grew as pictures were added: " + counts.join(","));
     await until(() => client.library.importJob.state === "done", "the import job to end");
     const broken = named("valley-00099");
     assert.equal(broken.broken, true);
@@ -67,7 +91,7 @@ describe("the picture library", function () {
   });
 
   it("queues many previews a few at a time, the rest by a job, and none twice", async function () {
-    const many = [...client.library.pages[0].pictures].slice(10, 45);
+    const many = [...client.pages[0].query.items].slice(10, 45);
     const jobs = new Map(); // picture → the preview jobs it was given
     client.store.world.repeat(() => {
       for (const picture of many) {
@@ -87,22 +111,38 @@ describe("the picture library", function () {
     assert.ok(many.every((picture) => jobs.get(picture).size === 1), "each picture had one preview job");
   });
 
-  it("makes previews, and a page's thumbnails arrive when the page is subscribed to", async function () {
-    const first = client.library.pages[0];
-    const three = [...first.pictures].slice(0, 3);
+  it("makes previews, whose thumbnails arrive with the page that shows them", async function () {
+    const three = [...client.pages[0].query.items].slice(0, 3);
     assert.equal(await client.store.session.preview(...three), 3);
     assert.ok(three.every((picture) => picture.job.state === "queued" || picture.job.state === "running"), "at once: queued");
-    await until(() => three.every((picture) => picture.job.state === "done"), "the previews");
-    assert.ok(three[0].thumbnail !== null);
-    assert.equal(client.store.world.meta(three[0].thumbnail).sync.loaded, "unloaded", "not loaded until the page is shown");
-    let shown = false;
-    const subscription = client.store.subscribe(first, "thumbnails", () => { shown = true; });
-    await until(() => shown, "the page's thumbnails");
+    await until(() => three.every((picture) => picture.job.state === "done" && picture.thumbnail && loaded(picture.thumbnail)), "the previews");
     const thumbnail = three[0].thumbnail;
-    assert.equal(client.store.world.meta(thumbnail).sync.loaded, "loaded");
     assert.ok(thumbnail.data instanceof Uint8Array && thumbnail.data[0] === 0x42 && thumbnail.data[1] === 0x4d, "a BMP");
     assert.ok(thumbnail.width <= 32 && thumbnail.height <= 32);
-    subscription.release();
+  });
+
+  it("gives a client the page it shows, and no more of the library", async function () {
+    const store = createClientStore({ code: CODE });
+    store.registerClasses(defineClasses(store));
+    const transport = connectWebSocket(store, "ws://127.0.0.1:" + server.port + "/fountain", { minDelay: 20 });
+    await until(() => store.session !== null, "ben's session");
+    store.token = await store.session.signIn("ben", PASSWORD);
+    await until(() => store.session.home, "ben's library");
+    const session = server.fountain.sessionsOf(server.fountain.accountNamed("ben").user)[0];
+    const view = [...server.fountain.views].find((each) => each.session === session && each.connection !== null); // its connection's
+    const heldPictures = () => [...server.fountain.clientView(view).keys()].map((id) => server.fountain.objectFor(id)).filter((object) => server.well.root.pictures.has(object));
+    await new Promise((resolve) => store.subscribe(store.session.home, "library", resolve));
+    assert.deepEqual(heldPictures(), [], "the library's selection holds none of its pictures");
+    const page = await shown(() => store.session.browse(), store);
+    assert.equal(heldPictures().length, 100, "the first page");
+    const end = page.query.end;
+    store.world.transaction(() => { page.query.pageAfter = end; });
+    await until(() => page.query.items.length === 20, "the second page");
+    await until(() => heldPictures().length === 20, "the first page let go");
+    page.subscription.release();
+    await until(() => heldPictures().length === 0, "nothing, once it is not shown");
+    assert.deepEqual(store.errors, []);
+    transport.close();
   });
 
   it("converts at once into a new conversion, which fills in, and can be converted further", async function () {
@@ -123,7 +163,7 @@ describe("the picture library", function () {
     const second = conversion.conversions[0];
     await until(() => second.job && second.job.state === "done", "the second conversion");
     assert.equal(second.width, Math.max(1, picture.width >> 1));
-    const serverPicture = server.well.root.library.pages[0].pictures.find((each) => each.name === "lantern-00002");
+    const serverPicture = serverNamed("lantern-00002");
     const secondDirectory = server.files.pathOf(serverPicture.conversions[0].conversions[0].work);
     assert.ok(secondDirectory.startsWith(server.files.pathOf(serverPicture.conversions[0].work)));
     assert.ok(existsSync(join(secondDirectory, "result.bmp")));
@@ -144,7 +184,7 @@ describe("the picture library", function () {
 
   it("removes at once, and deletes what was removed in the background", async function () {
     const picture = named("lantern-00002");
-    const serverPicture = server.well.root.library.pages[0].pictures.find((each) => each.name === "lantern-00002");
+    const serverPicture = serverNamed("lantern-00002");
     const work = server.files.pathOf(serverPicture.work);
     assert.ok(existsSync(work));
     const others = readdirSync(server.files.root).length;
@@ -158,8 +198,8 @@ describe("the picture library", function () {
   });
 
   it("lets a preview go, and keeps the picture", async function () {
-    const picture = client.library.pages[0].pictures[0]; // previewed above
-    const serverPicture = server.well.root.library.pages[0].pictures[0];
+    const picture = pictures()[0]; // previewed above
+    const serverPicture = serverNamed(picture.name);
     const preview = server.files.pathOf(serverPicture.preview);
     assert.ok(existsSync(join(preview, "full.bmp")));
     await client.store.session.dropPreview(picture);
@@ -231,16 +271,8 @@ describe("the picture library", function () {
     assert.deepEqual(client.store.errors, []);
   });
 
-  /** Searches, and waits until the query and its items have arrived. */
-  async function searched(text) {
-    const query = await client.store.session.search(text);
-    let arrived = false;
-    const subscription = client.store.subscribe(query, "search", () => { arrived = true; });
-    await until(() => arrived, "the search");
-    return { query, subscription };
-  }
+  const searched = (text) => shown(() => client.store.session.search(text));
   const byName = (a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0);
-  const loaded = (object) => client.store.world.meta(object).sync.loaded === "loaded";
 
   it("searches by name, live: a renamed picture moves into the results, in every client", async function () {
     const { query, subscription } = await searched("ha");
@@ -274,7 +306,7 @@ describe("the picture library", function () {
     const whole = await client.store.session.search("");
     assert.equal(whole.constructor, client.store.Query);
     let arrived = false;
-    const paged = client.store.subscribe(whole, "search", () => { arrived = true; });
+    const paged = client.store.subscribe(whole, "pictures", () => { arrived = true; });
     await until(() => arrived, "the first page");
     assert.deepEqual([...whole.items].map((picture) => picture.name), all.slice(0, 100));
     assert.equal(whole.more, true);
@@ -287,5 +319,53 @@ describe("the picture library", function () {
     paged.release();
     assert.deepEqual(client.store.errors, []);
     assert.equal(server.well.root.picturesByName.size, server.well.root.library.stats.pictures, "every picture, and nothing else, is indexed");
+    assert.equal(server.well.root.pictures.size, server.well.root.library.stats.pictures);
+  });
+});
+
+describe("a picture library from before its pages were queries", function () {
+  this.timeout(60000);
+
+  it("is migrated as the server starts: its pictures indexed, its pages let go", async function () {
+    const base = mkdtempSync(join(tmpdir(), "pictures-migrate-"));
+    const options = { port: 0, vite: false, data: join(base, "data"), originals: join(base, "originals") };
+    generateOriginals(options.originals, 30);
+    try {
+      let server = await startServer(options);
+      const ann = () => server.fountain.sessionFor(server.fountain.accountNamed("ann").user);
+      server.fountain.call(ann(), "importOriginals");
+      await until(() => server.well.root.library.importJob.state === "done", "the import");
+      // The library as it was kept before: its pictures in a page, and no indexes.
+      const { well } = server;
+      const names = well.root.pictures.members({}).map((picture) => picture.name);
+      well.atomic(() => {
+        const library = well.root.library;
+        const page = new PicturesPage();
+        page.number = 1;
+        page.library = library;
+        page.pictures = synchronized([]);
+        for (const picture of well.root.pictures.members({})) {
+          picture.page = page;
+          delete picture.library;
+          page.pictures.push(picture);
+        }
+        library.pages = synchronized([page]);
+        delete well.root.pictures;
+        delete well.root.picturesByName;
+      });
+      await server.close();
+
+      server = await startServer(options);
+      const root = server.well.root;
+      assert.equal(root.library.pages, undefined, "the pages are let go");
+      assert.deepEqual(root.pictures.members({}).map((picture) => picture.name), names, "in the order of the originals");
+      assert.equal(root.picturesByName.size, 30);
+      assert.ok(root.pictures.members({}).every((picture) => picture.library === root.library && picture.page === undefined));
+      const query = server.fountain.call(ann(), "browse");
+      assert.equal(query.items.length, 30);
+      await server.close();
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

@@ -35,20 +35,32 @@ const VERIFIER = join(here, "workers", "verifier.js");
 
 const classes = defineClasses({ Synchronized, synchronized });
 registerClasses(classes);
-const { PicturesLibrary: Library, PicturesPage: Page, PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail, PicturesVerification: Verification } = classes;
+const { PicturesLibrary: Library, PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail, PicturesVerification: Verification } = classes;
 
 /**
- * The pictures by name, without regard to case: what the search reads (Fountain's queries.md).
- * The server's only: it is at the root, which no client holds. A rename moves a picture in it,
- * in the transaction that renamed it (Deepwell's indexes.md T1).
+ * The library's pictures, in the order of their originals' names, which is the order they are
+ * imported in: what holds them (Deepwell's indexes.md M3), and what the library's pages read
+ * (Fountain's queries.md). The server's only: it is at the root, which no client holds.
+ */
+class PicturesByOriginal extends Index {
+  keyOf(picture) { return picture.original; }
+}
+
+/**
+ * The pictures by name, without regard to case: what the search reads. A rename moves a picture
+ * in it, in the transaction that renamed it (Deepwell's indexes.md T1).
  */
 class PicturesByName extends Index {
   keyOf(picture) { return picture.name.toLowerCase(); }
 }
-registerClasses({ PicturesByName });
+registerClasses({ PicturesByOriginal, PicturesByName });
 
-/** How many pictures a page of a search shows. */
-export const SEARCH_PAGE = 100;
+/**
+ * A page of up to a hundred pictures, as libraries kept them before their pages were queries:
+ * registered so that such a library can be read, once, as the server starts, and migrated.
+ */
+export class PicturesPage extends Synchronized {}
+registerClasses({ PicturesPage });
 
 export const USERS = ["ann", "ben", "cy"];
 export const PASSWORD = "pictures";
@@ -120,16 +132,25 @@ class PicturesSession extends Session {
   }
 
   /**
+   * The library's pictures, in the order they were imported, a hundred at a time: a live query,
+   * which the client subscribes to with the selector "pictures", and pages by writing its
+   * cursors. Imported and removed pictures come and go as it happens.
+   */
+  browse() {
+    signedInOnly(this);
+    return this.fountain.query(this, this.fountain.well.root.pictures, { limit: PAGE_SIZE }, { maxLimit: PAGE_SIZE });
+  }
+
+  /**
    * The pictures whose names begin with `text`, without regard to case, a hundred at a time: a
-   * live query (Fountain's queries.md), which the client subscribes to with the selector
-   * "search", and pages by writing its cursors. Renamed, imported and removed pictures come and
+   * live query, which the client subscribes to with the selector "pictures", and pages by writing its cursors. Renamed, imported and removed pictures come and
    * go as it happens. An empty text is every picture, by name.
    */
   search(text) {
     signedInOnly(this);
     const prefix = String(text ?? "").trim().toLowerCase();
-    const range = prefix === "" ? { limit: SEARCH_PAGE } : { from: prefix, before: prefix + "\uffff", limit: SEARCH_PAGE };
-    return this.fountain.query(this, this.fountain.well.root.picturesByName, range, { maxLimit: SEARCH_PAGE });
+    const range = prefix === "" ? { limit: PAGE_SIZE } : { from: prefix, before: prefix + "\uffff", limit: PAGE_SIZE };
+    return this.fountain.query(this, this.fountain.well.root.picturesByName, range, { maxLimit: PAGE_SIZE });
   }
 
   /** Converts each node to a format, with an operation: a new conversion under it, at once, and a job that fills it in. */
@@ -156,19 +177,22 @@ class PicturesSession extends Session {
   /**
    * Removes pictures and conversions: each is taken out of where it is, and that is all. What it
    * owned, its conversions, thumbnails and directories, goes in the background (guide, section 2.1).
+   * A picture is where its indexes are, which hold their members (Deepwell's indexes.md M3).
    */
   remove(...nodes) {
     signedInOnly(this);
+    const root = this.fountain.well.root;
     let removed = 0;
     for (const node of nodes) {
-      const list = node instanceof Picture ? node.page.pictures : node instanceof Conversion ? node.source.conversions : null;
-      const at = list === null ? -1 : list.indexOf(node);
-      if (at === -1) continue;
-      list.splice(at, 1);
       if (node instanceof Picture) {
+        if (!root.pictures.delete(node)) continue;
+        root.picturesByName.delete(node);
         this.library.stats.pictures--;
-        this.fountain.well.root.picturesByName.delete(node); // an index holds its members (Deepwell's indexes.md M3)
-      }
+      } else if (node instanceof Conversion) {
+        const at = node.source.conversions.indexOf(node);
+        if (at === -1) continue;
+        node.source.conversions.splice(at, 1);
+      } else continue;
       removed++;
     }
     return removed;
@@ -246,7 +270,7 @@ function handlersFor(fountain) {
 
   return {
     /**
-     * Adds the originals not yet imported, in order of their names, a quarter of a page at a time:
+     * Adds the originals not yet imported, in order of their names, 25 at a time:
      * each a transaction of its own, with a pause between, so that clients are answered between
      * them (guide, section 2.7).
      */
@@ -264,17 +288,12 @@ function handlersFor(fountain) {
         });
         update(() => {
           for (const each of found) {
-            let page = library.pages[library.pages.length - 1];
-            if (page === undefined || page.pictures.length >= PAGE_SIZE) {
-              page = new Page(library.pages.length + 1, library);
-              library.pages.push(page);
-            }
-            const picture = new Picture(each.name.replace(/\.[^.]+$/, ""), each.name, page, each.format);
+            const picture = new Picture(each.name.replace(/\.[^.]+$/, ""), each.name, library, each.format);
             picture.width = each.width ?? null;
             picture.height = each.height ?? null;
             picture.broken = each.broken === true;
             picture.work = files.directory(picture.name);
-            page.pictures.push(picture);
+            fountain.well.root.pictures.add(picture);
             fountain.well.root.picturesByName.add(picture);
           }
           library.imported += found.length;
@@ -295,7 +314,7 @@ function handlersFor(fountain) {
         const batch = nodes.slice(at, at + PREVIEW_BATCH);
         update(() => {
           for (const picture of batch) {
-            if (busy(picture) || !picture.page.pictures.includes(picture)) continue;
+            if (busy(picture) || !fountain.well.root.pictures.has(picture)) continue;
             queuePreview(fountain, picture);
           }
           job.progress = Math.min(1, (at + batch.length) / nodes.length);
@@ -369,11 +388,6 @@ export async function startServer({ port = 5191, vite = true, data = null, origi
   const fountain = createFountain({ well, Session: PicturesSession, superUser: { name: "admin", password: PASSWORD }, code: CODE });
   contexts.set(fountain, { files, originals, delay, verifyDelay });
   for (const [name, rules] of Object.entries(selectors)) fountain.registerSelector(name, rules);
-  // A search: the query's pictures, with their jobs and thumbnails, which the results show.
-  fountain.registerSelector("search", {
-    "Fountain.Query": (query, selection) => selection.add(...query.items),
-    PicturesPicture: (picture, selection) => selection.add(picture.job, picture.thumbnail),
-  });
 
   if (well.root.library === undefined) {
     const admin = fountain.sessionFor(fountain.superUser);
@@ -381,11 +395,22 @@ export async function startServer({ port = 5191, vite = true, data = null, origi
     well.atomic(() => { well.root.library = new Library("Pictures"); });
   }
   const library = well.root.library;
-  if (!well.root.picturesByName) {
-    // A library from before the search: its pictures are indexed once, as the server starts.
+  if (!well.root.pictures) {
+    // A library from before its pages were queries: its pictures, in pages of a hundred, are
+    // indexed once, as the server starts, and the pages let go.
     well.atomic(() => {
-      const byName = new PicturesByName();
-      for (const page of library.pages) for (const picture of page.pictures) byName.add(picture);
+      const inOrder = new PicturesByOriginal();
+      const byName = well.root.picturesByName || new PicturesByName();
+      for (const page of library.pages || []) {
+        for (const picture of page.pictures) {
+          picture.library = library;
+          delete picture.page;
+          inOrder.add(picture);
+          byName.add(picture); // false for one indexed already
+        }
+      }
+      delete library.pages;
+      well.root.pictures = inOrder;
       well.root.picturesByName = byName;
     });
   }
@@ -398,7 +423,6 @@ export async function startServer({ port = 5191, vite = true, data = null, origi
     well.atomic(() => {
       library.verifier = verifier;
       if (library.verification === undefined) library.verification = null;
-      for (const page of library.pages) if (!page.library) page.library = library; // pages from before verification
     });
   }
 

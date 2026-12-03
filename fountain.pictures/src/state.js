@@ -48,17 +48,17 @@ export const { PicturesPicture: Picture, PicturesConversion: Conversion } = clas
 export const transport = connectWebSocket(store, (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/fountain");
 
 /**
- * What only this page knows: which pages are open, which nodes are selected, which one is shown
- * in detail, and the format and operation chosen for converting. Never shared, never stored.
+ * What only this page knows: which nodes are selected, which one is shown in detail, the format
+ * and operation chosen for converting, and what is searched for. Never shared, never stored.
  */
 export const ui = observable({
-  open: observable({}), // a page's local id → true
   selected: observable({}), // a node's local id → the node
   detail: null,
   format: "ppm",
   operation: "gray",
   searchText: "", // what is typed in the search box
-  query: null, // the search's live query, while there is a search (Fountain's queries.md)
+  query: null, // the pictures shown: a live query, of the library or of a search (Fountain's queries.md)
+  page: 1, // which page of it, as counted here
 });
 
 const idOf = (object) => store.model.localIdOf(object);
@@ -75,22 +75,6 @@ export async function signOut() {
   await store.session.signOut();
   store.token = null;
   keep("pictures-token", null);
-}
-
-// A page's thumbnails are subscribed to while it is open, and let go when it is closed.
-const pageSubscriptions = new Map(); // page → subscription
-
-export function togglePage(page) {
-  const id = idOf(page);
-  if (ui.open[id]) {
-    delete ui.open[id];
-    const subscription = pageSubscriptions.get(page);
-    pageSubscriptions.delete(page);
-    if (subscription) subscription.release();
-  } else {
-    ui.open[id] = true;
-    pageSubscriptions.set(page, store.subscribe(page, "thumbnails"));
-  }
 }
 
 // The node shown in detail is subscribed to with everything converted from it.
@@ -124,12 +108,14 @@ export function withSelected(method, ...first) {
   return store.session[method](...first, ...nodes);
 }
 
-// The search: a live query on the server, subscribed to while it is shown. Each change of the text
-// asks for a new one, and lets the last go; a page is a write of its cursors, which the server
-// answers by computing it again.
-let searchSubscription = null;
-let searchSession = null; // the session the query belongs to: a new one, after reconnecting, needs a new query
-let searchCount = 0;
+// The pictures shown: a live query on the server, of the library in the order it was imported,
+// or of the pictures named what is typed, a hundred at a time, subscribed to while it is shown.
+// The client holds the page it shows, and nothing more. Each change of the text asks for a new
+// query, and lets the last go; a page is a write of its cursors, which the server answers by
+// computing it again.
+let shownSubscription = null;
+let shownSession = null; // the session the query belongs to: a new one, after reconnecting, needs a new query
+let shownCount = 0;
 let searchTimer = null;
 
 /** Searches for what is typed, a moment after the typing stops. */
@@ -138,42 +124,45 @@ export function typeSearch(text) {
   if (searchTimer !== null) clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
     searchTimer = null;
-    search(text);
+    show(text);
   }, 150);
 }
 
-export async function search(text) {
-  const count = ++searchCount;
-  if (searchSubscription !== null) searchSubscription.release(); // the server stops the query
-  searchSubscription = null;
-  if (text.trim() === "" || store.session === null || store.session.user === null) {
+/** Shows the first page of the pictures named `text`, or of the library if it is empty. */
+export async function show(text) {
+  const count = ++shownCount;
+  if (shownSubscription !== null) shownSubscription.release(); // the server stops the query
+  shownSubscription = null;
+  const session = store.session;
+  shownSession = session;
+  if (session === null || session.user === null) {
     ui.query = null;
     return;
   }
-  const session = store.session;
-  const query = await session.search(text);
-  const subscription = store.subscribe(query, "search");
-  if (count !== searchCount) {
+  const query = await (text.trim() === "" ? session.browse() : session.search(text));
+  const subscription = store.subscribe(query, "pictures");
+  if (count !== shownCount) {
     subscription.release(); // a later search came first
     return;
   }
-  searchSubscription = subscription;
-  searchSession = session;
+  shownSubscription = subscription;
   ui.query = query;
+  ui.page = 1;
 }
 
-/** Whether the search has a page after the one shown, and one before. */
-export function searchPages(query) {
+/** Whether there is a page after the one shown, and one before. */
+export function pageTurns(query) {
   return {
     next: query.pageBefore !== null ? true : query.more,
     previous: query.pageBefore !== null ? query.more : query.pageAfter !== null,
   };
 }
 
-/** Shows the next page of the search, or the one before: the server computes it again. */
+/** Shows the next page, or the one before: the server computes it again. */
 export function turnPage(forward) {
   const query = ui.query;
   if (query === null) return;
+  ui.page = Math.max(1, ui.page + (forward ? 1 : -1));
   store.world.transaction(() => {
     if (forward) {
       query.pageAfter = query.end;
@@ -185,7 +174,8 @@ export function turnPage(forward) {
   });
 }
 
-// Once signed in: subscribe to the library, once. Done after the repeater, since it writes.
+// Once signed in: subscribe to the library, once, and show its first page. Done after the
+// repeater, since it writes.
 let subscribed = null;
 ensure(() => {
   const session = store.session;
@@ -193,16 +183,15 @@ ensure(() => {
   const home = session ? session.home : null;
   queueMicrotask(() => {
     if (user && home && subscribed === null) subscribed = store.subscribe(home, "library");
-    // A query does not outlive its connection (queries.md Q8): after reconnecting, search again.
-    if (user && ui.query !== null && session !== searchSession) search(ui.searchText);
+    // A query does not outlive its connection (queries.md Q8): after reconnecting, ask again.
+    if (user && home && session !== shownSession) show(ui.searchText);
     if (!user && subscribed !== null) {
       subscribed = null; // signing out ends the subscriptions
-      pageSubscriptions.clear();
-      for (const id of Object.keys(ui.open)) delete ui.open[id];
       clearSelection();
       detailSubscription = null;
       ui.detail = null;
-      searchSubscription = null;
+      shownSubscription = null;
+      shownSession = null;
       ui.query = null;
       ui.searchText = "";
     }

@@ -5,8 +5,9 @@
  *   server:  registerClasses(defineClasses({ Synchronized, synchronized }))
  *   browser: store.registerClasses(defineClasses(store))
  *
- * A library holds pages of up to a hundred pictures each, so that no array is long (guide,
- * section 2.4). A picture and a conversion are both nodes: each owns a work directory, may have
+ * A library's pictures are kept by two indexes on the server, in the order of their originals'
+ * names and by name, which no client holds: a client sees them through live queries, a hundred
+ * at a time (Fountain's queries.md), and holds what it shows. A picture and a conversion are both nodes: each owns a work directory, may have
  * a thumbnail, and may be converted further. A conversion's work directory is inside its
  * source's, and keeps it alive (Deepwell's design, section 9.5).
  *
@@ -16,10 +17,11 @@
  */
 
 /** The code version: a deploy that changes the browser's code changes it. */
-export const CODE = "3";
+export const CODE = "4";
 
 export const FORMATS = ["bmp", "ppm", "pgm"];
 export const OPERATIONS = ["none", "gray", "invert", "sepia", "half"];
+/** How many pictures a page of the library, or of a search, shows. */
 export const PAGE_SIZE = 100;
 
 /** What the verifier may write of a picture: what it finds out about its original. */
@@ -43,7 +45,6 @@ export function defineClasses({ Synchronized, synchronized }) {
     constructor(name) {
       super();
       this.name = name;
-      this.pages = synchronized([]);
       this.stats = new Stats();
       this.imported = 0; // how many of the originals, in order of their names, have been imported
       this.importJob = null;
@@ -74,16 +75,6 @@ export function defineClasses({ Synchronized, synchronized }) {
     canWrite(user, field) { return isVerifier(user, this.library) && ["total", "checked", "problems", "fixed"].includes(field); }
   }
 
-  class Page extends Synchronized {
-    constructor(number, library) {
-      super();
-      this.number = number;
-      this.library = library;
-      this.pictures = synchronized([]);
-    }
-    canWrite() { return false; }
-  }
-
   /** What pictures and conversions have in common. */
   class Node extends Synchronized {
     constructor(format = null) {
@@ -102,11 +93,11 @@ export function defineClasses({ Synchronized, synchronized }) {
 
   /** An original picture. It refers to its file among the originals, which it does not own. */
   class Picture extends Node {
-    constructor(name, original, page, format) {
+    constructor(name, original, library, format) {
       super(format);
       this.name = name;
       this.original = original; // the file's name in the originals directory
-      this.page = page;
+      this.library = library;
       this.preview = null; // a Directory inside the work directory, with the picture decoded and its thumbnail
       this.broken = false;
       this.checksum = null; // of the original, as the last verification found it
@@ -115,7 +106,7 @@ export function defineClasses({ Synchronized, synchronized }) {
     /** A signed-in user may rename a picture; the verifier may write what it finds out. */
     canWrite(user, field) {
       if (field === "name") return user !== null;
-      return VERIFIED.includes(field) && isVerifier(user, this.page && this.page.library);
+      return VERIFIED.includes(field) && isVerifier(user, this.library);
     }
   }
 
@@ -141,7 +132,7 @@ export function defineClasses({ Synchronized, synchronized }) {
   }
 
   return {
-    PicturesStats: Stats, PicturesLibrary: Library, PicturesPage: Page,
+    PicturesStats: Stats, PicturesLibrary: Library,
     PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail,
     PicturesVerification: Verification,
   };
@@ -149,17 +140,15 @@ export function defineClasses({ Synchronized, synchronized }) {
 
 /** The selectors, by name: what a client can subscribe to (guide, section 2.4). */
 export const selectors = {
-  // The library: its counts, its last verification, its pages, their pictures, and the job each picture has.
+  // The library: its counts, its import, and its last verification. Not its pictures: those come in pages, by "pictures".
   library: {
-    PicturesLibrary: (library, selection) => selection.add(...[library.stats, library.importJob, library.verification, ...library.pages].filter(Boolean)),
+    PicturesLibrary: (library, selection) => selection.add(...[library.stats, library.importJob, library.verification].filter(Boolean)),
     PicturesVerification: (verification, selection) => { if (verification.job) selection.add(verification.job); },
-    PicturesPage: (page, selection) => selection.add(...page.pictures),
-    PicturesPicture: (picture, selection) => { if (picture.job) selection.add(picture.job); },
   },
-  // The thumbnails of one page, subscribed to while the page is open.
-  thumbnails: {
-    PicturesPage: (page, selection) => selection.add(...page.pictures),
-    PicturesPicture: (picture, selection) => { if (picture.thumbnail) selection.add(picture.thumbnail); },
+  // A page of pictures: a live query's items, with the job and the thumbnail of each, which a page shows.
+  pictures: {
+    "Fountain.Query": (query, selection) => selection.add(...query.items),
+    PicturesPicture: (picture, selection) => selection.add(...[picture.job, picture.thumbnail].filter(Boolean)),
   },
   // One node and everything converted from it, with thumbnails and jobs.
   node: {

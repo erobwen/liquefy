@@ -1,7 +1,7 @@
 /**
  * The picture library's page: counts and the connection at the top, a toolbar for what is
- * selected, the library's pages, each opened to show its pictures, and on the right the picture
- * shown in detail, with everything converted from it.
+ * selected, a page of a hundred pictures, of the library or of a search, and on the right the
+ * picture shown in detail, with everything converted from it.
  *
  * Everything shown is read from shared objects, through `loading` where an object may not have
  * arrived; everything done is a call of a session method, answered at once, whose work shows
@@ -11,9 +11,9 @@
 import { Component } from "@liquefy/cascade.component";
 import { div, span, h1, img, select, option, input, text } from "@liquefy/cascade.dom";
 import { button } from "@liquefy/cascade.ui";
-import { store, transport, ui, Picture, signIn, signOut, togglePage, showDetail, toggleSelected, selectedNodes, clearSelection, withSelected, typeSearch, searchPages, turnPage } from "./state.js";
+import { store, transport, ui, Picture, signIn, signOut, showDetail, toggleSelected, selectedNodes, clearSelection, withSelected, typeSearch, pageTurns, turnPage } from "./state.js";
 import { loading, isLoaded, spinner, placeholder } from "./loading.js";
-import { FORMATS, OPERATIONS } from "../shared/classes.js";
+import { FORMATS, OPERATIONS, PAGE_SIZE } from "../shared/classes.js";
 
 const idOf = (object) => store.model.localIdOf(object);
 const colours = { queued: "#868e96", running: "#1971c2", done: "#2f9e44", failed: "#c92a2a", cancelled: "#868e96" };
@@ -156,7 +156,7 @@ function toolbar(library) {
   );
 }
 
-/** One picture in a page's grid: click to select, the name to show it in detail. */
+/** One picture in the grid: click to select, the name to show it in detail. */
 class PictureTile extends Component {
   setProperties({ picture }) {
     this.picture = picture;
@@ -194,58 +194,37 @@ class PictureTile extends Component {
   }
 }
 
-/** A page of the library: a line when closed; opened, its pictures, whose thumbnails it subscribes to. */
-class PageView extends Component {
-  setProperties({ page }) {
-    this.page = page;
-  }
-
-  build() {
-    const page = this.page;
-    return loading(page, () => {
-      const open = !!ui.open[idOf(page)];
-      const pictures = [...page.pictures];
-      const running = pictures.filter((picture) => picture.job && isLoaded(picture.job) && picture.job.state === "running").length;
-      return div(
-        { style: { margin: "0 0 10px 0" } },
-        div(
-          { style: { display: "flex", alignItems: "center", gap: "10px", padding: "6px 4px", cursor: "pointer", fontSize: "13px" }, onclick: () => togglePage(page) },
-          span({ style: { width: "12px" } }, text(open ? "▾" : "▸")),
-          span({ style: { fontWeight: 600 } }, text("Page " + page.number)),
-          span({ style: { color: "#868e96" } }, text(pictures.length + " pictures")),
-          running > 0 ? span({ style: { color: colours.running, display: "inline-flex", gap: "4px", alignItems: "center" } }, spinner(10), text(running + " running")) : null,
-          open ? button(text("Select all"), (event) => { event && event.stopPropagation && event.stopPropagation(); for (const picture of pictures) if (!ui.selected[idOf(picture)]) toggleSelected(picture); }) : null,
-        ),
-        open
-          ? div({ style: { display: "flex", flexWrap: "wrap", gap: "8px", padding: "4px 0 0 22px" } },
-            ...pictures.map((picture) => new PictureTile({ key: "picture-" + idOf(picture), picture })))
-          : null,
-      );
-    }, { height: 28 });
-  }
-}
-
 /**
- * A search's results: the pictures whose names begin with what was typed, in order of their
- * names, a page at a time. They are a live query's items: a picture renamed, imported or removed
+ * A page of pictures: of the library, in the order they were imported, or of those whose names
+ * begin with what was typed, in order of their names. They are a live query's items, which the
+ * client holds, with their thumbnails, and nothing more: a picture renamed, imported or removed
  * meanwhile comes and goes as it happens, in every tab.
  */
-function searchResults(query) {
+function picturesShown(query, library) {
   return loading(query, () => {
-    const pages = searchPages(query);
+    const turns = pageTurns(query);
     const items = [...query.items];
+    const searching = ui.searchText.trim() !== "";
+    const stats = isLoaded(library.stats) ? library.stats : null;
+    const running = items.filter((picture) => picture.job && isLoaded(picture.job) && picture.job.state === "running").length;
+    if (!searching && items.length === 0 && !turns.previous) return div({ style: { color: "#868e96", padding: "20px 0" } }, text("No pictures yet: import the originals."));
     return div(
       { style: { display: "flex", flexDirection: "column", gap: "8px" } },
       div(
         { style: { display: "flex", alignItems: "center", gap: "10px", fontSize: "13px" } },
-        span({ style: { fontWeight: 600 } }, text("Named “" + ui.searchText.trim() + "…”")),
-        span({ style: { color: "#868e96" } }, text(items.length === 0 ? "nothing" : items.length + (pages.next || pages.previous ? " on this page" : ""))),
-        pages.previous ? button(text("‹ Previous"), () => turnPage(false)) : null,
-        pages.next ? button(text("Next ›"), () => turnPage(true)) : null,
+        span({ style: { fontWeight: 600 } }, text(searching ? "Named “" + ui.searchText.trim() + "…”" : "All pictures")),
+        span({ style: { color: "#868e96" } }, text(
+          items.length === 0 ? "nothing"
+            : turns.next || turns.previous ? "page " + ui.page + (!searching && stats ? " of " + Math.max(1, Math.ceil(stats.pictures / PAGE_SIZE)) : "") + ", " + items.length + " pictures"
+              : items.length + " picture" + (items.length === 1 ? "" : "s"))),
+        turns.previous ? button(text("‹ Previous"), () => turnPage(false)) : null,
+        turns.next ? button(text("Next ›"), () => turnPage(true)) : null,
+        items.length > 0 ? button(text("Select all"), () => { for (const picture of items) if (!ui.selected[idOf(picture)]) toggleSelected(picture); }) : null,
+        running > 0 ? span({ style: { color: colours.running, display: "inline-flex", gap: "4px", alignItems: "center" } }, spinner(10), text(running + " running")) : null,
         query.error ? span({ style: { color: colours.failed } }, text(query.error)) : null,
       ),
       div({ style: { display: "flex", flexWrap: "wrap", gap: "8px" } },
-        ...items.map((picture) => new PictureTile({ key: "found-" + idOf(picture), picture }))),
+        ...items.map((picture) => new PictureTile({ key: "picture-" + idOf(picture), picture }))),
     );
   }, { height: 64 });
 }
@@ -308,12 +287,7 @@ export class App extends Component {
           { style: { display: "flex", flex: "1 1 auto", minHeight: 0 } },
           div(
             { style: { flex: "1 1 auto", overflowY: "auto", padding: "12px 20px" } },
-            ...(ui.query !== null
-              ? [searchResults(ui.query)]
-              : [
-                library.pages.length === 0 ? div({ style: { color: "#868e96", padding: "20px 0" } }, text("No pictures yet: import the originals.")) : null,
-                ...[...library.pages].map((page) => new PageView({ key: "page-" + idOf(page), page })),
-              ]),
+            ui.query !== null ? picturesShown(ui.query, library) : placeholder({ width: 300 }),
           ),
           ui.detail
             ? div(

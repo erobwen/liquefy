@@ -1,7 +1,8 @@
 /**
  * The verifier: a worker client (Fountain's documents/workers.md), started by the "verify" job
- * with fountain.fork(), signed in as the library's verifier user. It subscribes to the library,
- * reads and decodes every original, and writes what it finds, a batch of pictures a
+ * with fountain.fork(), signed in as the library's verifier user. It pages through the library's
+ * pictures, a live query of a hundred at a time, as any client does (Fountain's queries.md),
+ * reads and decodes each original, and writes what it finds, a batch of pictures a
  * transaction, while every client watches the counts grow and the marks appear:
  *
  * - an original that is gone is "missing";
@@ -37,7 +38,10 @@ const pause = (ms = 1) => new Promise((resolve) => setTimeout(resolve, ms));
 const until = async (condition) => { while (!condition()) await pause(); };
 
 await until(() => store.session !== null); // signed in, with the token the server gave
-await new Promise((resolve) => store.subscribe(library, "library", resolve));
+await new Promise((resolve) => store.subscribe(library, "library", resolve)); // its counts, and the verification
+const query = await store.session.browse();
+await new Promise((resolve) => store.subscribe(query, "pictures", resolve));
+const loaded = (picture) => store.world.meta(picture).sync.loaded === "loaded";
 
 /** What a picture's original says of it now: the fields to write, and the problem, if any. */
 function examine(picture) {
@@ -61,16 +65,16 @@ function examine(picture) {
   return { problem: changed ? "changed" : null, fields };
 }
 
-const pictures = library.pages.flatMap((page) => [...page.pictures]);
-store.world.transaction(() => { verification.total = pictures.length; });
 let checked = 0;
 let problems = 0;
 let fixed = 0;
-for (let at = 0; at < pictures.length; at += BATCH) {
+
+/** Examines a batch of the page shown, and writes what it found, in one transaction. */
+async function verifyBatch(pictures) {
   const found = [];
-  for (const picture of pictures.slice(at, at + BATCH)) {
-    // Removed meanwhile: not the verifier's to write any more.
-    if (!picture.page || !picture.page.pictures.includes(picture)) continue;
+  for (const picture of pictures) {
+    // Removed meanwhile: it has left the page, and is not the verifier's to write any more.
+    if (!query.items.includes(picture)) continue;
     const { problem, fields } = examine(picture);
     found.push({ picture, problem, fields });
   }
@@ -90,6 +94,18 @@ for (let at = 0; at < pictures.length; at += BATCH) {
     verification.fixed = fixed;
   });
   await pause(DELAY); // its messages go, and the server's come, between batches
+}
+
+// A page at a time: the next is the page after the last entry of this one, so that a picture
+// imported meanwhile is verified if it comes later, and one removed meanwhile is not.
+for (;;) {
+  const page = [...query.items];
+  for (let at = 0; at < page.length; at += BATCH) await verifyBatch(page.slice(at, at + BATCH));
+  if (!query.more) break;
+  const start = query.start;
+  const end = query.end;
+  store.world.transaction(() => { query.pageAfter = end; });
+  await until(() => (query.start === null || query.start.sequence !== start.sequence) && [...query.items].every(loaded));
 }
 
 await until(() => store.pending.length === 0); // every transaction confirmed

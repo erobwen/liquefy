@@ -1780,7 +1780,7 @@ In order:
 
 ## Phase 2: Live indexes and queries
 
-*Status: indexes, with keys that read their member and keys that read other objects, stored dependency records, background work and tracked staleness, are built in Deepwell ([its indexes](../deepwell/documents/indexes.md)); live queries delivered as ordered selections are built in Fountain, 2026-12-03 ([queries](documents/queries.md)). Their test bed, the picture library's search, is built ([the picture library](../fountain.pictures/README.md)).*
+*Status: indexes, with keys that read their member and keys that read other objects, stored dependency records, background work and tracked staleness, are built in Deepwell ([its indexes](../deepwell/documents/indexes.md)); live queries delivered as ordered selections are built in Fountain, 2026-12-03 ([queries](documents/queries.md)). Their test bed, the picture library's search and its pages, is built ([the picture library](../fountain.pictures/README.md)).*
 
 Implement persistent repeaters, a B-tree of persistent objects maintained by its own code, and key repeaters that read only their member (sections 5.2 to 5.4).
 

@@ -11,8 +11,12 @@
  *     time a click would wait (median, 95th percentile, longest);
  *   - how long a client is busy applying one message from the server: the longest is how long
  *     the page would freeze;
- *   - for a client that arrives when the library is there: how long until its whole selection
- *     has arrived, and how large it is.
+ *   - for a client that arrives when the library is there: how long until the library and its
+ *     first page have arrived, and how large they are; and for one that pages through it all, how
+ *     long each page takes.
+ *
+ * The clients show a page of the library, a hundred pictures, as the page does: a live query
+ * (Fountain's queries.md), which is all they hold of its pictures.
  */
 
 import { spawn } from "node:child_process";
@@ -22,7 +26,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClientStore } from "@liquefy/fountain/client";
 import { connectWebSocket } from "@liquefy/fountain/client/websocket";
-import { defineClasses, CODE, PAGE_SIZE } from "./shared/classes.js";
+import { defineClasses, CODE } from "./shared/classes.js";
 import { generateOriginals } from "./converter/generate.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -143,6 +147,25 @@ async function client(url, name) {
   };
 }
 
+/** Asks for a query of pictures, subscribes to it, and waits until it and its items have arrived. */
+async function showPage(client, ask) {
+  const query = await ask();
+  let arrived = false;
+  const subscription = client.store.subscribe(query, "pictures", () => { arrived = true; });
+  await until(() => arrived, "a page");
+  return { query, subscription };
+}
+const allLoaded = (client, query) => [...query.items].every((picture) => client.store.world.meta(picture).sync.loaded === "loaded");
+/** Waits until the query shows another first entry, or none, with every item arrived. */
+const moved = (client, query, start) => until(() => (query.start === null || start === null || query.start.sequence !== start.sequence) && allLoaded(client, query), "another page");
+/** Turns to the next page of a query, and waits until it has arrived. */
+async function nextPage(client, query) {
+  const start = query.start;
+  const end = query.end;
+  client.store.world.transaction(() => { query.pageAfter = end; });
+  await moved(client, query, start);
+}
+
 const ms = (value) => (value < 10 ? value.toFixed(1) : value.toFixed(0)) + " ms";
 const latency = ({ median, p95, max }) => `${ms(median)} / ${ms(p95)} / ${ms(max)}`;
 const rows = [];
@@ -163,8 +186,9 @@ try {
   let subscribed = false;
   ann.store.subscribe(ann.library, "library", () => { subscribed = true; });
   await until(() => subscribed, "ann's subscription");
+  const annPage = await showPage(ann, () => ann.store.session.browse());
 
-  // Import, with a client watching the library grow.
+  // Import, with a client watching the library grow, and its first page fill.
   ping.start();
   ann.reset();
   let begun = performance.now();
@@ -172,14 +196,15 @@ try {
   await until(() => ann.library.stats.pictures === options.pictures && ann.library.importJob && ann.library.importJob.state === "done", "the import");
   row("import", { time: ms(performance.now() - begun), "server answers (median / p95 / max)": latency(ping.take()), "watching client's longest message": ms(ann.busy.longest) });
 
-  // A client that arrives now: the whole library in one selection.
+  // A client that arrives now: the library, and its first page.
   ping.start();
   const ben = await client(server.url, "ben");
   begun = performance.now();
   let arrived = false;
   ben.store.subscribe(ben.library, "library", () => { arrived = true; });
   await until(() => arrived, "ben's selection");
-  row("a new client subscribes", { "until whole": ms(performance.now() - begun), size: (ben.busy.bytes / 1e6).toFixed(1) + " MB", "longest message": ms(ben.busy.longest), "server answers": latency(ping.take()) });
+  const benPage = await showPage(ben, () => ben.store.session.browse());
+  row("a new client subscribes", { "until shown": ms(performance.now() - begun), size: (ben.busy.bytes / 1e3).toFixed(0) + " kB", "longest message": ms(ben.busy.longest), "server answers": latency(ping.take()) });
 
   // A verification of every original, by a worker client, with both clients watching: the
   // first pass, which writes every picture's checksum.
@@ -196,20 +221,14 @@ try {
   ping.start();
   const cy = await client(server.url, "cy");
   begun = performance.now();
-  const search = await cy.store.session.search("");
-  let found = false;
-  const searching = cy.store.subscribe(search, "search", () => { found = true; });
-  await until(() => found, "the search");
+  const { query: search, subscription: searching } = await showPage(cy, () => cy.store.session.search(""));
   const firstPage = performance.now() - begun;
   const firstBytes = cy.busy.bytes;
   let slowestPage = 0;
   let turned = 0;
   while (search.more) {
     const before = performance.now();
-    const end = search.end;
-    const start = search.start;
-    cy.store.world.transaction(() => { search.pageAfter = end; });
-    await until(() => search.start !== null && search.start.sequence !== start.sequence && [...search.items].every((picture) => cy.store.world.meta(picture).sync.loaded === "loaded"), "a page");
+    await nextPage(cy, search);
     slowestPage = Math.max(slowestPage, performance.now() - before);
     turned++;
   }
@@ -217,23 +236,31 @@ try {
   row("search, a new client", { "first page": ms(firstPage), size: (firstBytes / 1e3).toFixed(0) + " kB", pages: turned + 1, "slowest page": ms(slowestPage), "server answers": latency(ping.take()) });
   cy.transport.close();
 
-  // Previews of the first pictures, with both clients watching.
-  const wanted = ann.library.pages.flatMap((page) => [...page.pictures]).slice(0, options.previews);
+  // Previews of the first pictures, a page at a time, as a client pages through them, with both
+  // clients watching the first page.
   const doneBefore = ann.library.stats.done + ann.library.stats.failed;
   ping.start();
   ann.reset();
   ben.reset();
   begun = performance.now();
   let slowestCall = 0;
-  for (let i = 0; i < wanted.length; i += PAGE_SIZE) {
+  let wanted = 0;
+  const paging = await showPage(ann, () => ann.store.session.browse());
+  for (;;) {
+    const page = [...paging.query.items].slice(0, options.previews - wanted);
     const before = performance.now();
-    await ann.store.session.preview(...wanted.slice(i, i + PAGE_SIZE));
+    await ann.store.session.preview(...page);
     slowestCall = Math.max(slowestCall, performance.now() - before);
+    wanted += page.length;
+    if (wanted >= options.previews || !paging.query.more) break;
+    await nextPage(ann, paging.query);
   }
-  await until(() => ann.library.stats.done + ann.library.stats.failed - doneBefore >= wanted.length && ann.library.stats.running === 0, "the previews");
-  row("previews", { count: wanted.length, time: ms(performance.now() - begun), "slowest call": ms(slowestCall), "server answers": latency(ping.take()), "clients' longest message": ms(Math.max(ann.busy.longest, ben.busy.longest)) });
+  paging.subscription.release();
+  await until(() => ann.library.stats.done + ann.library.stats.failed - doneBefore >= wanted && ann.library.stats.running === 0, "the previews");
+  row("previews", { count: wanted, time: ms(performance.now() - begun), "slowest call": ms(slowestCall), "server answers": latency(ping.take()), "clients' longest message": ms(Math.max(ann.busy.longest, ben.busy.longest)) });
 
-  // Remove everything: one call for each page. Then the collector, and the slow disk.
+  // Remove everything: one call for the first page, which then shows the next hundred, until it
+  // is empty. Then the collector, and the slow disk.
   const work = join(data, "work");
   const directories = readdirSync(work).length;
   ping.start();
@@ -241,13 +268,15 @@ try {
   ben.reset();
   begun = performance.now();
   slowestCall = 0;
-  for (const page of [...ann.library.pages]) {
+  while (annPage.query.items.length > 0) {
+    const start = annPage.query.start;
     const before = performance.now();
-    await ann.store.session.remove(...page.pictures);
+    await ann.store.session.remove(...annPage.query.items);
     slowestCall = Math.max(slowestCall, performance.now() - before);
+    await moved(ann, annPage.query, start);
   }
   const answered = performance.now() - begun;
-  await until(() => ann.library.stats.pictures === 0 && ben.library.pages.every((page) => page.pictures.length === 0), "the clients to see it");
+  await until(() => ann.library.stats.pictures === 0 && benPage.query.items.length === 0, "the clients to see it");
   const seen = performance.now() - begun;
   const removing = ping.take();
   ping.start();

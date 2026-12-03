@@ -1,6 +1,6 @@
 # Queries
 
-*Specification, draft, 2026-12-03. Part of [Fountain](../README.md): the second half of phase 2 of [the whitepaper's roadmap](../whitepaper.md), live queries delivered as ordered selections (sections 5.5 and 5.6). The first half, indexes whose keys are kept by persistent repeaters, is Deepwell's, and is built: [its indexes](../../deepwell/documents/indexes.md). Implemented in `src/queries.js`, with `well.addFlushStep` and `index.entries` in Deepwell; tested in `src/test/queries.test.js`. The test bed (section 5) is built: the picture library's search.*
+*Specification, draft, 2026-12-03. Part of [Fountain](../README.md): the second half of phase 2 of [the whitepaper's roadmap](../whitepaper.md), live queries delivered as ordered selections (sections 5.5 and 5.6). The first half, indexes whose keys are kept by persistent repeaters, is Deepwell's, and is built: [its indexes](../../deepwell/documents/indexes.md). Implemented in `src/queries.js`, with `well.addFlushStep` and `index.entries` in Deepwell; tested in `src/test/queries.test.js`. The test bed (section 5) is built: the picture library's search, and its pages.*
 
 A client asks the server a question, such as "the fifty newest pictures" or "the pictures whose names begin with *har*", and gets an answer that stays true: a list, in order, that changes as the data does, the change arriving with the commit that caused it. Nothing here is a mechanism of its own. A query reads a range of an index, an index is made of ordinary objects (indexes.md section 4), so what a query read is known like any other read (observation.md O1), and the result is a volatile object that the client subscribes to like any other (selections.md).
 
@@ -110,7 +110,9 @@ The picture library ([its README](../../fountain.pictures/README.md)): an index 
 
 *Verified by:* the picture library's tests, against a running server with a client over a WebSocket: a rename that moves a picture into the results and out again, a removal, a released subscription that stops the query, and paging through every picture and back. Its bench measures a client that pages through every name: at 3,000 pictures the first page comes in 63 ms and 53 kB, where the whole library takes 1.4 s and 1.5 MB.
 
-The library's own selection still sends every picture to every client. It can become the search, so that a client that shows a hundred pictures holds a hundred, once the pages of the library are queries too.
+The library's pages are queries too: an index of the pictures in the order of their originals, `PicturesByOriginal`, holds them, and a session method `browse()` returns a query of it, a hundred a page. The library's own selection gives its counts, its import and its verification, and none of its pictures, so a client that shows a hundred pictures holds a hundred, whatever the size of the library; the verifier, a worker client, pages through it the same way. A new client of a library of 3,000 pictures is sent 48 kB in 0.15 s, where it was sent the whole library, 1.5 MB in 1.4 s.
+
+*Verified by:* a test that a second client holds the first page, then only the second, then nothing once it lets the query go, and a test that migrates a library kept in pages.
 
 ---
 

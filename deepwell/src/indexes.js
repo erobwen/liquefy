@@ -594,14 +594,28 @@ export function createIndexes(model) {
    *  Index (indexes.md section 2)
    *-----------------------------------------------------------------*/
 
+  /**
+   * An entry as a bound: `{ key, sequence }`, as `entries()` gives them. Not a key, since a key is
+   * never an object other than an array or a date (K1).
+   */
+  function isEntryBound(value) {
+    return value !== null && typeof(value) === "object" && !Array.isArray(value) && !(value instanceof Date)
+      && Object.prototype.hasOwnProperty.call(value, "key") && Number.isInteger(value.sequence);
+  }
+
   function boundsOf(options, index) {
     const has = (name) => options[name] !== undefined;
     if (has("from") && has("after")) throw new DataModelError("A range has `from` or `after`, not both.");
     if (has("to") && has("before")) throw new DataModelError("A range has `to` or `before`, not both.");
+    // `after` and `before` take a key, which excludes every entry of that key, or an entry,
+    // which excludes that entry and those before (or after) it only.
+    const exclusive = (value, side) => (isEntryBound(value)
+      ? { key: normalizeKey(value.key, index), sequence: value.sequence + side * 0.5 }
+      : { key: normalizeKey(value, index), sequence: side * Infinity });
     const low = has("from") ? { key: normalizeKey(options.from, index), sequence: -Infinity }
-      : (has("after") ? { key: normalizeKey(options.after, index), sequence: Infinity } : null);
+      : (has("after") ? exclusive(options.after, 1) : null);
     const high = has("to") ? { key: normalizeKey(options.to, index), sequence: Infinity }
-      : (has("before") ? { key: normalizeKey(options.before, index), sequence: -Infinity } : null);
+      : (has("before") ? exclusive(options.before, -1) : null);
     return { low, high };
   }
 
@@ -729,6 +743,16 @@ export function createIndexes(model) {
      */
     members(options) {
       return this.found(options).map(([node, entry]) => referred(node, entry));
+    }
+
+    /**
+     * The entries in a range, in order: `{ member, key, sequence }` for each. An entry's
+     * `{ key, sequence }` is a bound for `after` and `before`, which then exclude that entry
+     * and what is on its side only, also among members of the same key: a page that ends there
+     * is followed by `{ after: entry }`.
+     */
+    entries(options) {
+      return this.found(options).map(([node, entry]) => ({ member: referred(node, entry), key: entry[0], sequence: entry[1] }));
     }
 
     /** The keys in a range, one for each member, in order. Loads no member. */

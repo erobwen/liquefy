@@ -131,6 +131,11 @@ export class ClientStore {
     class Job extends this.model.Synchronized {}
     this.model.registerClass(Job, { name: "Fountain.Job" });
     this.Job = Job;
+    // A query (queries.md), as a client sees it: its range, which it may write to page, and its
+    // items, the result in order, which the server keeps.
+    class Query extends this.model.Synchronized {}
+    this.model.registerClass(Query, { name: "Fountain.Query" });
+    this.Query = Query;
     this.User = User;
     this.SessionClass = ClientSession;
     this.Connection = ClientConnection;

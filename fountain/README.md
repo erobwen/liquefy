@@ -95,6 +95,13 @@ what reclaimed objects owned outside the database, such as directories, several
 at once. Removing a thousand pictures is one write; their files go afterwards,
 and no client waits for the disk.
 
+`fountain.query(session, index, range, { filter })` makes a live query for a session
+method to return: a range of an index, filtered and limited, whose `items` are kept in
+order as the data changes, computed again in the transaction that changes what it read, so
+that clients receive the change and the new order together. A client subscribes to it with
+the selector `"query"`, and pages by writing its range: `query.after = query.end`
+([queries](documents/queries.md)).
+
 Work that takes time is a job: a session method queues it with
 `fountain.enqueue(new Job(kind, fields))` and answers at once, and
 `fountain.startJobs({ handlers })` runs the queue, a bounded number at a time,
@@ -122,8 +129,10 @@ time before each is built, are in [documents](documents):
 [presence](documents/presence.md),
 [code versions](documents/code-versions.md),
 [the WebSocket transport](documents/websocket.md),
-[background work](documents/background.md) and
-[jobs](documents/jobs.md), here, on
+[background work](documents/background.md),
+[jobs](documents/jobs.md),
+[worker clients](documents/workers.md) and
+[queries](documents/queries.md), here, on
 [the data model](../deepwell/documents/data-model.md), which is Deepwell's. The storage and garbage collection layer
 was built first, in Aquifer, and is described in
 [its own documents](../aquifer/documents/persistent-garbage-collection.md).

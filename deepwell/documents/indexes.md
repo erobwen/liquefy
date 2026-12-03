@@ -49,6 +49,7 @@ An index class is registered by name, like any class of stored objects. Its `key
 | `size` | The number of members. |
 | `members(range)` | The members in a range, in order. |
 | `keys(range)` | The keys in a range, one for each member, in order. Loads no member. |
+| `entries(range)` | `{ member, key, sequence }` for each entry in a range, in order. |
 | `get(key)` | The members filed under exactly that key. |
 | `first()`, `last()` | The member at either end. |
 | `stale` | Whether the index has stale members (D3). |
@@ -57,6 +58,8 @@ An index class is registered by name, like any class of stored objects. Its `key
 | `check()` | Verifies the invariants below, and returns what is wrong. |
 
 A range is `{ from, to, after, before, limit, reverse }`, all optional. `from` and `to` are bounds that are included; `after` and `before` are bounds that are not. `reverse: true` gives the range from its end. Without bounds, a range is the whole index.
+
+`after` and `before` take a key, which leaves out every entry of that key, or an entry, `{ key, sequence }` as `entries` gives it, which leaves out that entry and those on its side only. A page that ends with an entry is followed by `{ after: entry }`, also in the middle of a run of members of the same key: this is how Fountain's queries page (Fountain's queries.md, Q7). An entry is never a key, since no key is an object other than an array or a date (K1).
 
 `keyChanged(member, oldKey, newKey)` is called when a member's key is found to have changed (T1). What it does by default is move the entry. A subclass that maintains more than the tree extends it.
 

@@ -104,6 +104,7 @@ export class Well {
     this.wait = options.wait || null;
     this.inRule = 0; // a rule is running: a reference to what is not in memory reads as a stub
     this.pendingSettles = new Set(); // selections to settle at the end of the transaction under way
+    this.flushSteps = []; // what is computed again at the end of each transaction, after the indexes (addFlushStep)
     this.ruleTables = new Map(); // rules → Map(object → its application), shared by the loads using them
     this.growing = new Set(); // loads whose selections grow a slice at a time (design section 3.7)
     this.growTimer = null;
@@ -515,7 +516,30 @@ export class Well {
       this.direct--;
       this.suspendFlush--;
     }
-    const journal = this.indexes.takeJournal();
+    let journal = this.indexes.takeJournal();
+
+    // Then the steps that layers above are given, such as Fountain's queries, with the writes of
+    // the transaction so far; what they write is part of it. The selections are settled again
+    // after them, since what a step writes may be what a rule reads.
+    if (this.flushSteps.length > 0 && this.events.length > 0) {
+      this.suspendFlush++;
+      this.direct++;
+      try {
+        for (const step of this.flushSteps) step(this.events);
+        this.indexes.settle();
+      } catch (error) {
+        const failed = this.events;
+        this.changed = new Set();
+        this.events = [];
+        this.rollBack(failed, [...journal, ...this.indexes.takeJournal()]);
+        throw error;
+      } finally {
+        this.direct--;
+        this.suspendFlush--;
+      }
+      journal = [...journal, ...this.indexes.takeJournal()];
+      this.settleLoads();
+    }
 
     if (this.changed.size === 0) {
       this.writePins();
@@ -817,6 +841,17 @@ export class Well {
       this.pendingSettles.clear();
       for (const load of loads) load.settle();
     }
+  }
+
+  /**
+   * Adds a step to the end of every transaction that wrote something: `step(events)` is called
+   * after the indexes have moved their entries, and before the selections settle and anything
+   * is stored, with the writes of the transaction so far (Cascade's events). What it writes is
+   * part of the transaction. A step that throws undoes the transaction. Returns a remover.
+   */
+  addFlushStep(step) {
+    this.flushSteps.push(step);
+    return () => { this.flushSteps = this.flushSteps.filter((other) => other !== step); };
   }
 
   /** Calls `listener({ commit, created, changed, events })` after each commit. Returns a remover. */

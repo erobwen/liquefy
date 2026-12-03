@@ -129,6 +129,34 @@ describe("indexes: members in key order", function () {
     assert.throws(() => index.keys({ from: 1, after: 1 }), DataModelError);
   });
 
+  it("pages by entry, also through many members of the same key, forwards and back", function () {
+    const well = openWell();
+    const index = well.root.byPrice = new ByPrice();
+    // Prices 0 to 9, seven members each: a page ends in the middle of a run of equal keys.
+    transaction(() => { for (let i = 0; i < 70; i++) index.add(new Product("p" + i, i % 10)); });
+    const all = names(index.members());
+    const forwards = [];
+    let range = { limit: 6 };
+    for (let page = index.entries(range); page.length > 0; page = index.entries(range)) {
+      forwards.push(...page.map((entry) => entry.member.name));
+      const last = page.at(-1);
+      range = { limit: 6, after: { key: last.key, sequence: last.sequence } };
+    }
+    assert.deepEqual(forwards, all, "each member once, in order");
+    const backwards = [];
+    range = { limit: 4, reverse: true };
+    for (let page = index.entries(range); page.length > 0; page = index.entries(range)) {
+      backwards.push(...page.map((entry) => entry.member.name));
+      const last = page.at(-1);
+      range = { limit: 4, reverse: true, before: { key: last.key, sequence: last.sequence } };
+    }
+    assert.deepEqual(backwards, [...all].reverse());
+    // An entry bound with other bounds: after an entry, up to a key.
+    const third = index.entries({ from: 3 })[2];
+    assert.deepEqual(index.keys({ after: third, to: 3 }), [3, 3, 3, 3]);
+    assert.deepEqual(index.keys({ from: 3, before: third }), [3, 3]);
+  });
+
   it("adds a member once, and removes it", function () {
     const well = openWell();
     const index = well.root.byPrice = new ByPrice();

@@ -78,7 +78,7 @@ function isVolatileId(id) {
  * classes built into every client.
  */
 function isClientClass(Class) {
-  return Class.serverOnly !== true && (Class.volatile !== true || Class.presence === true);
+  return Class.serverOnly !== true && (Class.volatile !== true || Class.presence === true || Class.clients === true);
 }
 
 /**

@@ -342,3 +342,46 @@ describe("atomic transactions", function () {
     assert.equal(reopen(well).root.b, 2);
   });
 });
+
+describe("flush steps", function () {
+
+  it("compute what follows from a transaction's writes, in that transaction", function () {
+    const well = openWell();
+    well.root.document = new Document();
+    well.root.summary = "";
+    const seen = [];
+    const remove = well.addFlushStep((events) => {
+      seen.push(events.length);
+      const document = well.root.document;
+      if (events.some((event) => event.object === document || event.object === document.chapters)) {
+        well.root.summary = document.describe();
+      }
+    });
+    const changes = [];
+    well.onCommit((change) => changes.push(change));
+    well.atomic(() => {
+      well.root.document.title = "Notes";
+      well.root.document.chapters.push(new Chapter());
+    });
+    assert.equal(well.root.summary, "Notes (1 chapters)");
+    assert.equal(changes.length, 1, "one commit, with what the step wrote");
+    assert.ok(changes[0].changed.includes(well.root));
+    assert.equal(reopen(well).root.summary, "Notes (1 chapters)");
+    remove();
+  });
+
+  it("are not called for a transaction that wrote nothing, and undo the transaction when they throw", function () {
+    const well = openWell();
+    well.root.title = "Before";
+    let calls = 0;
+    well.addFlushStep(() => {
+      calls++;
+      if (well.root.title === "Refused") throw new Error("No.");
+    });
+    well.atomic(() => {});
+    assert.equal(calls, 0);
+    assert.throws(() => well.atomic(() => { well.root.title = "Refused"; }), /No\./);
+    assert.equal(well.root.title, "Before");
+    assert.equal(reopen(well).root.title, "Before");
+  });
+});

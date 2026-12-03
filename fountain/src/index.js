@@ -18,6 +18,7 @@
 
 import { fork as forkProcess } from "node:child_process";
 import { Worker } from "node:worker_threads";
+import { Queries, Query } from "./queries.js";
 import { Synchronized, synchronized, Index, registerClasses, model, world } from "@liquefy/deepwell";
 import { AuthenticationError, DEFAULT_SCRYPT, hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync, newToken, tokenHash, jwtVerifier } from "./credentials.js";
 import { ChangeSet, ALL, recordReads, touches, makeDelivery, applyDelivery, clientRecord } from "./observation.js";
@@ -26,7 +27,7 @@ import { ServerConnection, PROTOCOL, classesDigest } from "./protocol.js";
 import { transactionClasses, AppliedTransaction, TempIdentity, AppliedByTx, TempsByClient, SpliceHistory } from "./transactions.js";
 import { Job, JobsBySequence, JobRunner, jobClasses, runProcess } from "./jobs.js";
 
-export { AuthenticationError, jwtVerifier, ChangeSet, ALL, applyDelivery, ServerConnection, PROTOCOL, classesDigest, Job, runProcess };
+export { AuthenticationError, jwtVerifier, ChangeSet, ALL, applyDelivery, ServerConnection, PROTOCOL, classesDigest, Job, runProcess, Query };
 
 export class AuthorizationError extends Error {
   constructor(message) {
@@ -450,7 +451,7 @@ export class Fountain {
       registerClasses({ "Fountain.User": User, "Fountain.Account": Account, "Fountain.Identity": Identity, "Fountain.Token": Token,
         "Fountain.AccountsByName": AccountsByName, "Fountain.IdentitiesBySubject": IdentitiesBySubject, "Fountain.TokensByHash": TokensByHash,
         "Fountain.State": FountainState, "Fountain.Session": Session, "Fountain.Connection": Connection, "Fountain.Presence": Presence,
-        ...transactionClasses, ...jobClasses });
+        "Fountain.Query": Query, ...transactionClasses, ...jobClasses });
       registered = true;
     }
     // The application's session class is registered like any class, under a name of its own.
@@ -539,6 +540,21 @@ export class Fountain {
     this.spliceHistory = new SpliceHistory(well.lastCommit);
     this.refused = new Map();
     this.removeCheck = well.checkWrites((write) => this.checkWrite(write));
+    // Queries (queries.md): computed again in the transactions that touch them, before they are stored.
+    this.queries = new Queries(this);
+    this.registerSelector("query", { "Fountain.Query": (query, selection) => selection.add(...query.items) });
+  }
+
+  /**
+   * Makes a query for a session (queries.md): a range of an index, filtered, whose `items` follow
+   * the data, computed again in every transaction that touches what it read. For a session
+   * method, which returns it; the client subscribes to it with the selector "query".
+   * Options: `filter(member)`, `keys: true` to send the keys, `scan`, the most entries one
+   * computation examines (ten times the limit), and `maxLimit`, the largest limit a client may
+   * write (100).
+   */
+  query(target, index, range = {}, options = {}) {
+    return this.queries.make(viewOf(target).session, index, range, options);
   }
 
   /*------------------------------------------------------------------
@@ -690,6 +706,7 @@ export class Fountain {
     for (const view of [...this.views]) this.closeView(view);
     this.removeCheck();
     this.removeCommitListener();
+    this.queries.close();
     this.observers.clear();
     if (this.unsentTimer !== null) clearTimeout(this.unsentTimer);
     this.unsentTimer = null;
@@ -832,6 +849,7 @@ export class Fountain {
     const state = stateOf(session);
     if ([...state.views].every((view) => view === state.view)) {
       for (const [hash, live] of this.liveSessions) if (live === session) this.liveSessions.delete(hash);
+      this.queries.sessionEnded(session); // its queries end with its last connection (queries.md Q8)
     }
   }
 
@@ -1427,6 +1445,7 @@ export class Fountain {
     const state = stateOf(session);
     for (const view of state.views) this.endPresence(view); // presence ends with the sign-in
     for (const view of state.views) for (const subscription of [...view.subscriptions]) subscription.release();
+    this.queries.sessionEnded(session);
     state.grants.clear();
     state.given.clear();
     if (state.token !== null && this.liveSessions.get(state.token.hash) === session) this.liveSessions.delete(state.token.hash);
@@ -1741,8 +1760,10 @@ export class Fountain {
         state.subscriptions.delete(subscription);
         state.subs.delete(sub);
         subscription.handle.release();
+        this.queries.released(session, start); // a query that nothing holds any longer stops (queries.md Q8)
       },
     };
+    this.queries.subscribed(session, start);
     state.subscriptions.add(subscription);
     state.subs.set(sub, subscription);
     const filter = (object) => this.mayRead(state, object);

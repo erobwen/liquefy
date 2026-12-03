@@ -1,6 +1,6 @@
 # Queries
 
-*Specification, draft, 2026-12-03. Part of [Fountain](../README.md): the second half of phase 2 of [the whitepaper's roadmap](../whitepaper.md), live queries delivered as ordered selections (sections 5.5 and 5.6). The first half, indexes whose keys are kept by persistent repeaters, is Deepwell's, and is built: [its indexes](../../deepwell/documents/indexes.md). Not implemented yet.*
+*Specification, draft, 2026-12-03. Part of [Fountain](../README.md): the second half of phase 2 of [the whitepaper's roadmap](../whitepaper.md), live queries delivered as ordered selections (sections 5.5 and 5.6). The first half, indexes whose keys are kept by persistent repeaters, is Deepwell's, and is built: [its indexes](../../deepwell/documents/indexes.md). Implemented in `src/queries.js`, with `well.addFlushStep` and `index.entries` in Deepwell; tested in `src/test/queries.test.js`. The test bed (section 5) is not built yet.*
 
 A client asks the server a question, such as "the fifty newest pictures" or "the pictures whose names begin with *har*", and gets an answer that stays true: a list, in order, that changes as the data does, the change arriving with the commit that caused it. Nothing here is a mechanism of its own. A query reads a range of an index, an index is made of ordinary objects (indexes.md section 4), so what a query read is known like any other read (observation.md O1), and the result is a volatile object that the client subscribes to like any other (selections.md).
 
@@ -9,7 +9,7 @@ A client asks the server a question, such as "the fifty newest pictures" or "the
 # 1. Terms
 
 - **Query.** A volatile object of the built-in class `Fountain.Query`, made by server code for one session: an index, a range of it, a filter, and the result. Its session's clients hold it; no one else does.
-- **Range.** Which entries of the index are asked for, as Deepwell's `members(range)` takes it: `{ from, to, after, before, limit, reverse }` (indexes.md section 2), and a cursor (Q7).
+- **Range.** Which entries of the index are asked for, as Deepwell's `members(range)` takes it: `from`, `to`, `after`, `before`, `limit` and `reverse` (indexes.md section 2), each a field of the query of its own, and a cursor (Q7).
 - **Result.** The members the query gives, in the index's order: those of the range that pass the filter and that the session's user may read, up to `limit`.
 - **Reads.** What the query's last computation read, recorded by identity and field (observation.md O1): the index object, the nodes it passed through, and what the filter and the rights read.
 - **Touched.** A query is touched by a transaction that wrote something it read.
@@ -35,7 +35,7 @@ const query = await store.session.newestPictures(50);
 store.subscribe(query, "query");
 query.items;                                      // the result, in order: a shared array
 query.more;                                       // whether the range has more than the limit
-query.range = { ...query.range, after: query.end };   // the next page: computed again on the server
+query.after = query.end;                          // the next page: computed again on the server
 ```
 
 `fountain.query(target, index, range, { filter, keys, scan })` makes a query for a session, computes it, gives the session the query (user model S1), and returns it. `filter(member)` is a function of server code, kept in memory; `keys: true` sends the keys of the result too; `scan` is the most entries one computation examines (Q4).
@@ -49,8 +49,8 @@ What a client sees of a query:
 | `items` | The result: a synchronized array of the members, in the index's order. |
 | `keys` | With `keys: true`: their keys, a frozen array, in the same order. Otherwise null. |
 | `more` | Whether the range has members after the last of `items` that would be in the result. |
-| `end` | A cursor: the entry of the last item, to page from (Q7). Null when `items` is empty. |
-| `range` | The range, a frozen value. The client of its session may write it (Q7). |
+| `start`, `end` | Cursors: the entries of the first and the last item, `{ key, sequence }`, to page from (Q7). Null when `items` is empty. |
+| `from`, `to`, `after`, `before`, `limit`, `reverse` | The range. The client of its session may write them (Q7). |
 | `stale` | Whether the index has stale members (indexes.md D3): the result may be behind. |
 | `error` | The message of what the computation threw, or null (Q9). |
 
@@ -63,7 +63,7 @@ The index and the filter are not fields of the query: the client knows the query
 **Q1. A query gives its range, filtered, as the index has it.** The result is the members of `index.members(range)` that `filter` accepts and that the session's user may read (`canRead`, user model A2), in the index's order, the first `limit` of them. `more` is whether one more such member exists.
 *Maintained by:* the query's computation, which reads `limit + 1` accepted members. *Verified by:* the oracle (Q10).
 
-**Q2. A query is computed again in the transaction that touches it.** When a transaction writes a field that the query's last computation read, of any object, the query is computed again before the transaction is stored: after the indexes have moved their entries (indexes.md T1), and before the selections settle. `items` is changed to the new result by the fewest splices, and the other fields that differ are written, in that transaction. What a client is sent of the change that caused it, and of the new result, is one delivery (observation.md D8).
+**Q2. A query is computed again in the transaction that touches it.** When a transaction writes a field that the query's last computation read, of any object, the query is computed again before the transaction is stored: after the indexes have moved their entries (indexes.md T1), and before the selections settle. `items` is changed to the new result by one splice, of what lies between what the two have in common at their beginning and at their end, and the other fields that differ are written, in that transaction. What a client is sent of the change that caused it, and of the new result, is one delivery (observation.md D8).
 *Why in the transaction:* a query computed after the commit would make a second commit, and a client would see the data change and then, separately, the list that shows it.
 *Maintained by:* a step of Deepwell's flush that Fountain is given (section 4), and a map from each identity to the queries that read it, so that a commit looks at the queries it touched, not at every query. *Verified by:* tests that count commits, and that the delivery of a write that moves a member holds the query's new order.
 
@@ -77,18 +77,18 @@ The index and the filter are not fields of the query: the client knows the query
 *Verified by:* a test that takes a right away and gives it back.
 
 **Q6. A query is delivered as a selection.** The client knows the query when the session method returns it. The built-in selector `"query"` selects the query and its items; an application selects more with a rule for `"Fountain.Query"` in a selector of its own (for example the thumbnails of the items). What a client holds of the result is what any selection gives: the members are sent whole when they join, as changes after, and leave when they leave (observation.md D2 to D4).
-*Verified by:* the convergence test of the protocol (protocol section 14), with queries.
+*Verified by:* a test of a client over the protocol, which receives the query and its items, a write that moves a member as one commit, and pages by writing the range; and the fuzzer of Q10, which checks that the session holds every item. The protocol's convergence simulator does not make queries yet.
 
-**Q7. A client pages by writing the range.** The client of its session may write `range`, and no other field. A range is checked: its fields are those of section 1, and its `limit` at most the query's `maxLimit` (100 by default). The query is computed again in that transaction (Q2: the range is a read). `after: query.end`, a cursor, starts after the entry of the last item, also among members of the same key; `before` with a cursor pages back.
+**Q7. A client pages by writing the range.** The client of its session may write the range's fields, and no other, of a query it holds. Each is checked: a key, a cursor or null for the bounds, an integer from 1 to the query's `maxLimit` (100 by default) for `limit`, a boolean for `reverse`. The query is computed again in that transaction (Q2: the range is a read). A cursor narrows: `after` is used in place of `from`, and `before` in place of `to`. `query.after = query.end` gives the next page, also among members of the same key. `before` with neither `after` nor `from` gives the page that ends there: `query.before = query.start; query.after = null` gives the page before.
 *Maintained by:* the query's `canWrite`, and a check of the range when it is written. *Verified by:* a test that pages through an index with many members of the same key, and finds each once.
 
-**Q8. A query lives while it is held.** A query is computed until no subscription of its session holds it any longer, after one has, or until the session ends; then it is stopped, and its reads are forgotten. A query that a session method returned and that no subscription has held yet is computed until the session ends.
+**Q8. A query lives while it is held.** A query is computed until no subscription of its session that started from it is left, after one has, or until the session ends, or has no connection left; then it is stopped, and its reads are forgotten. A query that a session method returned and that no subscription has held yet is computed until then. Like every volatile object, a query does not outlive the connection: after reconnecting, a client asks for it again (section 6).
 *Verified by:* a test that releases the subscription and finds the query stopped, and that a write to its range then touches nothing.
 
 **Q9. A query that throws keeps its result.** When the filter, a `canRead`, or a key in an index's background work throws, the transaction that touched the query is stored all the same, the query keeps its last result, and `error` says what was thrown (whitepaper section 8.16). The next transaction that touches it computes it again.
 
 **Q10. The oracle.** At the end of every transaction, every live query's `items` is the result of Q1 computed from nothing, on members sorted by their keys, unless the index is stale. And a client that applies its deliveries holds the same `items` (Q6).
-*Verified by:* a fuzzer that adds, removes and writes members, writes the range, changes rights, releases and makes queries, and compares after every step, with clients reconnecting in between.
+*Verified by:* a fuzzer that adds, removes and writes members, changes rights, writes ranges as the session, and makes queries, and after every step compares every query with Q1 computed from nothing, and checks that the session holds every item. Releasing queries, and clients over the protocol with reconnecting, are not in it yet; a client is tested in the test of Q6.
 
 ---
 
@@ -111,6 +111,8 @@ The picture library: an index of its pictures by name, and a search box that sho
 
 # 6. Not done
 
+- **Queries across reconnecting.** A query ends with its connection's subscriptions, and a client that reconnects is given none. The client store could call again the method that made each query it holds, write the range it had, and give the new query's identity to the object application code holds, as it does for the objects it makes (protocol section 7).
+- **One message for a commit and its queries.** A delivery's volatile changes, among them a query's new `items`, are sent in a `volatile` message right after the `commit` message of the same delivery (protocol section 8). A client store applies each message as a transaction of its own, so a page can show, between the two, a member's new value in the list's old order.
 - **Counting a range.** The nodes do not keep counts, so how many members a range has, and paging by number ("page 3"), cost a read of what comes before. Paging is by cursor.
 - **Queries shared between sessions.** Two sessions with the same query compute it twice. Rule applications are shared (selections); a query whose filter and rights do not depend on the user could be too.
 - **Keys that tell more than the members.** With `keys: true` the client is sent each item's key, which may be computed from objects the user may not read (indexes.md K3). An application asks for keys only where they tell nothing more.

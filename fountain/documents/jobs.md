@@ -35,6 +35,15 @@ A job has a `kind`, which names its handler; a `state`, which is `queued`, `runn
 
 `runProcess(command, args, { signal, cwd, env, timeout, input })` runs a program and waits for it. It resolves with `{ code, stdout, stderr }` when the program exits with code 0, and rejects otherwise, with the end of what the program wrote to stderr. Programs are started by a thread of their own (`src/spawner.js`): starting a process blocks the thread that does it, on Windows for 5 to 20 ms each, and 24 at once blocked the server's thread for 300 ms. During the picture library's previews, the server answered in 34 ms (median) while it started a converter for each; it answers in 11 ms now.
 
+`fork(module, options)`, in a handler's context, starts a worker client, as `fountain.fork` does ([worker clients](workers.md)): a process of its own that connects as a client, and does the job's work on shared objects off the server's thread. The worker is stopped when the job is cancelled, and when the jobs are stopped; `stop()` resolves when the workers that handlers started have exited. The handler awaits `exited`:
+
+```javascript
+verify: async (job, { signal, fork }) => {
+    const worker = fork("./verifier.js", { user: library.verifier, give: { library, verification: job.target } });
+    if (await worker.exited !== 0 && !signal.aborted) throw new Error("The verifier failed.");
+},
+```
+
 On a client, a job is an object of the built-in class `store.Job`, with those fields. A selector selects it like any object: `Conversion: (conversion, selection) => selection.add(conversion.job)`.
 
 ---
@@ -56,7 +65,7 @@ On a client, a job is an object of the built-in class `store.Job`, with those fi
 *Verified by:* a test that stops the server with two jobs running and one queued, and starts it again on the same store.
 
 **J5. A job can be cancelled.** `fountain.cancelJob(job)` makes a queued job `cancelled`, and it never runs. For a running job it aborts the handler's `signal`, which `runProcess` answers by stopping the program; the job is `cancelled` when the handler has returned or thrown.
-*Verified by:* a test that cancels a queued job, and a running one whose program would have taken five seconds.
+*Verified by:* a test that cancels a queued job, and a running one whose program would have taken five seconds; and tests of a worker client that a job started, stopped when the job is cancelled, and when the jobs are stopped.
 
 **J6. Only the server writes a job.** A job's `canWrite` refuses every client. A client asks for work, and for its cancelling, through session methods, which decide whether it may.
 
@@ -69,7 +78,7 @@ On a client, a job is an object of the built-in class `store.Job`, with those fi
 
 # 3. Not done
 
-- **Workers in other processes or on other machines.** Handlers run in the server's process, and start programs from there. The queue being in the database, a worker elsewhere could take jobs from it as a client of the protocol; nothing does. The whitepaper's section 8.21 proposes such workers, *worker clients*: a child process, a worker thread or another machine that subscribes to what it needs and writes its results as any client does.
+- **Workers that take jobs from the queue.** Handlers run in the server's process; one can start a worker client for its job (`fork`), which does the work in a process of its own. The queue being in the database, workers elsewhere could take jobs from it themselves, as clients of the protocol; nothing does.
 - **Retrying.** A failed job stays failed. An application queues a new one.
 - **Priorities, and fairness between users.** The queue is in order of arrival. One user's batch of a thousand is ahead of everyone who comes after.
 - **Progress from an external program.** `runProcess` gives what the program wrote when it has ended. A program that reports how far it is, a line at a time, needs its output as it comes.

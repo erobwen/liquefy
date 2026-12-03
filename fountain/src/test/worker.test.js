@@ -3,7 +3,7 @@
 import assert from "assert";
 import { fileURLToPath } from "node:url";
 import { transaction, Synchronized, synchronized, registerClasses, model } from "@liquefy/deepwell";
-import { Session } from "../index.js";
+import { Session, Job } from "../index.js";
 import { server } from "./harness.js";
 import { defineMatchClasses, matchSelectors } from "./fixtures/matchClasses.js";
 
@@ -86,6 +86,45 @@ describe("worker clients (whitepaper section 8.21)", function () {
     assert.equal(world.fountain.sessionsOf(world.worker).length, 0);
     assert.equal(views().every((view) => view.subscriptions.size === 0), true, "its subscriptions ended");
     assert.equal(result.matches.length, 0);
+  });
+
+  it("started by a job, is stopped when the job is cancelled", async function () {
+    const world = started(20);
+    const { left, right, result } = world.well.root;
+    let handle = null;
+    const jobs = world.fountain.startJobs({
+      handlers: {
+        match: async (job, { fork }) => {
+          handle = fork(WORKER, { user: world.worker, give: { left, right, result }, env: { MATCH_HOLD: "1" } });
+          await handle.exited;
+        },
+      },
+    });
+    const job = world.well.atomic(() => world.fountain.enqueue(new Job("match")));
+    for (let wait = 0; wait < 400 && !(handle && world.fountain.sessionsOf(world.worker).length === 1); wait++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(job.state, "running");
+    world.fountain.cancelJob(job);
+    assert.notEqual(await handle.exited, 0, "stopped");
+    await jobs.settled();
+    assert.equal(job.state, "cancelled");
+    assert.equal(world.fountain.sessionsOf(world.worker).length, 0);
+    await jobs.stop();
+  });
+
+  it("started by jobs, are stopped with the jobs", async function () {
+    const world = started(20);
+    const { left, right, result } = world.well.root;
+    let handle = null;
+    const jobs = world.fountain.startJobs({
+      handlers: { match: async (job, { fork }) => { handle = fork(WORKER, { user: world.worker, give: { left, right, result }, env: { MATCH_HOLD: "1" } }); await handle.exited; } },
+    });
+    world.well.atomic(() => world.fountain.enqueue(new Job("match")));
+    for (let wait = 0; wait < 400 && handle === null; wait++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await jobs.stop(); // resolves once the worker has exited
+    assert.notEqual(handle.child.exitCode ?? handle.child.signalCode, null, "it has exited");
+    assert.equal(world.fountain.sessionsOf(world.worker).length, 0);
   });
 
   it("is refused a user without an account, and objects that are not stored", function () {

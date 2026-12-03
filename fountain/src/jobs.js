@@ -139,6 +139,7 @@ export class JobRunner {
     this.concurrency = concurrency;
     this.onError = onError;
     this.running = new Map(); // job → AbortController
+    this.workers = new Set(); // the worker clients that handlers started, until they exit
     this.stopped = false;
     this.scheduled = false;
     this.waiting = []; // resolvers of settled()
@@ -195,6 +196,8 @@ export class JobRunner {
       well: this.well,
       /** Writes as one transaction: what clients see of it, they see at once. */
       update: (action) => this.well.atomic(action),
+      /** Starts a worker client (fountain.fork), which is stopped when the job is cancelled or the jobs are stopped. */
+      fork: (module, options) => this.fork(controller.signal, module, options),
     };
     const handler = this.handlers[job.kind];
     Promise.resolve()
@@ -206,6 +209,19 @@ export class JobRunner {
         if (!controller.signal.aborted) this.onError(error, job);
         this.finish(job, controller.signal.aborted ? "cancelled" : "failed", controller.signal.aborted ? null : String(error && error.message ? error.message : error));
       });
+  }
+
+  fork(signal, module, options) {
+    const worker = this.fountain.fork(module, options);
+    this.workers.add(worker);
+    const stop = () => worker.stop();
+    signal.addEventListener("abort", stop, { once: true });
+    worker.exited.then(() => {
+      this.workers.delete(worker);
+      signal.removeEventListener("abort", stop);
+    });
+    if (signal.aborted) stop();
+    return worker;
   }
 
   finish(job, state, error) {
@@ -251,13 +267,18 @@ export class JobRunner {
     });
   }
 
-  /** Stops taking jobs. Those that are running are told to stop, and are queued again when jobs are next started. */
+  /**
+   * Stops taking jobs. Those that are running are told to stop, and are queued again when jobs
+   * are next started. Returns a promise of the moment the worker clients they started have exited.
+   */
   stop() {
-    if (this.stopped) return;
+    const exited = Promise.all([...this.workers].map((worker) => worker.exited));
+    if (this.stopped) return exited;
     this.stopped = true;
     this.removeCommitListener();
     for (const controller of this.running.values()) controller.abort();
     for (const resolve of this.waiting.splice(0)) resolve();
     if (this.fountain.jobRunner === this) this.fountain.jobRunner = null;
+    return exited;
   }
 }

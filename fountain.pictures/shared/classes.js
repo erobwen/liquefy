@@ -11,15 +11,19 @@
  * source's, and keeps it alive (Deepwell's design, section 9.5).
  *
  * Clients change nothing here but a picture's name: everything else is done by the session's
- * methods and by jobs on the server.
+ * methods and by jobs on the server. And by the verifier: a worker client, signed in as the
+ * library's verifier user, which may write what it finds out about the originals (VERIFIED).
  */
 
 /** The code version: a deploy that changes the browser's code changes it. */
-export const CODE = "1";
+export const CODE = "2";
 
 export const FORMATS = ["bmp", "ppm", "pgm"];
 export const OPERATIONS = ["none", "gray", "invert", "sepia", "half"];
 export const PAGE_SIZE = 100;
+
+/** What the verifier may write of a picture: what it finds out about its original. */
+export const VERIFIED = ["checksum", "problem", "broken", "format", "width", "height"];
 
 export function defineClasses({ Synchronized, synchronized }) {
   /** Counts that every client shows: kept up to date by the server as pictures and jobs come and go. */
@@ -43,14 +47,38 @@ export function defineClasses({ Synchronized, synchronized }) {
       this.stats = new Stats();
       this.imported = 0; // how many of the originals, in order of their names, have been imported
       this.importJob = null;
+      this.verification = null; // the last Verification
+      this.verifier = null; // the user that verifications are done as, given by the server
     }
     canWrite() { return false; }
   }
 
+  /** Whether `user` is the verifier of the library. */
+  const isVerifier = (user, library) => user !== null && user !== undefined && library !== null && library !== undefined && user === library.verifier;
+
+  /**
+   * A pass over the originals by the verifier, a worker client: each picture's original is read
+   * and decoded, and its checksum compared with the one the last pass found. It counts as it goes,
+   * for every client to see; its job says whether it is under way.
+   */
+  class Verification extends Synchronized {
+    constructor(library, total) {
+      super();
+      this.library = library;
+      this.job = null;
+      this.total = total;
+      this.checked = 0;
+      this.problems = 0; // pictures whose original is missing, unreadable or changed
+      this.fixed = 0; // pictures whose format, size or brokenness was put right
+    }
+    canWrite(user, field) { return isVerifier(user, this.library) && ["total", "checked", "problems", "fixed"].includes(field); }
+  }
+
   class Page extends Synchronized {
-    constructor(number) {
+    constructor(number, library) {
       super();
       this.number = number;
+      this.library = library;
       this.pictures = synchronized([]);
     }
     canWrite() { return false; }
@@ -81,9 +109,14 @@ export function defineClasses({ Synchronized, synchronized }) {
       this.page = page;
       this.preview = null; // a Directory inside the work directory, with the picture decoded and its thumbnail
       this.broken = false;
+      this.checksum = null; // of the original, as the last verification found it
+      this.problem = null; // what the last verification found wrong: "missing", "unreadable" or "changed"
     }
-    /** A signed-in user may rename a picture; nothing else of it. */
-    canWrite(user, field) { return user !== null && field === "name"; }
+    /** A signed-in user may rename a picture; the verifier may write what it finds out. */
+    canWrite(user, field) {
+      if (field === "name") return user !== null;
+      return VERIFIED.includes(field) && isVerifier(user, this.page && this.page.library);
+    }
   }
 
   /** A picture converted to a format, with an operation, from a picture or another conversion. */
@@ -110,14 +143,16 @@ export function defineClasses({ Synchronized, synchronized }) {
   return {
     PicturesStats: Stats, PicturesLibrary: Library, PicturesPage: Page,
     PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail,
+    PicturesVerification: Verification,
   };
 }
 
 /** The selectors, by name: what a client can subscribe to (guide, section 2.4). */
 export const selectors = {
-  // The library: its counts, its pages, their pictures, and the job each picture has.
+  // The library: its counts, its last verification, its pages, their pictures, and the job each picture has.
   library: {
-    PicturesLibrary: (library, selection) => selection.add(...[library.stats, library.importJob, ...library.pages].filter(Boolean)),
+    PicturesLibrary: (library, selection) => selection.add(...[library.stats, library.importJob, library.verification, ...library.pages].filter(Boolean)),
+    PicturesVerification: (verification, selection) => { if (verification.job) selection.add(verification.job); },
     PicturesPage: (page, selection) => selection.add(...page.pictures),
     PicturesPicture: (picture, selection) => { if (picture.job) selection.add(picture.job); },
   },

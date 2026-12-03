@@ -6,7 +6,7 @@
  *
  *   node bench.js [--pictures=1000] [--previews=500] [--concurrency=8] [--removeDelay=20]
  *
- * It measures, while it imports, makes previews, and removes everything:
+ * It measures, while it imports, verifies the originals, makes previews, and removes everything:
  *   - how long the server takes to answer, from a connection that pings it all the while: the
  *     time a click would wait (median, 95th percentile, longest);
  *   - how long a client is busy applying one message from the server: the longest is how long
@@ -180,6 +180,16 @@ try {
   ben.store.subscribe(ben.library, "library", () => { arrived = true; });
   await until(() => arrived, "ben's selection");
   row("a new client subscribes", { "until whole": ms(performance.now() - begun), size: (ben.busy.bytes / 1e6).toFixed(1) + " MB", "longest message": ms(ben.busy.longest), "server answers": latency(ping.take()) });
+
+  // A verification of every original, by a worker client, with both clients watching: the
+  // first pass, which writes every picture's checksum.
+  ping.start();
+  ann.reset();
+  ben.reset();
+  begun = performance.now();
+  await ann.store.session.verify();
+  await until(() => ann.library.verification && ann.library.verification.job && ann.library.verification.job.state === "done", "the verification");
+  row("verify", { time: ms(performance.now() - begun), checked: ann.library.verification.checked, "server answers": latency(ping.take()), "clients' longest message": ms(Math.max(ann.busy.longest, ben.busy.longest)) });
 
   // Previews of the first pictures, with both clients watching.
   const wanted = ann.library.pages.flatMap((page) => [...page.pictures]).slice(0, options.previews);

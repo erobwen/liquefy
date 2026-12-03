@@ -1,5 +1,5 @@
 import assert from "assert";
-import { mkdtempSync, rmSync, existsSync, readdirSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClientStore } from "@liquefy/fountain/client";
@@ -7,6 +7,7 @@ import { connectWebSocket } from "@liquefy/fountain/client/websocket";
 import { startServer, PASSWORD } from "../server.js";
 import { defineClasses, CODE } from "../shared/classes.js";
 import { generateOriginals } from "../converter/generate.js";
+import { generate, writeImage } from "../converter/images.js";
 
 /** Waits until `condition()` is true, or fails after a while. */
 async function until(condition, what, ms = 15000) {
@@ -26,7 +27,7 @@ describe("the picture library", function () {
   before(async function () {
     base = mkdtempSync(join(tmpdir(), "pictures-test-"));
     generateOriginals(join(base, "originals"), 120); // the hundredth is broken
-    server = await startServer({ port: 0, vite: false, originals: join(base, "originals") });
+    server = await startServer({ port: 0, vite: false, originals: join(base, "originals"), verifyDelay: 150 });
     const store = createClientStore({ code: CODE });
     store.registerClasses(defineClasses(store));
     const transport = connectWebSocket(store, "ws://127.0.0.1:" + server.port + "/fountain", { minDelay: 20 });
@@ -169,5 +170,64 @@ describe("the picture library", function () {
     assert.deepEqual(client.store.errors, []);
     const stats = client.library.stats;
     assert.equal(stats.queued + stats.running, 0);
+  });
+
+  const verified = async () => {
+    assert.equal(await client.store.session.verify(), true);
+    const verification = client.library.verification;
+    await until(() => verification.job && verification.job.state === "done", "the verification", 30000);
+    return verification;
+  };
+  const verifierSessions = () => server.fountain.sessionsOf(server.well.root.library.verifier);
+
+  it("verifies the originals in a worker client, whose counts and marks every client sees as it goes", async function () {
+    const counts = [];
+    client.store.world.repeat(() => {
+      const verification = client.library.verification;
+      if (verification) counts.push(verification.checked);
+    });
+    const verification = await verified();
+    const all = pictures();
+    assert.equal(verification.total, all.length);
+    assert.equal(verification.checked, all.length);
+    assert.ok(counts.some((count) => count > 0 && count < all.length), "the count grew as it went: " + counts.join(","));
+    assert.ok(all.every((picture) => typeof(picture.checksum) === "string" && picture.checksum.length === 64), "the first pass finds every checksum");
+    assert.equal(named("valley-00099").problem, "unreadable");
+    assert.deepEqual(all.filter((picture) => picture.problem !== null).map((picture) => picture.name), ["valley-00099"]);
+    assert.equal(verification.problems, 1);
+    assert.equal(verification.fixed, 0);
+    await until(() => verifierSessions().length === 0, "the verifier's sign-in to end");
+  });
+
+  it("finds originals that are missing or changed, and puts right what changed", async function () {
+    const originals = join(base, "originals");
+    unlinkSync(join(originals, named("glacier-00003").original));
+    const changed = named("orchard-00004");
+    assert.equal(changed.width, 208);
+    writeFileSync(join(originals, changed.original), writeImage(generate(7, 100, 80), "ppm"));
+    const before = changed.checksum;
+    const verification = await verified();
+    assert.equal(named("glacier-00003").problem, "missing");
+    assert.equal(changed.problem, "changed");
+    assert.notEqual(changed.checksum, before);
+    assert.equal(changed.width, 100);
+    assert.equal(changed.height, 80);
+    assert.equal(verification.problems, 3);
+    assert.equal(verification.fixed, 1);
+    // Asked again, a changed original is not a problem any more: its checksum is the one found.
+    const again = await verified();
+    assert.equal(changed.problem, null);
+    assert.equal(again.problems, 2);
+  });
+
+  it("stops the verifier when its job is cancelled, and keeps what it wrote", async function () {
+    assert.equal(await client.store.session.verify(), true);
+    const verification = client.library.verification;
+    await until(() => verification.checked > 0 && verifierSessions().length === 1, "the verifier to start");
+    await client.store.session.cancel(verification);
+    await until(() => verification.job.state === "cancelled", "the cancellation");
+    await until(() => verifierSessions().length === 0, "the verifier's sign-in to end");
+    assert.ok(verification.checked > 0 && verification.checked < verification.total, "stopped part way: " + verification.checked);
+    assert.deepEqual(client.store.errors, []);
   });
 });

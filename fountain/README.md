@@ -81,7 +81,8 @@ that connects to the server as a client of the protocol, over its IPC channel,
 signed in as `user`, and works in parallel with the server on what it subscribes
 to; `connectParent(store)`, from `@liquefy/fountain/client/parent`, connects a
 client store in the child. Its results are shared objects, which every client
-sees as they are written ([worker clients](documents/workers.md)).
+sees as they are written ([worker clients](documents/workers.md)). A job's handler
+starts one with `fork` from its context, and cancelling the job stops it.
 
 `serveWebSockets(fountain, { server })`, from `@liquefy/fountain/websocket`,
 serves the protocol over WebSockets; `connectWebSocket(store, url)`, from

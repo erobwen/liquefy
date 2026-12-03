@@ -105,6 +105,25 @@ class SignIn extends Component {
   }
 }
 
+/**
+ * The last verification: its counts as the verifier writes them, and a button to stop it while
+ * it runs. The verifier is a worker client: a process of its own, which the server is not.
+ */
+function verificationBadge(verification) {
+  return loading(verification, () => {
+    const job = verification.job;
+    const running = job && isLoaded(job) && (job.state === "queued" || job.state === "running");
+    return span(
+      { style: { display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#555" } },
+      job ? jobBadge(job) : null,
+      text(verification.checked + " / " + verification.total + " checked"),
+      verification.problems > 0 ? span({ style: { color: colours.failed } }, text(verification.problems + " problem" + (verification.problems === 1 ? "" : "s"))) : null,
+      verification.fixed > 0 ? span({ style: { color: colours.done } }, text(verification.fixed + " put right")) : null,
+      running ? button(text("Stop"), () => store.session.cancel(verification)) : null,
+    );
+  }, { width: 160, height: 14 });
+}
+
 function toolbar(library) {
   const count = selectedNodes().length;
   const importJob = library.importJob;
@@ -116,6 +135,8 @@ function toolbar(library) {
     { style: { display: "flex", alignItems: "center", gap: "10px", padding: "8px 20px", background: "#f8f9fa", borderBottom: "1px solid #dde1e6", flexWrap: "wrap" } },
     button(text("Import originals"), () => store.session.importOriginals()),
     importJob ? jobBadge(importJob) : null,
+    button(text("Verify originals"), () => store.session.verify()),
+    library.verification ? verificationBadge(library.verification) : null,
     span({ style: { width: "1px", height: "22px", background: "#dde1e6" } }),
     span({ style: { fontSize: "13px", minWidth: "80px" } }, text(count === 0 ? "Nothing selected" : count + " selected")),
     button(text("Preview"), () => withSelected("preview")),
@@ -160,6 +181,7 @@ class PictureTile extends Component {
           span({ style: { color: "#868e96" } }, text(picture.format + (picture.width ? " " + picture.width + "×" + picture.height : ""))),
           conversions > 0 ? span({ style: { color: "#868e96" } }, text(conversions + " conversion" + (conversions === 1 ? "" : "s"))) : null,
           picture.job ? jobBadge(picture.job) : null,
+          picture.problem ? span({ title: "Found by the last verification", style: { color: colours.failed, fontWeight: 600 } }, text("original " + picture.problem)) : null,
         ),
       );
     }, { width: 150, height: 64 });

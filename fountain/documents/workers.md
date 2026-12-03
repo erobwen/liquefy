@@ -30,11 +30,15 @@ store.subscribe(given.left, "table", () => { ... });
 **W4. A worker's sign-in ends with it.** When the child exits, however it ends, its connection closes, its subscriptions end, and its session is signed out with its token forgotten. What it wrote is kept. `stop()` ends it.
 *Verified by:* tests of a worker that ends by itself, and of one that is stopped while it holds its subscriptions.
 
+**W5. A job can be done by a worker.** A job handler starts one with `fork` from its context ([jobs.md](jobs.md)), and awaits `exited`. The worker is stopped when the job is cancelled, and when the jobs are stopped, as the server stops. Its progress is what it writes, in objects of the application's that its user may write; a job itself is written only by the server (J6).
+*Verified by:* tests of a worker that a job started, stopped when the job is cancelled, and when the jobs are stopped; and the picture library's verifier ([its README](../../fountain.pictures/README.md)), which reads and decodes every original while clients watch its counts, and is stopped by cancelling its job.
+
+In the picture library, with 3,000 pictures, the verifier reads, decodes and checksums every original in 3.8 s, a batch of 50 a transaction, and the server keeps other clients waiting 12 ms at most meanwhile. Done on the server's thread, the same work takes 2.4 s of it, 86 ms for each batch of 50.
+
 ---
 
 # Not done
 
 - **Worker threads and other machines.** The same worker could run in a worker thread, over a `MessagePort`, which starts faster and copies with structured clone, or on another machine, over a WebSocket (whitepaper section 8.21). Only child processes are built.
-- **Jobs that are done by workers.** A job could start a worker, follow its progress in what it writes, and end it when the job is cancelled (jobs.md). A job handler can call `fork` and await `exited`; nothing more is built.
 - **Restarting.** A worker that dies is not started again. The result it was writing keeps what it wrote, from which a new worker can take up.
 - **Reading without copying.** A worker's selection is a copy of what it reads, sent to it. Whether large inputs should have a way around that is open.

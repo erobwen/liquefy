@@ -8,7 +8,8 @@
  * Environment: PORT, DATA (the database and the work directories; ./data), ORIGINALS (the
  * pictures to import; ./originals, made with 300 pictures if it is missing), DELAY (how long
  * each conversion takes at least, in milliseconds), CONCURRENCY (conversions at once), VITE=0 (serve
- * the protocol only), REMOVE_DELAY (milliseconds added to deleting each directory: a slow disk).
+ * the protocol only), REMOVE_DELAY (milliseconds added to deleting each directory: a slow disk),
+ * VERIFY_DELAY (milliseconds the verifier waits between batches, to watch it work).
  */
 
 import { createServer } from "node:http";
@@ -17,6 +18,7 @@ import { dirname, join } from "node:path";
 import { openSync, readSync, closeSync, readdirSync, readFileSync, mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { randomBytes } from "node:crypto";
 import { MemoryStore } from "@liquefy/aquifer";
 import { LmdbStore } from "@liquefy/aquifer/src/store/LmdbStore.js";
 import { open, registerClasses, Synchronized, synchronized } from "@liquefy/deepwell";
@@ -29,16 +31,17 @@ import { generateOriginals } from "./converter/generate.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const CONVERTER = join(here, "converter", "convert.js");
+const VERIFIER = join(here, "workers", "verifier.js");
 
 const classes = defineClasses({ Synchronized, synchronized });
 registerClasses(classes);
-const { PicturesLibrary: Library, PicturesPage: Page, PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail } = classes;
+const { PicturesLibrary: Library, PicturesPage: Page, PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail, PicturesVerification: Verification } = classes;
 
 export const USERS = ["ann", "ben", "cy"];
 export const PASSWORD = "pictures";
 
 /** What a running server knows besides its database: where the files are, and how to convert. */
-const contexts = new WeakMap(); // fountain → { files, originals, delay }
+const contexts = new WeakMap(); // fountain → { files, originals, delay, verifyDelay }
 
 /**
  * The session: every method here is a remote method. Each is answered at once: it changes the
@@ -86,6 +89,21 @@ class PicturesSession extends Session {
       this.library.stats.queued++;
     }
     return wanted.length;
+  }
+
+  /**
+   * Verifies the originals: a job that starts the verifier, a worker client that reads them in a
+   * process of its own and writes what it finds (workers/verifier.js). Cancelling the
+   * verification's job stops it, and keeps what it wrote.
+   */
+  verify() {
+    signedInOnly(this);
+    const library = this.library;
+    if (library.verification !== null && busy(library.verification)) return false;
+    library.verification = new Verification(library, library.stats.pictures);
+    library.verification.job = this.fountain.enqueue(new Job("verify", { target: library.verification }));
+    library.stats.queued++;
+    return true;
   }
 
   /** Converts each node to a format, with an operation: a new conversion under it, at once, and a job that fills it in. */
@@ -137,7 +155,7 @@ class PicturesSession extends Session {
     }
   }
 
-  /** Cancels the jobs of nodes. */
+  /** Cancels the jobs of nodes, or of a verification. */
   cancel(...nodes) {
     signedInOnly(this);
     for (const node of nodes) if (node.job && busy(node)) this.fountain.cancelJob(node.job);
@@ -219,7 +237,7 @@ function handlersFor(fountain) {
           for (const each of found) {
             let page = library.pages[library.pages.length - 1];
             if (page === undefined || page.pictures.length >= PAGE_SIZE) {
-              page = new Page(library.pages.length + 1);
+              page = new Page(library.pages.length + 1, library);
               library.pages.push(page);
             }
             const picture = new Picture(each.name.replace(/\.[^.]+$/, ""), each.name, page, each.format);
@@ -273,6 +291,23 @@ function handlersFor(fountain) {
       });
     },
 
+    /**
+     * Verifies the originals in a worker client, signed in as the library's verifier, which
+     * writes what it finds and the verification's counts itself. The job ends when it does, and
+     * cancelling the job stops it.
+     */
+    verify: async (job, { signal, fork }) => {
+      const verification = job.target;
+      const library = verification.library;
+      const worker = fork(VERIFIER, {
+        user: library.verifier,
+        give: { library, verification },
+        env: { ORIGINALS: originals, VERIFY_DELAY: String(context.verifyDelay) },
+      });
+      const code = await worker.exited;
+      if (code !== 0 && !signal.aborted) throw new Error("The verifier ended with code " + code + ".");
+    },
+
     /** Converts, into the conversion's work directory, and makes the result's thumbnail. */
     convert: async (job, { signal, update }) => {
       const conversion = job.target;
@@ -297,18 +332,31 @@ function handlersFor(fountain) {
  * a database in memory and work directories in a temporary directory; `vite: false` serves the
  * protocol only; `remove` replaces how directories are deleted, for measuring a slow disk.
  */
-export async function startServer({ port = 5191, vite = true, data = null, originals, delay = 0, concurrency = 4, remove, heartbeat, lmdb = {}, log = () => {} } = {}) {
+export async function startServer({ port = 5191, vite = true, data = null, originals, delay = 0, verifyDelay = 0, concurrency = 4, remove, heartbeat, lmdb = {}, log = () => {} } = {}) {
   const store = data === null ? new MemoryStore() : new LmdbStore(join(data, "db"), lmdb);
   const well = open({ store });
   const files = fileRoot(well, data === null ? mkdtempSync(join(tmpdir(), "pictures-work-")) : join(data, "work"), remove ? { remove } : {});
   const fountain = createFountain({ well, Session: PicturesSession, superUser: { name: "admin", password: PASSWORD }, code: CODE });
-  contexts.set(fountain, { files, originals, delay });
+  contexts.set(fountain, { files, originals, delay, verifyDelay });
   for (const [name, rules] of Object.entries(selectors)) fountain.registerSelector(name, rules);
 
   if (well.root.library === undefined) {
     const admin = fountain.sessionFor(fountain.superUser);
     for (const name of USERS) fountain.call(admin, "createUser", [{ name, password: PASSWORD }]);
     well.atomic(() => { well.root.library = new Library("Pictures"); });
+  }
+  const library = well.root.library;
+  if (!library.verifier) {
+    // The user the verifier signs in as: one no one signs in as with a password, made for the
+    // work, with the rights it needs (Fountain's workers.md, W1).
+    const admin = fountain.sessionFor(fountain.superUser);
+    const existing = fountain.accountNamed("verifier");
+    const verifier = existing ? existing.user : fountain.call(admin, "createUser", [{ name: "verifier", password: randomBytes(24).toString("hex") }]);
+    well.atomic(() => {
+      library.verifier = verifier;
+      if (library.verification === undefined) library.verification = null;
+      for (const page of library.pages) if (!page.library) page.library = library; // pages from before verification
+    });
   }
 
   const report = (error) => log(error && error.message ? error.message : String(error));
@@ -336,7 +384,7 @@ export async function startServer({ port = 5191, vite = true, data = null, origi
     well, fountain, files, work, jobs, http,
     port: http.address().port,
     async close() {
-      jobs.stop();
+      await jobs.stop(); // and the workers of its jobs
       work.stop();
       await sockets.close();
       if (viteServer !== null) await viteServer.close();
@@ -361,6 +409,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     remove: removeDelay > 0 ? async (path) => { await new Promise((resolve) => setTimeout(resolve, removeDelay)); await rm(path, { recursive: true, force: true }); } : undefined,
     delay: process.env.DELAY === undefined ? 300 : Number(process.env.DELAY),
     concurrency: Number(process.env.CONCURRENCY) || 4,
+    verifyDelay: Number(process.env.VERIFY_DELAY) || 0,
     log: (message) => console.log(message),
   });
   for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => server.close().then(() => process.exit(0)));

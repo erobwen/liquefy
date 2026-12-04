@@ -1,12 +1,12 @@
 import assert from "assert";
-import { mkdtempSync, rmSync, existsSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, existsSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClientStore } from "@liquefy/fountain/client";
 import { connectWebSocket } from "@liquefy/fountain/client/websocket";
 import { synchronized } from "@liquefy/deepwell";
 import { startServer, PASSWORD, PicturesPage } from "../server.js";
-import { defineClasses, CODE } from "../shared/classes.js";
+import { defineClasses, tagsOf, CODE } from "../shared/classes.js";
 import { generateOriginals } from "../converter/generate.js";
 import { generate, writeImage } from "../converter/images.js";
 
@@ -367,5 +367,122 @@ describe("a picture library from before its pages were queries", function () {
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the tags of a picture library", function () {
+  this.timeout(60000);
+  let base;
+  let server;
+  const ann = () => server.fountain.sessionFor(server.fountain.accountNamed("ann").user);
+  const call = (method, ...parameters) => server.fountain.call(ann(), method, parameters);
+  const all = () => server.well.root.pictures.members({});
+  const originalsOf = (pictures) => [...pictures].map((picture) => picture.original);
+  const tagged = (...tags) => originalsOf(all().filter((picture) => tags.every((tag) => picture.tags.includes(tag))));
+  const tagCounts = () => Object.fromEntries(server.well.root.tags.members({}).filter((tag) => tag.count > 0).map((tag) => [tag.name, tag.count]));
+
+  before(async function () {
+    base = mkdtempSync(join(tmpdir(), "pictures-tags-"));
+    const originals = join(base, "originals");
+    generateOriginals(originals, 60);
+    mkdirSync(join(originals, "Trips", "2024"), { recursive: true });
+    writeFileSync(join(originals, "Trips", "2024", "bay-at-dusk.ppm"), writeImage(generate(3, 64, 64), "ppm"));
+    writeFileSync(join(originals, "Trips", "old harbour 2.bmp"), writeImage(generate(4, 64, 64), "bmp"));
+    server = await startServer({ port: 0, vite: false, data: join(base, "data"), originals });
+    call("importOriginals");
+    await until(() => server.well.root.library.importJob.state === "done", "the import");
+  });
+
+  after(async function () {
+    await server.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  it("derives the tags of an original from its path and its name", function () {
+    assert.deepEqual(tagsOf("bay-00018.bmp"), ["bay", "bmp"]);
+    assert.deepEqual(tagsOf("Trips/2024/bay-at-dusk.ppm"), ["trips", "2024", "bay", "at", "dusk", "ppm"]);
+    assert.deepEqual(tagsOf("Trips/old harbour 2.bmp"), ["trips", "old", "harbour", "bmp"]);
+    assert.deepEqual(tagsOf("ppm/ppm.ppm"), ["ppm"], "each once");
+    assert.deepEqual(tagsOf("README"), ["readme"]);
+  });
+
+  it("imports the originals of the directories inside, and tags each by where it was found", function () {
+    assert.equal(all().length, 62);
+    const dusk = all().find((picture) => picture.original === "Trips/2024/bay-at-dusk.ppm");
+    assert.equal(dusk.name, "bay-at-dusk");
+    assert.deepEqual([...dusk.tags], ["trips", "2024", "bay", "at", "dusk", "ppm"]);
+    const counts = tagCounts();
+    assert.equal(counts.trips, 2);
+    assert.equal(counts.bay, 4, "three of the sixty, and the one at dusk");
+    assert.equal(counts.bmp + counts.ppm + counts.pgm, 62);
+    for (const tag of server.well.root.tags.members({})) assert.equal(tag.pictures.size, tag.count, tag.name);
+  });
+
+  it("gives the pictures of a path: those that have every tag of it, and of those, the ones named so", function () {
+    assert.equal(call("explore").items.length, 62);
+    assert.deepEqual(originalsOf(call("explore", ["bay"]).items), tagged("bay"));
+    assert.deepEqual(originalsOf(call("explore", ["bmp", "bay"]).items), tagged("bay", "bmp"));
+    assert.equal(tagged("bay", "bmp").length, 1);
+    assert.deepEqual(originalsOf(call("explore", ["ppm", "trips", "bay"]).items), ["Trips/2024/bay-at-dusk.ppm"]);
+    assert.deepEqual(originalsOf(call("explore", ["bay", "nothing"]).items), [], "a tag that no picture has");
+    assert.deepEqual(originalsOf(call("explore", ["harbour"], "OLD").items), ["Trips/old harbour 2.bmp"]);
+    assert.deepEqual(originalsOf(call("explore", [], "old").items), ["Trips/old harbour 2.bmp"], "without tags, a search");
+    assert.throws(() => call("explore", "bay"), /list of tags/);
+  });
+
+  it("is live: a picture tagged or untagged comes and goes, in the path and in the tags", async function () {
+    const path = call("explore", ["bmp", "favourite"]);
+    const tags = call("tags");
+    const names = () => [...tags.items].map((tag) => tag.name);
+    assert.deepEqual(names(), Object.keys(tagCounts()).sort(), "in order of their names");
+    assert.ok(!names().includes("favourite"));
+    const [first, second] = all().filter((picture) => picture.tags.includes("bmp"));
+    const other = all().find((picture) => picture.tags.includes("ppm"));
+    assert.equal(call("tag", " Favourite ", first, second, other), 3);
+    assert.equal(call("tag", "favourite", first), 0, "it has it already");
+    await until(() => path.items.length === 2 && names().includes("favourite"), "the tagged pictures");
+    assert.deepEqual(originalsOf(path.items), originalsOf([first, second]));
+    assert.equal(tagCounts().favourite, 3);
+    assert.equal(call("untag", "favourite", first), 1);
+    await until(() => path.items.length === 1, "the untagged picture to leave");
+    assert.equal(call("untag", "favourite", second, other), 2);
+    await until(() => path.items.length === 0 && !names().includes("favourite"), "the tag to go");
+    // A tag that no picture has any more is kept, and not listed: the path that has it is still live.
+    assert.equal(call("tag", "favourite", first), 1);
+    await until(() => path.items.length === 1 && names().includes("favourite"), "the picture tagged again");
+    assert.equal(call("untag", "favourite", first), 1);
+    // And a path with a tag that was never given shows what is given it later.
+    const never = call("explore", ["starred"]);
+    assert.equal(never.items.length, 0);
+    assert.equal(call("tag", "starred", other), 1);
+    await until(() => never.items.length === 1, "the first picture of a new tag");
+    assert.equal(call("untag", "starred", other), 1);
+    assert.throws(() => call("tag", "  ", first), /Not a tag/);
+  });
+
+  it("takes a removed picture out of its tags", async function () {
+    const path = call("explore", ["trips"]);
+    const dusk = all().find((picture) => picture.name === "bay-at-dusk");
+    assert.equal(path.items.length, 2);
+    assert.equal(call("remove", dusk), 1);
+    await until(() => path.items.length === 1, "the removed picture to leave");
+    const counts = tagCounts();
+    assert.equal(counts.trips, 1);
+    assert.equal(counts.bay, 3);
+    assert.equal(counts.dusk, undefined, "the last picture of a tag takes the tag with it");
+    for (const tag of server.well.root.tags.members({})) assert.equal(tag.pictures.size, tag.count, tag.name);
+  });
+
+  it("tags a library from before its pictures had tags, as the server starts", async function () {
+    const before = tagCounts();
+    const { well } = server;
+    well.atomic(() => {
+      for (const picture of well.root.pictures.members({})) delete picture.tags;
+      delete well.root.tags;
+    });
+    await server.close();
+    server = await startServer({ port: 0, vite: false, data: join(base, "data"), originals: join(base, "originals") });
+    assert.deepEqual(tagCounts(), before);
+    assert.deepEqual(originalsOf(call("explore", ["bay", "bmp"]).items), tagged("bay", "bmp"));
   });
 });

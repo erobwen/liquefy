@@ -17,12 +17,28 @@
  */
 
 /** The code version: a deploy that changes the browser's code changes it. */
-export const CODE = "4";
+export const CODE = "5";
 
 export const FORMATS = ["bmp", "ppm", "pgm"];
 export const OPERATIONS = ["none", "gray", "invert", "sepia", "half"];
 /** How many pictures a page of the library, or of a search, shows. */
 export const PAGE_SIZE = 100;
+/** How many tags a client is shown, in order of their names. */
+export const TAG_LIMIT = 500;
+
+/**
+ * The tags an original has, from where it was found and what it is called: the directories of
+ * its path, the words of its file's name (not its numbers), and its file's extension. In lower
+ * case, each once, in that order. `original` is its path among the originals, with "/" between.
+ */
+export function tagsOf(original) {
+  const parts = original.toLowerCase().split("/");
+  const file = parts.pop();
+  const dot = file.lastIndexOf(".");
+  const words = (dot > 0 ? file.slice(0, dot) : file).split(/[^\p{L}]+/u).filter((word) => word.length > 1);
+  const extension = dot > 0 ? [file.slice(dot + 1)] : [];
+  return [...new Set([...parts, ...words, ...extension].filter((tag) => tag !== ""))];
+}
 
 /** What the verifier may write of a picture: what it finds out about its original. */
 export const VERIFIED = ["checksum", "problem", "broken", "format", "width", "height"];
@@ -98,6 +114,7 @@ export function defineClasses({ Synchronized, synchronized }) {
       this.name = name;
       this.original = original; // the file's name in the originals directory
       this.library = library;
+      this.tags = synchronized([]); // the names of its tags (tagsOf): a path in the explorer is a set of them
       this.preview = null; // a Directory inside the work directory, with the picture decoded and its thumbnail
       this.broken = false;
       this.checksum = null; // of the original, as the last verification found it
@@ -120,6 +137,19 @@ export function defineClasses({ Synchronized, synchronized }) {
     }
   }
 
+  /**
+   * A tag, and how many pictures have it. On the server it has the index of those pictures too,
+   * which a client is not given.
+   */
+  class Tag extends Synchronized {
+    constructor(name) {
+      super();
+      this.name = name;
+      this.count = 0;
+    }
+    canWrite() { return false; }
+  }
+
   /** A small picture, in BMP, for a list: an object of its own, loaded only where it is shown. */
   class Thumbnail extends Synchronized {
     constructor(data, width, height) {
@@ -134,7 +164,7 @@ export function defineClasses({ Synchronized, synchronized }) {
   return {
     PicturesStats: Stats, PicturesLibrary: Library,
     PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail,
-    PicturesVerification: Verification,
+    PicturesVerification: Verification, PicturesTag: Tag,
   };
 }
 
@@ -149,6 +179,10 @@ export const selectors = {
   pictures: {
     "Fountain.Query": (query, selection) => selection.add(...query.items),
     PicturesPicture: (picture, selection) => selection.add(...[picture.job, picture.thumbnail].filter(Boolean)),
+  },
+  // The tags: a live query's items, each a tag with its count.
+  tags: {
+    "Fountain.Query": (query, selection) => selection.add(...query.items),
   },
   // One node and everything converted from it, with thumbnails and jobs.
   node: {

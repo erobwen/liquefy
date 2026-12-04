@@ -11,8 +11,12 @@ npm run fountain:pictures
 ```
 
 Open http://localhost:5191, and sign in as `ann`, `ben` or `cy`. Import the originals (three
-hundred are made the first time, in `originals`), turn the pages, select pictures by clicking them,
-and make previews of them. Select one original and press Convert, or click its name: the Convert
+hundred are made the first time, in `originals`). The Explore tab is a file system of tags: every
+original is tagged by the directories it was found in, the words of its file's name and its
+extension, and a path is a set of tags, which shows the originals that have every one of them.
+Click tags on the left, or type one in the path bar and press Enter. Select originals by clicking
+them (with Ctrl, several), and give them a tag of your own, or take one away, on the right. Select
+one original and press Convert, or double-click it: the Convert
 tab shows it as the root of a tree of everything converted from it. Pick a node in the tree and
 convert it, which adds a node below it. (The Batch convert tab is not made yet.) Open a second tab
 as someone else: it shows the same work, as it
@@ -20,9 +24,9 @@ happens. Remove pictures: they are gone at once, in every tab, and their files g
 background. Verify the originals: a worker client, a process of its own, reads and decodes every
 one, and marks the pictures whose original is missing, unreadable or changed, while every tab
 watches the count grow. Change or delete a file in `originals` and verify again. Type in the search
-box: the pictures whose names begin with what you typed, a hundred a page, from a live query on the
-server. Rename a picture in another tab, and it moves into the results, or out of them, as it is
-renamed.
+box: the originals of the path whose names begin with what you typed, a hundred a page, from a
+live query on the server. Tag an original in another tab, and it moves into the path shown, or
+out of it, as it is tagged.
 
 The database is on LMDB, in `data`; remove the directory to start over. `DELAY` makes each
 conversion take at least that many milliseconds (300 by default), `CONCURRENCY` sets how many run
@@ -35,9 +39,12 @@ at once (4), and `VERIFY_DELAY` makes the verifier wait between batches, to watc
   the selectors: the library (its counts, its import and its verification, not its pictures), a
   page of pictures with their jobs and thumbnails, and one node with everything converted from it.
 - `server.js` - the session's methods, each answered at once (import, verify, browse, search,
-  preview, convert, remove, drop a preview, cancel), the job handlers that do the work with the
-  converter, and the two indexes that hold the pictures, in the order of their originals and by
-  name. A page of the library, and of a search, is a live query of one of them, a hundred
+  preview, convert, remove, drop a preview, cancel, explore, tag), the job handlers that do the
+  work with the converter, and the indexes that hold the pictures: in the order of their originals,
+  by name, and one for each tag, of the pictures that have it. An index files a member under one
+  key, so a picture with five tags is in five indexes; a path of several tags is a query of the
+  smallest of them, filtered by the others. A tag that loses its last picture is kept, and not
+  listed, so that a query of a path with it stays live. A page of the library, and of a search, is a live query of one of them, a hundred
   pictures, which the client pages by writing its cursors
   ([Fountain's queries](../fountain/documents/queries.md)): a client holds the page it shows, and
   no more of the library. A library from before, kept in pages of a hundred, is migrated as the
@@ -51,8 +58,9 @@ at once (4), and `VERIFY_DELAY` makes the verifier wait between batches, to watc
 - `src/state.js` - the client store on Cascade's world, and the subscriptions, which follow what
   the page shows.
 - `src/loading.js` - the loading wrapper that every view of a shared object goes through.
-- `src/App.js` - the page: the Explore tab, with the originals, and the Convert tab, with one
-  original's tree of conversions.
+- `src/App.js` - the page, its tabs, and the Convert tab, with one original's tree of conversions.
+- `src/Explore.js` - the Explore tab: the tags, the path, the originals of it, and those selected.
+- `src/parts.js` - what the tabs share: a job's state, a thumbnail.
 
 What it does not have: no API routes, no serialization, no deletion code, no polling, no cache.
 

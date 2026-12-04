@@ -14,8 +14,8 @@
 
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
-import { openSync, readSync, closeSync, readdirSync, readFileSync, mkdtempSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { openSync, readSync, closeSync, readdirSync, readFileSync, mkdtempSync, realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
@@ -25,7 +25,7 @@ import { open, registerClasses, Synchronized, synchronized, Index } from "@lique
 import { fileRoot } from "@liquefy/deepwell/files";
 import { createFountain, Session, Job, runProcess, RemoteError } from "@liquefy/fountain";
 import { serveWebSockets } from "@liquefy/fountain/websocket";
-import { defineClasses, selectors, CODE, FORMATS, OPERATIONS, PAGE_SIZE } from "./shared/classes.js";
+import { defineClasses, selectors, tagsOf, CODE, FORMATS, OPERATIONS, PAGE_SIZE, TAG_LIMIT } from "./shared/classes.js";
 import { infoOf } from "./converter/images.js";
 import { generateOriginals } from "./converter/generate.js";
 
@@ -35,7 +35,7 @@ const VERIFIER = join(here, "workers", "verifier.js");
 
 const classes = defineClasses({ Synchronized, synchronized });
 registerClasses(classes);
-const { PicturesLibrary: Library, PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail, PicturesVerification: Verification } = classes;
+const { PicturesLibrary: Library, PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail, PicturesVerification: Verification, PicturesTag: Tag } = classes;
 
 /**
  * The library's pictures, in the order of their originals' names, which is the order they are
@@ -53,7 +53,54 @@ class PicturesByOriginal extends Index {
 class PicturesByName extends Index {
   keyOf(picture) { return picture.name.toLowerCase(); }
 }
-registerClasses({ PicturesByOriginal, PicturesByName });
+
+/**
+ * The tags by name: what holds them, and what a client's list of tags reads. A tag has an index
+ * of its own, `pictures`, a PicturesByOriginal of the pictures that have it: an index files a
+ * member under one key (Deepwell's indexes.md), so a picture with five tags is a member of five
+ * indexes. A path of several tags is a query of the smallest of them, filtered by the others.
+ */
+class TagsByName extends Index {
+  keyOf(tag) { return tag.name; }
+}
+registerClasses({ PicturesByOriginal, PicturesByName, TagsByName });
+
+/** Gives a picture a tag, which is made if no picture had it. False if it had it already. */
+function addTag(root, picture, name) {
+  if (picture.tags.includes(name)) return false;
+  let [tag] = root.tags.get(name);
+  if (tag === undefined) {
+    tag = new Tag(name);
+    tag.pictures = new PicturesByOriginal();
+    root.tags.add(tag);
+  }
+  tag.pictures.add(picture);
+  tag.count++;
+  picture.tags.push(name);
+  return true;
+}
+
+/**
+ * Takes a tag from a picture. False if it did not have it. A tag that no picture has any more is
+ * kept, with its index, and not listed: a query of a path with it stays live, and shows the
+ * pictures given the tag again.
+ */
+function removeTag(root, picture, name) {
+  const at = picture.tags.indexOf(name);
+  if (at === -1) return false;
+  picture.tags.splice(at, 1);
+  const [tag] = root.tags.get(name);
+  if (tag === undefined) return true;
+  tag.pictures.delete(picture);
+  tag.count--;
+  return true;
+}
+
+/** A tag's name as it is kept: trimmed, in lower case, without "/". Null if nothing is left. */
+function tagName(text) {
+  const name = typeof text === "string" ? text.trim().toLowerCase().replaceAll("/", "") : "";
+  return name === "" || name.length > 40 ? null : name;
+}
 
 /**
  * A page of up to a hundred pictures, as libraries kept them before their pages were queries:
@@ -142,6 +189,55 @@ class PicturesSession extends Session {
   }
 
   /**
+   * The pictures of a path, a set of tags: those that have every one of them, in the order of
+   * their originals, a hundred at a time, and of those, with `text`, the ones whose names begin
+   * with it. A live query, subscribed to with the selector "pictures" and paged by its cursors,
+   * as browse and search are, which it is without tags. With tags it is a query of the index of
+   * the tag that the fewest pictures have, filtered by the others and by the name: a picture
+   * tagged, renamed, imported or removed meanwhile comes and goes as it happens. A computation
+   * examines at most twenty pages of that index (queries.md Q4): where the others refuse more
+   * than that, a page is not full, and says that there is more.
+   */
+  explore(tags = [], text = "") {
+    signedInOnly(this);
+    if (!Array.isArray(tags) || tags.some((tag) => typeof tag !== "string") || typeof text !== "string") throw new RemoteError("A path is a list of tags.");
+    const root = this.fountain.well.root;
+    const names = [...new Set(tags)];
+    const prefix = text.trim().toLowerCase();
+    if (names.length === 0) return prefix === "" ? this.browse() : this.search(text);
+    // A tag that was never given has no index: the path is read from the others', or from the
+    // library's, and filtered by it, so that it shows the pictures given the tag later.
+    const found = names.map((name) => root.tags.get(name)[0]).filter(Boolean);
+    const smallest = found.length === 0 ? null : found.reduce((least, tag) => (tag.count < least.count ? tag : least));
+    const others = names.filter((name) => smallest === null || name !== smallest.name);
+    const filter = others.length === 0 && prefix === "" ? undefined
+      : (picture) => others.every((name) => picture.tags.includes(name)) && picture.name.toLowerCase().startsWith(prefix);
+    return this.fountain.query(this, smallest === null ? root.pictures : smallest.pictures, { limit: PAGE_SIZE }, { filter, maxLimit: PAGE_SIZE, scan: 20 * PAGE_SIZE });
+  }
+
+  /** The tags that pictures have, in order of their names, each with how many have it: a live query, subscribed to with the selector "tags". */
+  tags() {
+    signedInOnly(this);
+    return this.fountain.query(this, this.fountain.well.root.tags, { limit: TAG_LIMIT }, { filter: (tag) => tag.count > 0, maxLimit: TAG_LIMIT });
+  }
+
+  /** Gives pictures a tag. Returns how many did not have it. */
+  tag(name, ...pictures) {
+    signedInOnly(this);
+    const tag = tagName(name);
+    if (tag === null) throw new RemoteError("Not a tag.");
+    const root = this.fountain.well.root;
+    return pictures.filter((picture) => picture instanceof Picture && root.pictures.has(picture) && addTag(root, picture, tag)).length;
+  }
+
+  /** Takes a tag from pictures. Returns how many had it. */
+  untag(name, ...pictures) {
+    signedInOnly(this);
+    const root = this.fountain.well.root;
+    return pictures.filter((picture) => picture instanceof Picture && root.pictures.has(picture) && removeTag(root, picture, name)).length;
+  }
+
+  /**
    * The pictures whose names begin with `text`, without regard to case, a hundred at a time: a
    * live query, which the client subscribes to with the selector "pictures", and pages by writing its cursors. Renamed, imported and removed pictures come and
    * go as it happens. An empty text is every picture, by name.
@@ -187,6 +283,7 @@ class PicturesSession extends Session {
       if (node instanceof Picture) {
         if (!root.pictures.delete(node)) continue;
         root.picturesByName.delete(node);
+        for (const name of [...node.tags]) removeTag(root, node, name); // its tags' indexes hold it too
         this.library.stats.pictures--;
       } else if (node instanceof Conversion) {
         const at = node.source.conversions.indexOf(node);
@@ -270,13 +367,18 @@ function handlersFor(fountain) {
 
   return {
     /**
-     * Adds the originals not yet imported, in order of their names, 25 at a time:
+     * Adds the originals not yet imported, in order of their paths, 25 at a time:
      * each a transaction of its own, with a pause between, so that clients are answered between
-     * them (guide, section 2.7).
+     * them (guide, section 2.7). The originals are the files of the directory and of those inside
+     * it; each is tagged by where it was found and what it is called (tagsOf).
      */
     import: async (job, { update }) => {
       const library = job.target;
-      const names = readdirSync(originals).filter((name) => !name.startsWith(".")).sort();
+      const names = readdirSync(originals, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => relative(originals, join(entry.parentPath ?? entry.path, entry.name)).replaceAll("\\", "/"))
+        .filter((name) => !name.split("/").some((part) => part.startsWith(".")))
+        .sort();
       while (library.imported < names.length) {
         const batch = names.slice(library.imported, library.imported + IMPORT_BATCH);
         const found = batch.map((name) => {
@@ -288,13 +390,14 @@ function handlersFor(fountain) {
         });
         update(() => {
           for (const each of found) {
-            const picture = new Picture(each.name.replace(/\.[^.]+$/, ""), each.name, library, each.format);
+            const picture = new Picture(each.name.split("/").pop().replace(/\.[^.]+$/, ""), each.name, library, each.format);
             picture.width = each.width ?? null;
             picture.height = each.height ?? null;
             picture.broken = each.broken === true;
             picture.work = files.directory(picture.name);
             fountain.well.root.pictures.add(picture);
             fountain.well.root.picturesByName.add(picture);
+            for (const tag of tagsOf(each.name)) addTag(fountain.well.root, picture, tag);
           }
           library.imported += found.length;
           library.stats.pictures += found.length;
@@ -414,6 +517,16 @@ export async function startServer({ port = 5191, vite = true, data = null, origi
       well.root.picturesByName = byName;
     });
   }
+  if (!well.root.tags) {
+    // A library from before its pictures had tags: each is given those of its original, once.
+    well.atomic(() => {
+      well.root.tags = new TagsByName();
+      for (const picture of well.root.pictures.members({})) {
+        picture.tags = synchronized([]);
+        for (const tag of tagsOf(picture.original)) addTag(well.root, picture, tag);
+      }
+    });
+  }
   if (!library.verifier) {
     // The user the verifier signs in as: one no one signs in as with a password, made for the
     // work, with the rights it needs (Fountain's workers.md, W1).
@@ -443,7 +556,9 @@ export async function startServer({ port = 5191, vite = true, data = null, origi
   });
   if (vite) {
     const { createServer: createViteServer } = await import("vite");
-    viteServer = await createViteServer({ root: here, server: { middlewareMode: true, hmr: { server: http } }, appType: "spa" });
+    // The root as the file system spells it: on Windows a drive letter in another case than the
+    // one Vite finds for a file makes it serve one module under two addresses, and so twice.
+    viteServer = await createViteServer({ root: realpathSync.native(here), server: { middlewareMode: true, hmr: { server: http } }, appType: "spa" });
   }
   const sockets = serveWebSockets(fountain, { server: http, path: "/fountain", heartbeat });
   await new Promise((resolve) => http.listen(port, resolve));

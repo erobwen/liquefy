@@ -60,8 +60,11 @@ export const ui = observable({
   node: null, // the node picked in its tree: the original, or something converted from it
   format: "ppm",
   operation: "gray",
-  searchText: "", // what is typed in the search box
-  query: null, // the pictures shown: a live query, of the library or of a search (Fountain's queries.md)
+  path: [], // the explorer's path: the tags that every picture shown has
+  searchText: "", // what is typed in the search box: how the names of those shown begin
+  tagText: "", // what is typed in the path bar, to find a tag to add
+  tags: null, // the tags there are, each with its count: a live query
+  query: null, // the pictures shown: a live query, of the path and the search (Fountain's queries.md)
   page: 1, // which page of it, as counted here
 });
 
@@ -108,12 +111,26 @@ export function toggleSelected(node) {
   else ui.selected[id] = node;
 }
 
+/** Selects one picture, and no other. */
+export function selectOnly(node) {
+  clearSelection();
+  ui.selected[idOf(node)] = node;
+}
+
 export function selectedNodes() {
   return Object.values(ui.selected);
 }
 
 export function clearSelection() {
   for (const id of Object.keys(ui.selected)) delete ui.selected[id];
+}
+
+/** Shows another path: the pictures that have every tag of it. */
+export function setPath(path) {
+  ui.path = [...new Set(path)];
+  ui.tagText = "";
+  clearSelection();
+  show(ui.searchText);
 }
 
 /** Calls a session method with the selected nodes, and clears the selection. */
@@ -124,8 +141,8 @@ export function withSelected(method, ...first) {
   return store.session[method](...first, ...nodes);
 }
 
-// The pictures shown: a live query on the server, of the library in the order it was imported,
-// or of the pictures named what is typed, a hundred at a time, subscribed to while it is shown.
+// The pictures shown: a live query on the server, of the pictures that have every tag of the
+// path, and are named what is typed, a hundred at a time, subscribed to while it is shown.
 // The client holds the page it shows, and nothing more. Each change of the text asks for a new
 // query, and lets the last go; a page is a write of its cursors, which the server answers by
 // computing it again.
@@ -144,7 +161,7 @@ export function typeSearch(text) {
   }, 150);
 }
 
-/** Shows the first page of the pictures named `text`, or of the library if it is empty. */
+/** Shows the first page of the path's pictures named `text`, or of all of them if it is empty. */
 export async function show(text) {
   const count = ++shownCount;
   if (shownSubscription !== null) shownSubscription.release(); // the server stops the query
@@ -155,7 +172,7 @@ export async function show(text) {
     ui.query = null;
     return;
   }
-  const query = await (text.trim() === "" ? session.browse() : session.search(text));
+  const query = await session.explore(Object.freeze([...ui.path]), text);
   const subscription = store.subscribe(query, "pictures");
   if (count !== shownCount) {
     subscription.release(); // a later search came first
@@ -193,6 +210,17 @@ export function turnPage(forward) {
 // Once signed in: subscribe to the library, once, and show its first page. Done after the
 // repeater, since it writes.
 let subscribed = null;
+let tagsSubscription = null;
+
+/** Asks for the tags, and subscribes to them: again after reconnecting, as for the pictures. */
+async function showTags(session) {
+  const query = await session.tags();
+  if (session !== store.session || session.user === null) return;
+  if (tagsSubscription !== null) tagsSubscription.release();
+  tagsSubscription = store.subscribe(query, "tags");
+  ui.tags = query;
+}
+
 ensure(() => {
   const session = store.session;
   const user = session ? session.user : null;
@@ -200,7 +228,10 @@ ensure(() => {
   queueMicrotask(() => {
     if (user && home && subscribed === null) subscribed = store.subscribe(home, "library");
     // A query does not outlive its connection (queries.md Q8): after reconnecting, ask again.
-    if (user && home && session !== shownSession) show(ui.searchText);
+    if (user && home && session !== shownSession) {
+      show(ui.searchText);
+      showTags(session);
+    }
     if (!user && subscribed !== null) {
       subscribed = null; // signing out ends the subscriptions
       clearSelection();
@@ -212,6 +243,10 @@ ensure(() => {
       shownSession = null;
       ui.query = null;
       ui.searchText = "";
+      tagsSubscription = null;
+      ui.tags = null;
+      ui.path = [];
+      ui.tagText = "";
     }
   });
 });

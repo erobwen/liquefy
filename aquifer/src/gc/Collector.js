@@ -266,13 +266,14 @@ export class Collector {
   finish(gc, cohort) {
     if (cohort.pending.check > 0) {
       const batch = this.takeChecks(gc, cohort.id);
+      const cost = batch.reduce((sum, item) => sum + this.checkCost(gc, item), 0); // before the check, which may take a cluster apart
       this.stats.check++;
       this.lastStep = { ...checkStep(cohort.id, batch), reclaimed: false };
       this.check(gc, batch, cohort.id);
       const { pending } = gc.cohort(gc.findCohort(cohort.id));
       if (pending.expand > 0 || pending.mark > 0 || pending.check > 0) return;
       // What the check took counts against the reclaim: a step does the work of one budget.
-      const room = gc.options.reclaimBudget - batch.reduce((cost, item) => cost + (isRegionItem(item) ? gc.options.regionCheckCost : 1), 0);
+      const room = gc.options.reclaimBudget - cost;
       if (room <= 0) return; // reclaimed by the next step
       if (this.holdsBack(gc, cohort.id)) return;
       this.lastStep.reclaimed = true;
@@ -560,9 +561,30 @@ export class Collector {
     const FOUND = 1;
     const STOP = 2;
     const seen = new Set();
+    // What the check reads of a region, read once: a cluster of clusters is gone through once
+    // for each region that has a flag on it, and the same regions flag many of its members.
+    const once = (read) => {
+      const known = new Map();
+      return (region) => {
+        let value = known.get(region);
+        if (value === undefined) known.set(region, value = read(region));
+        return value;
+      };
+    };
+    const membersOf = once((region) => gc.regionMembers(region));
+    const edgesOf = once((region) => gc.edgesOfRegion(region));
+    const flags = new Map(); // a region → the regions that have a flag on it, less those deleted here
+    const flagsOn = (region) => {
+      if (!flags.has(region)) flags.set(region, gc.flagSources(region));
+      return flags.get(region);
+    };
+    const deleteFlag = (target, source) => {
+      gc.deleteFlag(target, source);
+      if (flags.has(target)) flags.set(target, flags.get(target).filter((other) => other !== source));
+    };
     const visit = (target, source) => {
       if (!gc.regionExists(source)) {
-        gc.deleteFlag(target, source);
+        deleteFlag(target, source);
         return NONE;
       }
       if (gc.isInside(source, cluster)) return FOUND; // inside: not a referrer from outside
@@ -574,7 +596,7 @@ export class Collector {
       let found = false;
       if (gc.cluster(target).level === 0) {
         for (const region of gc.levelZeroRegions(source)) {
-          for (const { source: from, target: to } of gc.edgesOfRegion(region)) {
+          for (const { source: from, target: to } of edgesOf(region)) {
             const meta = gc.meta(to);
             if (!meta || meta.region !== target) continue;
             found = true;
@@ -589,10 +611,10 @@ export class Collector {
           }
         }
       } else {
-        for (const member of gc.regionMembers(target)) {
-          for (const narrower of gc.flagSources(member)) {
+        for (const member of membersOf(target)) {
+          for (const narrower of flagsOn(member)) {
             if (!gc.regionExists(narrower)) {
-              gc.deleteFlag(member, narrower);
+              deleteFlag(member, narrower);
               continue;
             }
             const next = gc.isInside(narrower, source) ? narrower : gc.isInside(source, narrower) ? source : null;
@@ -603,21 +625,27 @@ export class Collector {
           }
         }
       }
-      if (!found) gc.deleteFlag(target, source);
+      if (!found) deleteFlag(target, source);
       return found ? FOUND : NONE;
     };
-    for (const source of gc.flagSources(cluster)) if (visit(cluster, source) === STOP) return;
+    for (const source of flagsOn(cluster)) if (visit(cluster, source) === STOP) return;
   }
 
   /**
-   * Looks for a stable referrer of every member in the batch. A stable referrer rescues; a
-   * referrer in another active cohort merges the two cohorts; referrers in this cohort leave the
-   * member checked.
+   * What an item of a check batch counts for, in objects. A suspended cluster counts for
+   * several; one of clusters, a meta-region, for a whole step: its check goes through every
+   * member and the flags of each, and is not divided (backlog, item 2).
    */
-  /** A step's batch of checks: a step's budget of objects, a suspended cluster counting for several. */
+  checkCost(gc, item) {
+    if (!isRegionItem(item)) return 1;
+    const region = regionOfItem(item);
+    if (gc.regionExists(region) && gc.cluster(region).level > 0) return gc.options.stepBudget;
+    return gc.options.regionCheckCost;
+  }
+
+  /** A step's batch of checks: a step's budget of what they count for, and one at least. */
   takeChecks(gc, cohortId) {
-    const regionCost = gc.options.regionCheckCost;
-    return gc.take(cohortId, "check", gc.options.stepBudget, (item) => (isRegionItem(item) ? regionCost : 1));
+    return gc.take(cohortId, "check", gc.options.stepBudget, (item) => this.checkCost(gc, item));
   }
 
   check(gc, batch, cohortId) {
@@ -625,6 +653,11 @@ export class Collector {
     for (const item of batch.filter(isRegionItem)) this.checkRegion(gc, regionOfItem(item), cohortId);
   }
 
+  /**
+   * Looks for a stable referrer of every member in the batch. A stable referrer rescues; a
+   * referrer in another active cohort merges the two cohorts; referrers in this cohort leave the
+   * member checked.
+   */
   checkObjects(gc, batch, cohortId) {
     // Items may be stale: rescued since, or rescued, cut again and reclaimed by another cohort.
     const members = new Set(batch.filter((id) => gc.meta(id) && gc.state(id) === gc.findCohort(cohortId)));

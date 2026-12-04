@@ -152,8 +152,13 @@ So the tags cost a removal about four tenths more. A picture is in the index of 
 tags, and is taken out of four indexes where it was taken out of two: an index takes a member
 out in about 0.1 ms on this machine. Who watches the tags, and whether one
 client or two watch the page, changes nothing that can be measured; a third of the pictures
-having a conversion adds about a seventh. What remains is Deepwell's: an index that took many
-members out at once, a leaf at a time, would spare most of it, for every removal.
+having a conversion adds about a seventh.
+
+What remained was Deepwell's, and is done: an index takes many members out at once, a leaf at a
+time (`deleteAll`, Deepwell's indexes.md section 4). Measured alternately, seven times each,
+without clients, a call that removes a hundred takes 67 to 101 ms (median) before and 50 to 58 ms
+after, of which the indexes take 21 to 32 ms before and 6 to 8 ms after: less than the tags
+cost.
 
 On 2026-12-01, at 1,000 pictures: the new client 0.3 s, the previews 16.5 s with answers in 78 ms
 (330 ms at most), removing all 3.7 s with the slowest call 770 ms.

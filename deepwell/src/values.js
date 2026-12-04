@@ -64,16 +64,13 @@ export function checkFrozenValue(value, isReference = () => false) {
 }
 
 /**
- * A frozen array of items, checked as a frozen value is, but only the items not checked before:
- * for code that makes a new frozen array from an old one and a few new items, as an index makes
- * each of its nodes anew on each insert. Checking the whole array on each write walked all the
- * items each time, a hundred times over for a hundred inserts into one node.
+ * Freezes an array that its maker knows to hold nothing but data and frozen values, and takes
+ * its word for it: the array is not walked, now or when it is written to a field. For code that
+ * makes many small arrays from parts that were checked, as an index makes the entries of its
+ * nodes from keys, and each node anew from the entries it had. Checking them walked every entry
+ * of a node on each write, and every new entry with all that a check of anything takes.
  */
-export function frozenArrayFrom(items, isReference = () => false) {
-  for (const item of items) {
-    if (item === undefined || isPrimitive(item) || item instanceof Date || item instanceof Uint8Array) continue;
-    if (!checkFrozenValue(item, isReference)) throw new DataModelError("A frozen value can contain only data, not " + describe(item) + ".");
-  }
+export function frozenArrayOfData(items) {
   Object.freeze(items);
   checkedFrozenValues.add(items);
   return items;

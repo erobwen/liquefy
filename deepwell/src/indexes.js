@@ -19,7 +19,7 @@
  * index stale meanwhile, when one object is read by many keys.
  */
 
-import { DataModelError, deepFreeze, frozenArrayFrom } from "./values.js";
+import { DataModelError, deepFreeze, frozenArrayOfData } from "./values.js";
 
 /*------------------------------------------------------------------
  *  Keys (indexes.md section 3)
@@ -105,10 +105,13 @@ function childPosition(entries, key, sequence) {
 
 const NO_ENTRIES = deepFreeze([]);
 
+/**
+ * The entries of a node, frozen. An entry is [key, sequence, slot]: a key that normalizeKey made,
+ * which is data and frozen all the way down, and two numbers. So nothing of it needs a check.
+ */
 function freezeEntries(entries) {
-  for (const entry of entries) Object.freeze(entry);
-  // The entries kept from the node before were checked when they were written: only new ones are.
-  return frozenArrayFrom(entries);
+  for (const entry of entries) if (!Object.isFrozen(entry)) frozenArrayOfData(entry);
+  return frozenArrayOfData(entries);
 }
 
 /*------------------------------------------------------------------
@@ -233,45 +236,79 @@ export function createIndexes(model) {
     return { key: least[0], sequence: least[1], node: right };
   }
 
-  /** Removes from the subtree. Returns whether the entry was there. */
-  function remove(node, key, sequence, order) {
+  /**
+   * Removes from the subtree the entries of `list`, which is [key, sequence] pairs in order,
+   * from `start` on, as far as they are in one leaf: that leaf is written once for them all.
+   * Returns how many it removed, which is 0 if the first was not there.
+   */
+  function removeRun(node, list, start, order) {
+    const entries = node.entries;
     if (node.leaf) {
-      const position = lowerBound(node.entries, key, sequence);
-      if (position >= node.entries.length || compareEntry(node.entries[position], key, sequence) !== 0) return false;
-      take(node, position);
-      return true;
+      let position = lowerBound(entries, list[start][0], list[start][1]);
+      if (position >= entries.length || compareEntry(entries[position], list[start][0], list[start][1]) !== 0) return 0;
+      let count = 1;
+      if (start + 1 === list.length) {
+        take(node, position);
+        return count;
+      }
+      const kept = entries.slice(0, position);
+      delete node["r" + entries[position][2]];
+      for (position++; position < entries.length; position++) {
+        const next = start + count < list.length ? list[start + count] : null;
+        if (next !== null && compareEntry(entries[position], next[0], next[1]) === 0) {
+          delete node["r" + entries[position][2]];
+          count++;
+        } else {
+          kept.push(entries[position]);
+        }
+      }
+      node.entries = freezeEntries(kept);
+      return count;
     }
-    const position = childPosition(node.entries, key, sequence);
-    const child = referred(node, node.entries[position]);
-    if (!remove(child, key, sequence, order)) return false;
-    if (child.entries.length < Math.floor(order / 2)) rebalance(node, position, child, order);
-    return true;
+    const position = childPosition(entries, list[start][0], list[start][1]);
+    const child = referred(node, entries[position]);
+    const count = removeRun(child, list, start, order);
+    if (count > 0 && child.entries.length < Math.floor(order / 2)) rebalance(node, position, child, order);
+    return count;
   }
 
-  /** A child has too few entries: it takes one from a sibling, or is joined with one. */
+  /**
+   * A child has too few entries, perhaps none: it is evened out with a sibling that has enough
+   * for them both, or is joined with one. Its siblings have what they should.
+   */
   function rebalance(parent, position, child, order) {
     const least = Math.floor(order / 2);
     const entries = parent.entries;
+    const has = child.entries.length;
     const left = position > 0 ? referred(parent, entries[position - 1]) : null;
-    if (left !== null && left.entries.length > least) {
+    if (left !== null && left.entries.length + has >= 2 * least) {
+      const count = (left.entries.length - has) >> 1;
       if (!child.leaf) setLeast(child, 0, entries[position][0], entries[position][1]);
-      move(left, left.entries.length - 1, 1, child, 0);
+      move(left, left.entries.length - count, count, child, 0);
       setLeast(parent, position, child.entries[0][0], child.entries[0][1]);
       return;
     }
     const right = position < entries.length - 1 ? referred(parent, entries[position + 1]) : null;
-    if (right !== null && right.entries.length > least) {
+    if (right !== null && right.entries.length + has >= 2 * least) {
+      const count = (right.entries.length - has) >> 1;
       if (!child.leaf) setLeast(right, 0, entries[position + 1][0], entries[position + 1][1]);
-      move(right, 0, 1, child, child.entries.length);
+      move(right, 0, count, child, has);
       setLeast(parent, position + 1, right.entries[0][0], right.entries[0][1]);
       return;
     }
-    const into = left !== null ? left : child;
-    const from = left !== null ? child : right;
-    const fromPosition = left !== null ? position : position + 1;
-    if (!from.leaf) setLeast(from, 0, entries[fromPosition][0], entries[fromPosition][1]);
-    move(from, 0, from.entries.length, into, into.entries.length);
-    take(parent, fromPosition);
+    // Joined: the one that has fewer entries, which is none when a whole leaf was taken out,
+    // moves into the other, and the parent lets it go.
+    const first = left !== null ? left : child;
+    const second = left !== null ? child : right;
+    const secondPosition = left !== null ? position : position + 1;
+    if (!second.leaf) setLeast(second, 0, entries[secondPosition][0], entries[secondPosition][1]);
+    if (first.entries.length >= second.entries.length) {
+      move(second, 0, second.entries.length, first, first.entries.length);
+    } else {
+      move(first, 0, first.entries.length, second, 0);
+      parent["r" + entries[secondPosition - 1][2]] = second; // where the first was, with its least key
+    }
+    take(parent, secondPosition);
   }
 
   /**
@@ -698,6 +735,34 @@ export function createIndexes(model) {
       return true;
     }
 
+    /**
+     * Removes many members at once, and returns how many of them were members. It leaves the
+     * index as deleting each would, and writes less: a leaf that holds several of them is
+     * written once, where each delete writes it again.
+     */
+    deleteAll(members) {
+      const leaving = new Map(); // member → what it knows of this index
+      for (const member of members) {
+        const entry = isSynchronized(member) ? membershipOf(member, this) : undefined;
+        if (entry !== undefined) leaving.set(member, entry);
+      }
+      if (leaving.size === 0) return 0;
+      const inOrder = (a, b) => compareEntry(a, b[0], b[1]);
+      const filed = [];
+      const read = [];
+      for (const entry of leaving.values()) {
+        filed.push([entry.key, entry.sequence]);
+        for (const number of entry.sources) read.push([number, entry.sequence]);
+      }
+      maintain(() => {
+        this.unfileAll("root", filed.sort(inOrder));
+        if (read.length > 0) this.unfileAll("dependencies", read.sort(inOrder));
+        this.size = this.size - leaving.size;
+        for (const member of leaving.keys()) setMembership(member, this, undefined);
+      });
+      return leaving.size;
+    }
+
     has(member) {
       return isSynchronized(member) && membershipOf(member, this) !== undefined;
     }
@@ -719,12 +784,22 @@ export function createIndexes(model) {
     }
 
     unfileIn(tree, key, sequence) {
-      if (!remove(this[tree], key, sequence, this.constructor.order)) {
-        throw new DataModelError("An entry of " + this.constructor.name + " was not where its member says it is filed. The index is damaged; rebuild() makes it again.");
+      this.unfileAll(tree, [[key, sequence]]);
+    }
+
+    /** Takes entries out of one of the two trees: [key, sequence] pairs, in order. */
+    unfileAll(tree, list) {
+      for (let start = 0; start < list.length;) {
+        const count = removeRun(this[tree], list, start, this.constructor.order);
+        if (count === 0) {
+          throw new DataModelError("An entry of " + this.constructor.name + " was not where its member says it is filed. The index is damaged; rebuild() makes it again.");
+        }
+        start += count;
+        // A root left with one child goes, before more is taken out: a node has siblings, or is the root.
+        let root = this[tree];
+        while (!root.leaf && root.entries.length === 1) root = referred(root, root.entries[0]);
+        if (root !== this[tree]) this[tree] = root;
       }
-      let root = this[tree];
-      while (!root.leaf && root.entries.length === 1) root = referred(root, root.entries[0]);
-      if (root !== this[tree]) this[tree] = root;
     }
 
     found(options = {}) {

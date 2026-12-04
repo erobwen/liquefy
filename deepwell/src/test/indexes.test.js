@@ -172,6 +172,35 @@ describe("indexes: members in key order", function () {
     assert.deepEqual(index.check(), []);
   });
 
+  it("removes many members at once, and says how many of them were members", function () {
+    const well = openWell();
+    const index = well.root.byPrice = new ByPrice();
+    const products = [];
+    transaction(() => {
+      for (let i = 0; i < 40; i++) {
+        products.push(new Product("p" + i, i % 10)); // four of each key
+        index.add(products[i]);
+      }
+    });
+    const stranger = new Product("stranger", 3);
+    assert.equal(index.deleteAll([]), 0);
+    assert.equal(index.deleteAll([stranger, 5, null]), 0);
+    assert.equal(index.deleteAll([products[3], stranger, products[3], products[13], products[39]]), 3);
+    assert.equal(index.size, 37);
+    assert.equal(index.has(products[13]), false);
+    assert.deepEqual(names(index.members({ from: 3, to: 3 })), ["p23", "p33"]);
+    assert.deepEqual(index.check(), []);
+    // A whole range of keys, which is whole leaves, and then all that is left.
+    assert.equal(index.deleteAll(index.members({ from: 2, to: 7 })), 22);
+    assert.deepEqual(index.keys(), [0, 0, 0, 0, 1, 1, 1, 1, 8, 8, 8, 8, 9, 9, 9]);
+    assert.deepEqual(index.check(), []);
+    assert.equal(index.deleteAll(new Set(products)), 15);
+    assert.equal(index.size, 0);
+    assert.deepEqual(index.members(), []);
+    assert.deepEqual(index.check(), []);
+    assert.equal(index.add(products[0]), true);
+  });
+
   it("stores a member that is added: the index holds it", function () {
     const well = openWell();
     const index = well.root.byPrice = new ByPrice();
@@ -296,6 +325,27 @@ describe("indexes: what is read from the store", function () {
     assert.equal(read.size, 2);
   });
 
+  it("writes a leaf once for the members that are taken out of it at once", function () {
+    const writesOf = (removeThem) => {
+      const well = openWell();
+      const index = well.root.wide = new Wide();
+      transaction(() => { for (let i = 0; i < 200; i++) index.add(new Product("p" + i, i)); });
+      const leaving = index.members({ limit: 60 });
+      let writes = 0;
+      const stop = well.db.store.observe({ write: (key) => { if (key.startsWith("o/")) writes++; } });
+      try { transaction(() => removeThem(index, leaving)); } finally { stop(); }
+      assert.equal(index.size, 140);
+      assert.deepEqual(index.check(), []);
+      return writes;
+    };
+    const atOnce = writesOf((index, leaving) => index.deleteAll(leaving));
+    const each = writesOf((index, leaving) => { for (const product of leaving) index.delete(product); });
+    // The members' own records, the index, and the few nodes they were in: the same records
+    // either way, since a transaction stores a record once.
+    assert.ok(atOnce <= each, atOnce + " against " + each);
+    assert.ok(atOnce < 60 + 12, String(atOnce));
+  });
+
   it("writes the member and the nodes on its path when a key changes, not the tree", function () {
     const well = openWell();
     const index = well.root.wide = new Wide();
@@ -357,6 +407,14 @@ describe("indexes: against a model", function () {
               byPrice.delete(product);
               byName.delete(product);
               all.splice(all.indexOf(product), 1);
+            } else if (choice < 0.6) {
+              // Many at once: some that are next to each other in the index, some that are anywhere.
+              const leaving = new Set(byPrice.members({ from: Math.floor(next() * 50), limit: Math.floor(next() * 12) }));
+              for (let n = Math.floor(next() * 4); n > 0; n--) leaving.add(pick(all));
+              const inByName = [...leaving].filter((product) => byName.has(product)).length;
+              assert.equal(byPrice.deleteAll(leaving), leaving.size);
+              assert.equal(byName.deleteAll(leaving), inByName);
+              for (const product of leaving) all.splice(all.indexOf(product), 1);
             } else if (choice < 0.85) {
               pick(all).price = Math.floor(next() * 50);
             } else if (choice < 0.95) {
@@ -599,6 +657,19 @@ describe("indexes: keys that read other objects", function () {
     well.root.currencies[0].rate = 3; // nothing reads it: it forgets the index
     assert.deepEqual(index.check(), []);
     assert.equal(index.size, 0);
+  });
+
+  it("removes the dependencies of many members that are removed at once", function () {
+    const well = openWell();
+    const index = rates(well, 3, 6);
+    assert.equal(index.deleteAll(well.root.products.filter((product, i) => i % 3 !== 0)), 12);
+    assert.equal(index.size, 6);
+    assert.deepEqual(index.check(), []);
+    well.root.currencies[1].rate = 7; // those that are left still follow what their keys read
+    assert.deepEqual(index.check(), []);
+    assert.equal(index.deleteAll([...well.root.products]), 6);
+    assert.equal(index.dependencies.entries.length, 0);
+    assert.deepEqual(index.check(), []);
   });
 
   it("reads a part of the member: an array of its own", function () {

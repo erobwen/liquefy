@@ -44,6 +44,7 @@ An index class is registered by name, like any class of stored objects. Its `key
 |---|---|
 | `add(member)` | Adds a member. False if it is one already. |
 | `delete(member)` | Removes a member. False if it is none. |
+| `deleteAll(members)` | Removes many members at once, and returns how many of them were members. It leaves the index as deleting each would, and writes a leaf once for all that leave it. |
 | `has(member)` | Whether it is a member. |
 | `filedKeyOf(member)` | The key it is filed under, or undefined. |
 | `size` | The number of members. |
@@ -122,9 +123,13 @@ A reference has a field of its own because Deepwell resolves a reference field w
 **I8. Only the index writes its nodes.** A write to a node from anything but the index's own code throws (design section 7.1, the second restriction).
 *Maintained by:* the data model's write check, asked by the index.
 
-*I1 to I7 are maintained by:* `insert`, `remove` and `rebalance`, which split a node that is too full, and let one that is too empty take an entry from a sibling or join it. *Verified by:* `check()`, which reads the whole tree, after every twentieth step of a fuzzer that adds, removes and writes members, and again after the store has been closed and opened.
+*I1 to I7 are maintained by:* `insert`, `removeRun` and `rebalance`, which split a node that is too full, and even out one that is too empty with a sibling that has enough for both, or join the two. *Verified by:* `check()`, which reads the whole tree, after every twentieth step of a fuzzer that adds, removes and writes members, and again after the store has been closed and opened.
 
 **What an operation reads and writes.** A search reads the index object and one node for each level. Adding, removing or moving a member writes the leaf, and the nodes above it that split or are joined; with nodes of 32 entries, a tree of a million members is four or five levels deep. When nodes are split or joined, the references that move are read, which loads the objects they name: about one object loaded for each operation, taken over many.
+
+**Many members taken out at once.** `deleteAll(members)` sorts their entries and takes them out a leaf at a time: one walk from the root for each leaf that holds any of them, one write of that leaf's entries, and one rebalancing, of a leaf that may have lost all it had. A leaf that is left with too few is evened out with a sibling, so that the two have the same, where taking one entry over would be done again for the next member that leaves; and of two nodes that are joined, the one with fewer entries moves, which is none when a whole leaf went. Deleting each member writes the leaf's entries once for each, and a page of a hundred taken from the front of an index took an entry over from the next leaf for most of them. Measured in the pictures application (2026-12-04), where a call removes a hundred pictures from four indexes each: the indexes' part of the call went from 21 to 32 ms to 6 to 8 ms, and the call from 67 to 101 ms to 50 to 58 ms.
+
+An entry is not checked as a frozen value is when a node is written. It is made by the index, of a key that was made frozen data when it was computed (section 3) and two numbers; checking each new entry, and there is one for each that moves between nodes, was a fifth of what removing took.
 *Verified by:* tests that count the records read by a range of keys, and the records written by one change of key, in an index of 2000 members.
 
 ---

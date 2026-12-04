@@ -107,17 +107,17 @@ runs.
 
 | | 1,000 pictures | 3,000 pictures |
 |---|---|---|
-| import, 25 a transaction, each original tagged by its word and its format | 1.8 to 2.1 s; the server answers in 25 to 29 ms (median), 104 ms at most | 6.5 to 7.6 s; 35 to 46 ms, 139 ms at most |
-| a new client: the library, its first page as a list, the tags and the batches | 0.15 to 0.17 s, 65 kB, the longest message 10 to 17 ms to apply | 0.20 to 0.29 s, 64 kB, the longest message 8 to 18 ms |
-| verifying every original, in a worker client, 50 a transaction, a page of a hundred at a time | 1.3 to 1.8 s; the server answers in 0.7 to 1.6 ms (median), 57 ms at most | 4.8 to 6.5 s; 1.1 to 1.5 ms, 51 ms at most |
-| a new client searches every name, a hundred a page | the first page in 48 to 58 ms, 65 kB; 10 pages, the slowest 54 ms; the server answers in 0.7 to 2.1 ms (median), 42 ms at most | the first page in 51 to 67 ms, 65 kB; 30 pages, the slowest 70 ms; 1.7 to 4.4 ms, 46 ms at most |
-| the first page of a path, asked for and shown: one tag; two tags; a format and a name, a third of the library filtered down to a twentieth of that | 29 to 56 ms (50 originals); 31 to 33 ms (17); 32 to 34 ms (17) | 62 to 76 ms (a full page); 30 to 33 ms (50); 50 to 53 ms (50) |
-| a page of a hundred given a tag in one call, while another client shows that tag's path, and the tag taken from them again | tagged in 49 to 102 ms, which is when the other client has them; untagged in 37 to 73 ms; the server answers in 11 to 16 ms (median), 88 ms at most | 67 to 103 ms; 60 to 119 ms; 28 to 50 ms, 89 ms at most |
-| every thumbnail, made by a worker client, 20 a transaction | 990 in 1.7 to 2.7 s; the server answers in 6 to 12 ms (median), 84 ms at most; the client that shows a list is sent 15 kB, the one that shows its page with thumbnails 263 kB | 2,970 in 4.9 to 8.8 s; 6 to 11 ms, 110 ms at most; 29 kB, and 337 kB |
-| two batches asked for together: a format, and then a word, a third of which the first has converted; 8 conversions at once | the first, 334 conversions, in 10 to 11 s; the second, 50 originals and 33 conversions, 1.2 s more; the server answers in 3.9 to 4.4 ms (median), 75 ms at most | 1,000 conversions in 33 to 37 s; 150 originals and 100 conversions, 3.4 to 3.6 s more; 4.6 to 6.9 ms, 102 ms at most |
-| scrubbing the first batch, 25 conversions a transaction | 334 removed in 0.37 to 0.42 s, and 17 missing from the second; the server answers in 12 to 16 ms (median), 33 ms at most | 1,000 in 1.0 to 1.5 s, and 50; 12 to 19 ms, 36 ms at most |
-| removing all, the first page at a time, which then shows the next | answered in 0.9 to 1.5 s; the slowest call 127 to 168 ms; the server answers in 47 to 128 ms (median), 171 ms at most | 3.0 to 5.2 s; 135 to 269 ms; 68 to 135 ms, 294 ms at most |
-| deleting the directories of the conversions left, 20 ms each | 367, after 12 to 14 s; the server answers in 0.7 to 1.2 ms meanwhile, 57 ms at most | 1,100, after 42 to 45 s; 0.6 to 1.0 ms, 619 ms at most, once |
+| import, 25 a transaction, each original tagged by its word and its format | 2.4 to 2.8 s; the server answers in 41 to 44 ms (median), 312 ms at most, once | 6.5 to 6.6 s; 33 to 39 ms, 125 ms at most |
+| a new client: the library, its first page as a list, the tags and the batches | 0.13 s, 65 kB, the longest message 7 to 10 ms to apply | 0.20 to 0.23 s, 64 kB, the longest message 10 to 14 ms |
+| verifying every original, in a worker client, 50 a transaction, a page of a hundred at a time | 1.9 s; the server answers in 0.8 to 0.9 ms (median), 28 ms at most | 4.7 to 5.0 s; 0.8 to 1.1 ms, 33 ms at most |
+| a new client searches every name, a hundred a page | the first page in 57 to 76 ms, 65 kB; 10 pages, the slowest 53 ms; the server answers in 0.9 to 1.3 ms (median), 28 ms at most | the first page in 46 to 51 ms, 65 kB; 30 pages, the slowest 50 ms; 0.9 to 1.3 ms, 37 ms at most |
+| the first page of a path, asked for and shown: one tag; two tags; a format and a name, a third of the library filtered down to a twentieth of that | 24 to 38 ms (50 originals); 27 to 31 ms (17); 32 to 33 ms (17) | 63 to 64 ms (a full page); 27 to 28 ms (50); 57 ms (50) |
+| a page of a hundred given a tag in one call, while another client shows that tag's path, and the tag taken from them again | tagged in 46 to 52 ms, which is when the other client has them; untagged in 44 to 45 ms; the server answers in 11 ms (median), 38 ms at most | 55 to 63 ms; 45 to 126 ms; 8 to 19 ms, 57 ms at most |
+| every thumbnail, made by a worker client, 20 a transaction | 990 in 2.1 to 2.2 s; the server answers in 8 ms (median), 35 ms at most; the client that shows a list is sent 15 kB, the one that shows its page with thumbnails 263 kB | 2,970 in 6.3 to 6.7 s; 9 to 11 ms, 110 ms at most; 29 kB, and 337 kB |
+| two batches asked for together: a format, and then a word, a third of which the first has converted; 8 conversions at once | the first, 334 conversions, in 14 s; the second, 50 originals and 33 conversions, 1.5 to 1.6 s more; the server answers in 1.2 to 1.9 ms (median), 89 ms at most | 1,000 conversions in 40 to 51 s; 150 originals and 100 conversions, 4.9 to 5.8 s more; 0.9 to 2.2 ms, 138 ms at most |
+| scrubbing the first batch, 25 conversions a transaction | 334 removed in 0.29 to 0.43 s, and 17 missing from the second; the server answers in 12 to 16 ms (median), 42 ms at most | 1,000 in 1.1 to 1.3 s, and 50; 12 to 16 ms, 35 ms at most |
+| removing all, the first page at a time, which then shows the next | answered in 0.77 to 0.78 s; the slowest call 109 to 112 ms; the server answers in 52 to 56 ms (median), 120 ms at most | 2.8 to 3.4 s; 106 to 134 ms; 59 to 83 ms, 143 ms at most |
+| deleting the directories of the conversions left, 20 ms each | 367, after 12 s; the server answers in 1.0 to 1.1 ms meanwhile, 69 ms at most | 1,100, after 37 to 42 s; 1.1 to 1.2 ms, 103 ms at most |
 
 What a new client is sent does not grow with the library: the page it shows, the tags and the
 batches, 65 kB together, 17 kB more than before there were tags. Before the library's pages were queries it was sent the whole
@@ -128,16 +128,22 @@ A list holds no thumbnails: the client that shows one is sent 15 to 29 kB while 
 of the library is made, the counts as they grow, and the client that shows its page with them is
 sent the hundred it shows.
 
-A batch is as fast as its conversions: about 30 a second here, two processes each, and the
-server answers others in 4 to 7 ms (median) while a thousand are converted. The second batch
-converts only what the first has not.
+A batch is as fast as its conversions: 20 to 30 a second here, two processes each, and the
+server answers others in 1 to 2 ms (median) while a thousand are converted. The second batch
+converts only what the first has not. (Earlier this day a thousand took 33 to 37 s where they
+now took 40 to 51 s; why has not been looked into.)
 
-Removing everything is what keeps others waiting longest: the server answers others in 47 to
-135 ms (median) meanwhile. The calls follow one another with no pause, each removes a hundred
+Removing everything is what keeps others waiting longest: the server answers others in 52 to
+83 ms (median) meanwhile. The calls follow one another with no pause, each removes a hundred
 pictures in one transaction and makes every client's page show the next hundred. Tagging a page
-of a hundred costs about as much: 50 to 100 ms for the call.
+of a hundred costs about as much: 46 to 63 ms for the call.
 
-That is more than the 31 to 45 ms of 2026-12-03, but half of the difference is the machine,
+These are the numbers after an index came to take many members out at once (below). Before it,
+earlier this day, removing all was answered in 0.9 to 1.5 s at 1,000 pictures and 3.0 to 5.2 s
+at 3,000, the slowest call took 127 to 269 ms, and the server answered others in 47 to 135 ms
+(median), 294 ms at most.
+
+That was more than the 31 to 45 ms of 2026-12-03, but half of the difference is the machine,
 which was about twice as slow on this day. Measured alternately on it, three times each, with
 1,500 pictures and two clients watching, a call that removes a hundred takes the server, at
 best and in the middle:

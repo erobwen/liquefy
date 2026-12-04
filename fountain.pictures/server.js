@@ -453,18 +453,28 @@ class PicturesSession extends Session {
     signedInOnly(this);
     const root = this.fountain.well.root;
     let removed = 0;
+    let pictures = 0;
+    // Its tags' indexes hold a picture too. It is taken out of them, and no more: its own list
+    // of tags goes with it, and each tag's count is written once, for all that a call removes.
+    const tags = new Map(); // a tag's name → the tag, and how many of its pictures are removed
     for (const node of nodes) {
       if (node instanceof Picture) {
         if (!root.pictures.delete(node)) continue;
         root.picturesByName.delete(node);
-        for (const name of [...node.tags]) removeTag(root, node, name); // its tags' indexes hold it too
+        for (const name of node.tags) {
+          let found = tags.get(name);
+          if (found === undefined) tags.set(name, found = { tag: root.tags.get(name)[0], count: 0 });
+          if (found.tag !== undefined && found.tag.pictures.delete(node)) found.count++;
+        }
         for (const conversion of node.conversions) detachConversion(this.fountain, conversion); // and the batches hold its conversions
-        this.library.stats.pictures--;
+        pictures++;
       } else if (node instanceof Conversion) {
         if (!removeConversion(this.fountain, node)) continue;
       } else continue;
       removed++;
     }
+    for (const { tag, count } of tags.values()) if (count > 0) tag.count -= count;
+    if (pictures > 0) this.library.stats.pictures -= pictures;
     return removed;
   }
 

@@ -132,14 +132,28 @@ A batch is as fast as its conversions: about 30 a second here, two processes eac
 server answers others in 4 to 7 ms (median) while a thousand are converted. The second batch
 converts only what the first has not.
 
-Removing everything is what keeps others waiting longest, and longer than it did before the
-pictures had tags: the server answers others in 47 to 135 ms (median) meanwhile, from 31 to 45 ms
-(2026-12-03). The calls follow one another with no pause, each removes a hundred pictures in one
-transaction and makes every client's page show the next hundred. A picture is now taken out of
-the index of each of its tags too, each tag's count is written, which the clients' list of tags
-is computed again for, and here a third of the pictures have a conversion with a directory of
-its own. Not looked into yet. Tagging a page of a hundred costs about as much as removing one
-did: 50 to 100 ms for the call.
+Removing everything is what keeps others waiting longest: the server answers others in 47 to
+135 ms (median) meanwhile. The calls follow one another with no pause, each removes a hundred
+pictures in one transaction and makes every client's page show the next hundred. Tagging a page
+of a hundred costs about as much: 50 to 100 ms for the call.
+
+That is more than the 31 to 45 ms of 2026-12-03, but half of the difference is the machine,
+which was about twice as slow on this day. Measured alternately on it, three times each, with
+1,500 pictures and two clients watching, a call that removes a hundred takes the server, at
+best and in the middle:
+
+| | at best | median |
+|---|---|---|
+| before the pictures had tags | 66 to 69 ms | 92 to 96 ms |
+| with tags, two for each picture | 89 to 111 ms | 128 to 165 ms |
+| the same, with a removed picture's own list of tags left as it is, and each tag's count written once a call | 92 to 99 ms | 130 to 139 ms |
+
+So the tags cost a removal about four tenths more. A picture is in the index of each of its
+tags, and is taken out of four indexes where it was taken out of two: an index takes a member
+out in about 0.1 ms on this machine. Who watches the tags, and whether one
+client or two watch the page, changes nothing that can be measured; a third of the pictures
+having a conversion adds about a seventh. What remains is Deepwell's: an index that took many
+members out at once, a leaf at a time, would spare most of it, for every removal.
 
 On 2026-12-01, at 1,000 pictures: the new client 0.3 s, the previews 16.5 s with answers in 78 ms
 (330 ms at most), removing all 3.7 s with the slowest call 770 ms.

@@ -41,6 +41,7 @@ export class Collector {
     this.isHeld = isHeld;
     this.pinHeld = pinHeld;
     this.pinRequests = [];
+    this.commitCost = 0; // milliseconds the last batch of steps took to commit: kept out of a turn's steps (run)
     this.deferralCohort = null; // { group, cohort }: the cohort that the last step's due cuts started
     this.isPinnedIn = isPinnedIn;
     this.reclaimedInStep = [];
@@ -91,6 +92,17 @@ export class Collector {
     // it has passed.
     let steps = 0;
     let idle = false;
+    // The deadline is for the turn, and a batch's commit is part of it: steps stop when what is
+    // left is what the last commit took, at most half of the turn; and no step is begun that
+    // would pass that if it took what the steps before it did.
+    const timed = deadline !== Infinity;
+    const begun = timed ? performance.now() : 0;
+    const stepsUntil = timed ? deadline - Math.min(this.commitCost, (deadline - begun) / 2) : Infinity;
+    const outOfTime = () => {
+      if (!timed) return false;
+      const now = performance.now();
+      return now >= stepsUntil || (steps > 0 && now + (now - begun) / steps > stepsUntil);
+    };
     const atomic = this.store.batchIsAtomic === true;
     const batch = typeof(this.store.batch) !== "function" ? (fn) => fn() : (fn) => {
       // A batch that is atomic commits its steps at its end, or none of them: what they reclaimed
@@ -111,18 +123,21 @@ export class Collector {
         this.step({ flush });
         steps++;
       } else {
+        let stepsEnded = 0;
         batch(() => {
           while (steps < maxSteps && this.pinRequests.length === 0) {
             if (!this.step({ flush })) {
               idle = true;
-              return;
+              break;
             }
             steps++;
-            if (performance.now() >= deadline) return;
+            if (outOfTime()) break;
           }
+          if (timed) stepsEnded = performance.now();
         });
+        if (timed) this.commitCost = performance.now() - stepsEnded; // what the batch took after its last step
       }
-      if (performance.now() >= deadline) break;
+      if (outOfTime()) break;
     }
     return steps;
   }

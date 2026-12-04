@@ -40,7 +40,7 @@ function library(db, documents) {
 
 describe("Collector cost", () => {
   it("deletes an object with many leaf children in steps that follow the budget, not the count", () => {
-    const db = new Database({ options: { deferral: 0, stepBudget: 100 } });
+    const db = new Database({ options: { deferral: 0, stepBudget: 100, reclaimBudget: 50 } });
     db.transaction((tx) => {
       const items = [];
       for (let i = 0; i < 1000; i++) items.push(ref(tx.create({ i })));

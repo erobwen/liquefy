@@ -161,20 +161,24 @@ export const defaultOptions = {
   /**
    * How much one collector step may take on: the number of items in a check batch, and of
    * objects deleted by one reclaim step. It bounds the size of a step's store transaction.
+   * A check of 200 took 26 ms on LMDB, three times what a background turn has; one of 50 takes
+   * about 5 ms, though one in ten still takes 15 to 19 (the picture library, 2026-12-04).
    */
-  stepBudget: 200,
+  stepBudget: 50,
   /**
    * How many due cuts one step resolves. Each is tried for a quick swap, with a search for its
    * referrers: 200 at once took up to 140 ms on LMDB (the picture bench, 2026-12-02). Those of one
    * deadline that later steps resolve join the cohort the first started (Collector.resolveDeferrals).
+   * 50 at once took 10 to 21 ms, and 20 take 5 to 10 (the picture library, 2026-12-04).
    */
-  deferralBudget: 50,
+  deferralBudget: 20,
   /**
    * How many objects one reclaim step deletes. Deleting an object writes about ten keys, so a
    * reclaim step costs several times a check step of as many items: 200 at once took up to 90 ms
-   * on LMDB (the picture bench, 2026-12-02), and held up the server's clients that long.
+   * on LMDB (the picture bench, 2026-12-02), and held up the server's clients that long. 50 took
+   * 6 to 11 ms, and 25 take 3 to 5 (the picture library, 2026-12-04).
    */
-  reclaimBudget: 50,
+  reclaimBudget: 25,
   /**
    * Whether the strong references are also kept as y/ keys, clustered by the source's region
    * (§5.5, implementation B). With it the collector reads small edge keys in one range per

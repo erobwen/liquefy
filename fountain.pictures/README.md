@@ -205,6 +205,12 @@ or network:
 - **Fixed: reading a record from LMDB** rebuilt its structure each time; shared structures make
   it about four times faster.
 - **Fixed: a background turn ran up to eight steps whatever they cost.** It stops after 8 ms.
+- **Fixed: a background turn of 8 ms took 13** (2026-12-04). It stopped after the step that
+  passed its time and then committed, 3 ms more, and single steps took up to 26 ms. The
+  collector now keeps the commit's time out of the steps', and its steps are smaller
+  (Aquifer's backlog): a turn takes 8.2 ms (median) while what 1,500 removed pictures left is
+  collected, and 11 ms for nine in ten, from 13 and 21. More turns means more commits: that
+  work takes a quarter longer in all.
 - **Fixed: splitting a region was one step, and could take a second.** An import added a hundred
   pictures at a time to the library's region, which grew far past its cap, and each split worked
   over all of it. New objects are now placed so that regions stay near the cap as they fill: a

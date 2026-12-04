@@ -265,14 +265,14 @@ export class Collector {
    */
   finish(gc, cohort) {
     if (cohort.pending.check > 0) {
-      const batch = gc.take(cohort.id, "check", gc.options.stepBudget);
+      const batch = this.takeChecks(gc, cohort.id);
       this.stats.check++;
       this.lastStep = { ...checkStep(cohort.id, batch), reclaimed: false };
       this.check(gc, batch, cohort.id);
       const { pending } = gc.cohort(gc.findCohort(cohort.id));
       if (pending.expand > 0 || pending.mark > 0 || pending.check > 0) return;
       // What the check took counts against the reclaim: a step does the work of one budget.
-      const room = gc.options.reclaimBudget - batch.length;
+      const room = gc.options.reclaimBudget - batch.reduce((cost, item) => cost + (isRegionItem(item) ? gc.options.regionCheckCost : 1), 0);
       if (room <= 0) return; // reclaimed by the next step
       if (this.holdsBack(gc, cohort.id)) return;
       this.lastStep.reclaimed = true;
@@ -379,7 +379,7 @@ export class Collector {
         : { kind: "mark", cohort: cohortId, ids: [id] };
       this.mark(gc, id, cohortId);
     } else if (cohort.pending.check > 0) {
-      const batch = gc.take(cohortId, "check", gc.options.stepBudget);
+      const batch = this.takeChecks(gc, cohortId);
       this.stats.check++;
       this.lastStep = checkStep(cohortId, batch);
       this.check(gc, batch, cohortId);
@@ -614,6 +614,12 @@ export class Collector {
    * referrer in another active cohort merges the two cohorts; referrers in this cohort leave the
    * member checked.
    */
+  /** A step's batch of checks: a step's budget of objects, a suspended cluster counting for several. */
+  takeChecks(gc, cohortId) {
+    const regionCost = gc.options.regionCheckCost;
+    return gc.take(cohortId, "check", gc.options.stepBudget, (item) => (isRegionItem(item) ? regionCost : 1));
+  }
+
   check(gc, batch, cohortId) {
     this.checkObjects(gc, batch.filter((item) => !isRegionItem(item)), cohortId);
     for (const item of batch.filter(isRegionItem)) this.checkRegion(gc, regionOfItem(item), cohortId);

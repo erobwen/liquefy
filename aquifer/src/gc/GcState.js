@@ -166,6 +166,12 @@ export const defaultOptions = {
    */
   stepBudget: 50,
   /**
+   * What a suspended cluster counts for in a check batch, in objects. Its check reads the
+   * flags and edges into it: 0.3 to 0.5 ms on LMDB, where an object's takes 0.02. Counted as one,
+   * the batches that held 12 to 18 clusters took 5 to 19 ms (the picture library, 2026-12-04).
+   */
+  regionCheckCost: 10,
+  /**
    * How many due cuts one step resolves. Each is tried for a quick swap, with a search for its
    * referrers: 200 at once took up to 140 ms on LMDB (the picture bench, 2026-12-02). Those of one
    * deadline that later steps resolve join the cohort the first started (Collector.resolveDeferrals).
@@ -959,10 +965,19 @@ export class GcState {
     return this.tx.keys(prefix).map((key) => key.slice(prefix.length));
   }
 
-  /** Removes and returns up to `limit` items of a root cohort's worklist. */
-  take(root, list, limit = 1) {
+  /**
+   * Removes and returns up to `limit` items of a root cohort's worklist. With `costOf`, the
+   * limit is of what the items cost together, and at least one is taken.
+   */
+  take(root, list, limit = 1, costOf = null) {
     const first = limit === 1 ? this.tx.first(workPrefix(root, list)) : undefined;
-    const items = limit === 1 ? (first === undefined ? [] : [first.slice(workPrefix(root, list).length)]) : this.queued(root, list).slice(0, limit);
+    let items = limit === 1 ? (first === undefined ? [] : [first.slice(workPrefix(root, list).length)]) : this.queued(root, list).slice(0, limit);
+    if (costOf !== null) {
+      let cost = 0;
+      let count = 0;
+      while (count < items.length && (count === 0 || cost + costOf(items[count]) <= limit)) cost += costOf(items[count++]);
+      items = items.slice(0, count);
+    }
     for (const item of items) this.tx.delete(workKey(root, list, item));
     const cohort = this.cohort(root);
     cohort.pending[list] -= items.length;

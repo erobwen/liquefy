@@ -12,8 +12,10 @@ npm run fountain:pictures
 
 Open http://localhost:5191, and sign in as `ann`, `ben` or `cy`. Import the originals (three
 hundred are made the first time, in `originals`), turn the pages, select pictures by clicking them,
-and make previews or convert them. Click a picture's name to see everything converted from it,
-and convert a conversion further. Open a second tab as someone else: it shows the same work, as it
+and make previews of them. Select one original and press Convert, or click its name: the Convert
+tab shows it as the root of a tree of everything converted from it. Pick a node in the tree and
+convert it, which adds a node below it. (The Batch convert tab is not made yet.) Open a second tab
+as someone else: it shows the same work, as it
 happens. Remove pictures: they are gone at once, in every tab, and their files go in the
 background. Verify the originals: a worker client, a process of its own, reads and decodes every
 one, and marks the pictures whose original is missing, unreadable or changed, while every tab
@@ -49,7 +51,8 @@ at once (4), and `VERIFY_DELAY` makes the verifier wait between batches, to watc
 - `src/state.js` - the client store on Cascade's world, and the subscriptions, which follow what
   the page shows.
 - `src/loading.js` - the loading wrapper that every view of a shared object goes through.
-- `src/App.js` - the page.
+- `src/App.js` - the page: the Explore tab, with the originals, and the Convert tab, with one
+  original's tree of conversions.
 
 What it does not have: no API routes, no serialization, no deletion code, no polling, no cache.
 

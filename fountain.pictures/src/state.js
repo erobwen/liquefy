@@ -48,12 +48,16 @@ export const { PicturesPicture: Picture, PicturesConversion: Conversion } = clas
 export const transport = connectWebSocket(store, (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/fountain");
 
 /**
- * What only this page knows: which nodes are selected, which one is shown in detail, the format
- * and operation chosen for converting, and what is searched for. Never shared, never stored.
+ * What only this page knows: which tab is shown, which pictures are selected in the explorer,
+ * which original the Convert tab shows and which node of its tree is picked, the format and
+ * operation chosen for converting, and what is searched for. Never shared, never stored.
  */
+export const TABS = ["explore", "batch", "convert"];
 export const ui = observable({
-  selected: observable({}), // a node's local id → the node
-  detail: null,
+  tab: "explore",
+  selected: observable({}), // a picture's local id → the picture
+  root: null, // the original whose conversions the Convert tab shows
+  node: null, // the node picked in its tree: the original, or something converted from it
   format: "ppm",
   operation: "gray",
   searchText: "", // what is typed in the search box
@@ -77,13 +81,25 @@ export async function signOut() {
   keep("pictures-token", null);
 }
 
-// The node shown in detail is subscribed to with everything converted from it.
-let detailSubscription = null;
+// The original the Convert tab shows is subscribed to with everything converted from it.
+let rootSubscription = null;
 
-export function showDetail(node) {
-  if (detailSubscription !== null) detailSubscription.release();
-  detailSubscription = node === null ? null : store.subscribe(node, "node");
-  ui.detail = node;
+/** Opens the Convert tab with an original as the root of its tree; with null, empties it. */
+export function openConvert(picture) {
+  if (picture !== ui.root) {
+    if (rootSubscription !== null) rootSubscription.release();
+    rootSubscription = picture === null ? null : store.subscribe(picture, "node");
+    ui.root = picture;
+    ui.node = picture;
+  }
+  if (picture !== null) ui.tab = "convert";
+}
+
+/** Whether a node is still in the tree of the original shown: it is not once it is removed. */
+export function inTree(node) {
+  if (node === ui.root) return true;
+  const source = node.source;
+  return !!source && store.world.meta(source).sync.loaded === "loaded" && source.conversions.includes(node) && inTree(source);
 }
 
 export function toggleSelected(node) {
@@ -188,8 +204,10 @@ ensure(() => {
     if (!user && subscribed !== null) {
       subscribed = null; // signing out ends the subscriptions
       clearSelection();
-      detailSubscription = null;
-      ui.detail = null;
+      rootSubscription = null;
+      ui.root = null;
+      ui.node = null;
+      ui.tab = "explore";
       shownSubscription = null;
       shownSession = null;
       ui.query = null;

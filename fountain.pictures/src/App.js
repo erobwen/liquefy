@@ -1,7 +1,8 @@
 /**
- * The picture library's page: counts and the connection at the top, a toolbar for what is
- * selected, a page of a hundred pictures, of the library or of a search, and on the right the
- * picture shown in detail, with everything converted from it.
+ * The picture library's page: counts and the connection at the top, and three tabs below.
+ * Explore shows the originals, a page of a hundred, of the library or of a search, with a toolbar
+ * for those selected. Convert shows one original as the root of a tree of everything converted
+ * from it, and converts the node picked in it. Batch convert is not made yet.
  *
  * Everything shown is read from shared objects, through `loading` where an object may not have
  * arrived; everything done is a call of a session method, answered at once, whose work shows
@@ -10,8 +11,8 @@
 
 import { Component } from "@liquefy/cascade.component";
 import { div, span, h1, img, select, option, input, text } from "@liquefy/cascade.dom";
-import { button } from "@liquefy/cascade.ui";
-import { store, transport, ui, Picture, signIn, signOut, showDetail, toggleSelected, selectedNodes, clearSelection, withSelected, typeSearch, pageTurns, turnPage } from "./state.js";
+import { button, tabBar } from "@liquefy/cascade.ui";
+import { store, transport, ui, Picture, signIn, signOut, TABS, openConvert, inTree, toggleSelected, selectedNodes, clearSelection, withSelected, typeSearch, pageTurns, turnPage } from "./state.js";
 import { loading, isLoaded, spinner, placeholder } from "./loading.js";
 import { FORMATS, OPERATIONS, PAGE_SIZE } from "../shared/classes.js";
 
@@ -125,12 +126,9 @@ function verificationBadge(verification) {
 }
 
 function toolbar(library) {
-  const count = selectedNodes().length;
+  const selected = selectedNodes();
+  const count = selected.length;
   const importJob = library.importJob;
-  const choice = (values, current, set) => select(
-    { onchange: (event) => set(event.target.value), style: { font: "inherit" } },
-    ...values.map((value) => option({ key: value, value, selected: value === current }, text(value))),
-  );
   return div(
     { style: { display: "flex", alignItems: "center", gap: "10px", padding: "8px 20px", background: "#f8f9fa", borderBottom: "1px solid #dde1e6", flexWrap: "wrap" } },
     input({
@@ -145,18 +143,23 @@ function toolbar(library) {
     library.verification ? verificationBadge(library.verification) : null,
     span({ style: { width: "1px", height: "22px", background: "#dde1e6" } }),
     span({ style: { fontSize: "13px", minWidth: "80px" } }, text(count === 0 ? "Nothing selected" : count + " selected")),
+    // One original selected: Convert opens it in the Convert tab, as the root of its tree.
+    button({ disabled: count !== 1, title: count === 1 ? "Open it in the Convert tab" : "Select one original to convert it" }, text("Convert"), () => {
+      if (count !== 1) return;
+      clearSelection();
+      openConvert(selected[0]);
+    }),
     button(text("Preview"), () => withSelected("preview")),
-    text("convert to"),
-    choice(FORMATS, ui.format, (value) => { ui.format = value; }),
-    choice(OPERATIONS, ui.operation, (value) => { ui.operation = value; }),
-    button(text("Convert"), () => withSelected("convert", ui.format, ui.operation)),
-    button(text("Remove"), () => withSelected("remove")),
+    button(text("Remove"), () => {
+      if (ui.root !== null && selected.includes(ui.root)) openConvert(null);
+      withSelected("remove");
+    }),
     button(text("Cancel jobs"), () => withSelected("cancel")),
     count > 0 ? button(text("Clear"), () => clearSelection()) : null,
   );
 }
 
-/** One picture in the grid: click to select, the name to show it in detail. */
+/** One picture in the grid: click to select, the name to open it in the Convert tab. */
 class PictureTile extends Component {
   setProperties({ picture }) {
     this.picture = picture;
@@ -173,15 +176,15 @@ class PictureTile extends Component {
           onclick: () => toggleSelected(picture),
           style: {
             width: "150px", padding: "8px", boxSizing: "border-box", background: "#ffffff", borderRadius: "6px", cursor: "pointer", display: "flex", gap: "8px",
-            boxShadow: selected ? "0 0 0 2px #1971c2" : "0 1px 2px rgba(0,0,0,0.15)", outline: ui.detail === picture ? "2px solid #fab005" : "none",
+            boxShadow: selected ? "0 0 0 2px #1971c2" : "0 1px 2px rgba(0,0,0,0.15)", outline: ui.root === picture ? "2px solid #fab005" : "none",
           },
         },
         pictureBox(picture, 48),
         div(
           { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0, fontSize: "12px" } },
           span({
-            title: "Show in detail",
-            onclick: (event) => { event.stopPropagation(); showDetail(picture); },
+            title: "Open in the Convert tab",
+            onclick: (event) => { event.stopPropagation(); openConvert(picture); },
             style: { fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textDecoration: "underline", textDecorationColor: "#ced4da" },
           }, text(picture.name)),
           span({ style: { color: "#868e96" } }, text(picture.format + (picture.width ? " " + picture.width + "×" + picture.height : ""))),
@@ -229,8 +232,31 @@ function picturesShown(query, library) {
   }, { height: 64 });
 }
 
-/** A node in the detail panel, with what was converted from it, below. */
-class NodeView extends Component {
+/** The Explore tab: the toolbar, and a page of the originals. */
+function explore(library) {
+  return div(
+    { key: "explore", style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0 } },
+    toolbar(library),
+    div(
+      { style: { flex: "1 1 auto", overflowY: "auto", padding: "12px 20px" } },
+      ui.query !== null ? picturesShown(ui.query, library) : placeholder({ width: 300 }),
+    ),
+  );
+}
+
+/** The Batch convert tab: not made yet. */
+function batch() {
+  return div(
+    { key: "batch", style: { padding: "32px 20px", color: "#868e96", fontSize: "14px" } },
+    text("Batch conversion is not made yet: it will convert every original that a filter shows, and list the batches that were run."),
+  );
+}
+
+const nodeTitle = (node) => (node instanceof Picture ? node.name : node.format + " · " + node.operation);
+const nodeFacts = (node) => [node.format, node.width ? node.width + "×" + node.height : null, node.bytes ? Math.round(node.bytes / 1024) + " KB" : null].filter(Boolean).join(" · ");
+
+/** A node in the conversion tree: a row to pick, and below it, indented, what was converted from it. */
+class TreeNode extends Component {
   setProperties({ node, depth = 0 }) {
     this.node = node;
     this.depth = depth;
@@ -239,35 +265,112 @@ class NodeView extends Component {
   build() {
     const node = this.node;
     return loading(node, () => {
-      const isPicture = node instanceof Picture;
-      const title = isPicture ? node.name : "→ " + node.format + " · " + node.operation;
+      const picked = ui.node === node;
       return div(
-        { style: { marginLeft: this.depth === 0 ? "0" : "18px", borderLeft: this.depth === 0 ? "none" : "2px solid #dee2e6", paddingLeft: this.depth === 0 ? "0" : "10px" } },
         div(
-          { style: { display: "flex", gap: "10px", padding: "6px 0", alignItems: "center" } },
-          pictureBox(node, this.depth === 0 ? 96 : 48),
+          {
+            onclick: () => { ui.node = node; },
+            style: {
+              display: "flex", gap: "8px", alignItems: "center", padding: "4px 8px", paddingLeft: 8 + this.depth * 22 + "px", cursor: "pointer", borderRadius: "4px",
+              background: picked ? "#e7f5ff" : "transparent", boxShadow: picked ? "inset 0 0 0 1px #74c0fc" : "none",
+            },
+          },
+          span({ style: { color: "#adb5bd", width: "10px", flex: "none" } }, text(this.depth === 0 ? "" : "└")),
+          pictureBox(node, 32),
           div(
-            { style: { display: "flex", flexDirection: "column", gap: "3px", fontSize: "12px", minWidth: 0 } },
-            span({ style: { fontWeight: 600, fontSize: "13px" } }, text(title)),
-            span({ style: { color: "#868e96" } }, text([node.format, node.width ? node.width + "×" + node.height : null, node.bytes ? Math.round(node.bytes / 1024) + " KB" : null].filter(Boolean).join(" · "))),
-            node.job ? jobBadge(node.job) : null,
-            node.job && isLoaded(node.job) && node.job.state === "failed" ? span({ style: { color: colours.failed } }, text(node.job.error)) : null,
-            div(
-              { style: { display: "flex", gap: "6px", marginTop: "2px" } },
-              button(text("Convert"), () => store.session.convert(ui.format, ui.operation, node)),
-              isPicture && !node.thumbnail ? button(text("Preview"), () => store.session.preview(node)) : null,
-              isPicture && node.thumbnail ? button(text("Drop preview"), () => store.session.dropPreview(node)) : null,
-              button(text("Remove"), () => {
-                if (ui.detail === node) showDetail(null);
-                store.session.remove(node);
-              }),
-            ),
+            { style: { display: "flex", flexDirection: "column", minWidth: 0, fontSize: "12px" } },
+            span({ style: { fontWeight: 600, fontSize: "13px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, text(nodeTitle(node))),
+            span({ style: { color: "#868e96" } }, text(nodeFacts(node))),
           ),
+          node.job ? jobBadge(node.job) : null,
         ),
-        ...[...node.conversions].map((child) => new NodeView({ key: "node-" + idOf(child), node: child, depth: this.depth + 1 })),
+        ...[...node.conversions].map((child) => new TreeNode({ key: "node-" + idOf(child), node: child, depth: this.depth + 1 })),
       );
-    }, { height: 60 });
+    }, { height: 40 });
   }
+}
+
+/** What the Convert tab shows of the node picked, and what can be done with it. */
+function nodePanel(node) {
+  const choice = (values, current, set) => select(
+    { onchange: (event) => set(event.target.value), style: { font: "inherit" } },
+    ...values.map((value) => option({ key: value, value, selected: value === current }, text(value))),
+  );
+  return loading(node, () => {
+    const isPicture = node instanceof Picture;
+    const ready = isPicture || node.file !== null; // a conversion is converted further once its own result is there
+    return div(
+      { style: { display: "flex", flexDirection: "column", gap: "12px" } },
+      div(
+        { style: { display: "flex", gap: "12px", alignItems: "center" } },
+        pictureBox(node, 96),
+        div(
+          { style: { display: "flex", flexDirection: "column", gap: "3px", fontSize: "12px", minWidth: 0 } },
+          span({ style: { fontWeight: 600, fontSize: "14px" } }, text(nodeTitle(node))),
+          span({ style: { color: "#868e96" } }, text(isPicture ? "the original, " + node.original : "converted from " + nodeTitle(node.source))),
+          span({ style: { color: "#868e96" } }, text(nodeFacts(node))),
+          node.job ? jobBadge(node.job) : null,
+          node.job && isLoaded(node.job) && node.job.state === "failed" ? span({ style: { color: colours.failed } }, text(node.job.error)) : null,
+          isPicture && node.problem ? span({ style: { color: colours.failed, fontWeight: 600 } }, text("original " + node.problem)) : null,
+        ),
+      ),
+      div(
+        { style: { display: "flex", flexDirection: "column", gap: "8px", padding: "12px", background: "#f8f9fa", borderRadius: "6px", fontSize: "13px" } },
+        span({ style: { fontWeight: 600 } }, text("Convert it")),
+        div({ style: { display: "flex", gap: "8px", alignItems: "center" } }, text("to"), choice(FORMATS, ui.format, (value) => { ui.format = value; })),
+        div({ style: { display: "flex", gap: "8px", alignItems: "center" } }, text("with"), choice(OPERATIONS, ui.operation, (value) => { ui.operation = value; })),
+        div(button({ disabled: !ready, title: ready ? "Adds a conversion below it" : "Once it has been converted itself" }, text("Convert"), () => { if (ready) store.session.convert(ui.format, ui.operation, node); })),
+      ),
+      div(
+        { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
+        isPicture && !node.thumbnail ? button(text("Preview"), () => store.session.preview(node)) : null,
+        isPicture && node.thumbnail ? button(text("Drop preview"), () => store.session.dropPreview(node)) : null,
+        button(text("Cancel job"), () => store.session.cancel(node)),
+        // An original is removed in the explorer; here, what was converted from it.
+        isPicture ? null : button(text("Remove"), () => {
+          ui.node = node.source;
+          store.session.remove(node);
+        }),
+      ),
+    );
+  }, { height: 120 });
+}
+
+/**
+ * The Convert tab: on the left the tree of everything converted from one original, which is its
+ * root; on the right the node picked in it, and the button that converts it, which adds a node
+ * below it.
+ */
+function convert() {
+  const root = ui.root;
+  if (root === null) {
+    return div(
+      { key: "convert-empty", style: { padding: "32px 20px", color: "#868e96", fontSize: "14px" } },
+      text("Select an original in Explore and press Convert: it is shown here, with everything converted from it."),
+    );
+  }
+  // A node removed meanwhile, here or in another tab, is no longer picked.
+  const node = ui.node !== null && inTree(ui.node) ? ui.node : root;
+  return div(
+    { key: "convert", style: { display: "flex", flex: "1 1 auto", minHeight: 0 } },
+    div(
+      { style: { flex: "1 1 auto", overflowY: "auto", padding: "12px 12px" } },
+      new TreeNode({ key: "tree-" + idOf(root), node: root }),
+    ),
+    div(
+      { style: { width: "340px", flex: "none", overflowY: "auto", padding: "12px 16px", background: "#ffffff", borderLeft: "1px solid #dde1e6" } },
+      nodePanel(node),
+    ),
+  );
+}
+
+const tabLabels = { explore: "Explore", batch: "Batch convert", convert: "Convert" };
+
+function tabs() {
+  return div(
+    { style: { padding: "0 20px", background: "#ffffff", borderBottom: "1px solid #dde1e6" } },
+    tabBar({ key: "tabs", tabs: TABS.map((key) => ({ key, title: tabLabels[key] })), selected: ui.tab, onSelect: (key) => { ui.tab = key; } }),
+  );
 }
 
 export class App extends Component {
@@ -282,23 +385,8 @@ export class App extends Component {
     else {
       content = loading(library, () => div(
         { key: "library", style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0 } },
-        toolbar(library),
-        div(
-          { style: { display: "flex", flex: "1 1 auto", minHeight: 0 } },
-          div(
-            { style: { flex: "1 1 auto", overflowY: "auto", padding: "12px 20px" } },
-            ui.query !== null ? picturesShown(ui.query, library) : placeholder({ width: 300 }),
-          ),
-          ui.detail
-            ? div(
-              { key: "detail", style: { width: "380px", flex: "none", overflowY: "auto", padding: "12px 16px", background: "#ffffff", borderLeft: "1px solid #dde1e6" } },
-              div({ style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" } },
-                span({ style: { fontSize: "12px", color: "#868e96" } }, text("Detail: everything converted from it")),
-                button(text("✕"), () => showDetail(null))),
-              new NodeView({ key: "detail-" + idOf(ui.detail), node: ui.detail }),
-            )
-            : null,
-        ),
+        tabs(),
+        ui.tab === "explore" ? explore(library) : ui.tab === "batch" ? batch() : convert(),
       ), { height: 200 });
     }
     return div({ style: { height: "100%", display: "flex", flexDirection: "column" } }, header(), content);

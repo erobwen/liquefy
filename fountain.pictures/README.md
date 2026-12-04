@@ -130,8 +130,14 @@ sent the hundred it shows.
 
 A batch is as fast as its conversions: 20 to 30 a second here, two processes each, and the
 server answers others in 1 to 2 ms (median) while a thousand are converted. The second batch
-converts only what the first has not. (Earlier this day a thousand took 33 to 37 s where they
-now took 40 to 51 s; why has not been looked into.)
+converts only what the first has not.
+
+Earlier this day a thousand took 33 to 37 s where they now took 40 to 51 s. That is the machine,
+not what changed between: one batch of 334, measured alternately five times on the code before
+and after, takes 12.9 to 14.7 s before and 12.6 to 14.0 s after, once 19.2 s, which is about 25 a
+second for both. What sets the pace is starting processes: a Node process that does nothing
+takes 91 ms to start and end here with 8 at once, 87 a second, and a conversion is two processes
+and its work.
 
 Removing everything is what keeps others waiting longest: the server answers others in 52 to
 83 ms (median) meanwhile. The calls follow one another with no pause, each removes a hundred

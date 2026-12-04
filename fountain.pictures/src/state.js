@@ -63,6 +63,7 @@ export const ui = observable({
   path: [], // the explorer's path: the tags that every picture shown has
   searchText: "", // what is typed in the search box: how the names of those shown begin
   tagText: "", // what is typed in the path bar, to find a tag to add
+  thumbnails: false, // whether the originals are shown with their thumbnails, and so held with them
   tags: null, // the tags there are, each with its count: a live query
   query: null, // the pictures shown: a live query, of the path and the search (Fountain's queries.md)
   page: 1, // which page of it, as counted here
@@ -173,7 +174,7 @@ export async function show(text) {
     return;
   }
   const query = await session.explore(Object.freeze([...ui.path]), text);
-  const subscription = store.subscribe(query, "pictures");
+  const subscription = store.subscribe(query, ui.thumbnails ? "pictures" : "list");
   if (count !== shownCount) {
     subscription.release(); // a later search came first
     return;
@@ -181,6 +182,23 @@ export async function show(text) {
   shownSubscription = subscription;
   ui.query = query;
   ui.page = 1;
+}
+
+/**
+ * Shows the originals with their thumbnails, or as a list without. With them, the page shown is
+ * subscribed to with its thumbnails, and the thumbnailer, a worker client on the server, is asked
+ * to make those that are missing: they arrive as it makes them. Without, the page is held
+ * without its thumbnails again.
+ */
+export function viewThumbnails(on) {
+  if (ui.thumbnails === on) return;
+  ui.thumbnails = on;
+  if (ui.query !== null && shownSubscription !== null) {
+    const previous = shownSubscription;
+    shownSubscription = store.subscribe(ui.query, on ? "pictures" : "list"); // first, so that the page is held throughout
+    previous.release();
+  }
+  if (on && store.session !== null && store.session.user !== null) store.session.makeThumbnails();
 }
 
 /** Whether there is a page after the one shown, and one before. */
@@ -247,6 +265,7 @@ ensure(() => {
       ui.tags = null;
       ui.path = [];
       ui.tagText = "";
+      ui.thumbnails = false;
     }
   });
 });

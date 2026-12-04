@@ -15,7 +15,9 @@ hundred are made the first time, in `originals`). The Explore tab is a file syst
 original is tagged by the directories it was found in, the words of its file's name and its
 extension, and a path is a set of tags, which shows the originals that have every one of them.
 Click tags on the left, or type one in the path bar and press Enter. Select originals by clicking
-them (with Ctrl, several), and give them a tag of your own, or take one away, on the right. Select
+them (with Ctrl, several), and give them a tag of your own, or take one away, on the right. Press
+View thumbnails: the list becomes a grid, and a worker client, a process of its own, makes a
+thumbnail for every original that has none, which appear as it makes them. Select
 one original and press Convert, or double-click it: the Convert
 tab shows it as the root of a tree of everything converted from it. Pick a node in the tree and
 convert it, which adds a node below it. (The Batch convert tab is not made yet.) Open a second tab
@@ -30,7 +32,8 @@ out of it, as it is tagged.
 
 The database is on LMDB, in `data`; remove the directory to start over. `DELAY` makes each
 conversion take at least that many milliseconds (300 by default), `CONCURRENCY` sets how many run
-at once (4), and `VERIFY_DELAY` makes the verifier wait between batches, to watch it work.
+at once (4), and `VERIFY_DELAY` and `THUMBNAIL_DELAY` make the verifier and the thumbnailer wait
+between batches, to watch them work.
 
 ## How it is made
 
@@ -52,6 +55,11 @@ at once (4), and `VERIFY_DELAY` makes the verifier wait between batches, to watc
 - `workers/verifier.js` - the verifier: a worker client ([Fountain's worker clients](../fountain/documents/workers.md)),
   started by the verify job, signed in as the library's verifier user, which may write only what
   it finds out about the originals. It pages through the library as any client does.
+- `workers/thumbnailer.js` - the thumbnailer: another worker client, started by the thumbnails
+  job, signed in as the library's thumbnailer user, which may give a picture its thumbnail. It
+  reads and scales the originals, and makes the thumbnails itself, as objects of its own. A list
+  of originals is subscribed to without thumbnails (the selector "list"); a client that shows
+  them subscribes to the same page with them ("pictures"), and holds them only then.
 - `converter/` - the external program: `convert.js` reads one picture (BMP, PPM or PGM) and
   writes one result into an output directory, as a real converter would; `generate.js` makes the
   originals, one in a hundred broken.

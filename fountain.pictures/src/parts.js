@@ -53,6 +53,6 @@ export function pictureBox(node, size) {
   const working = node.job && isLoaded(node.job) && (node.job.state === "queued" || node.job.state === "running");
   return div(
     { style: { width: size + "px", height: size + "px", display: "flex", alignItems: "center", justifyContent: "center", background: "#f1f3f5", borderRadius: "4px", flex: "none" } },
-    node.thumbnail ? thumbnailImage(node.thumbnail, size) : working ? spinner() : span({ style: { fontSize: "10px", color: "#adb5bd" } }, text(node.broken ? "broken" : "no preview")),
+    node.thumbnail ? thumbnailImage(node.thumbnail, size) : working ? spinner() : span({ style: { fontSize: "10px", color: "#adb5bd" } }, text(node.broken ? "broken" : "no thumbnail")),
   );
 }

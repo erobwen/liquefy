@@ -9,7 +9,8 @@
  * pictures to import; ./originals, made with 300 pictures if it is missing), DELAY (how long
  * each conversion takes at least, in milliseconds), CONCURRENCY (conversions at once), VITE=0 (serve
  * the protocol only), REMOVE_DELAY (milliseconds added to deleting each directory: a slow disk),
- * VERIFY_DELAY (milliseconds the verifier waits between batches, to watch it work).
+ * VERIFY_DELAY, THUMBNAIL_DELAY (milliseconds the verifier and the thumbnailer wait between
+ * batches, to watch them work).
  */
 
 import { createServer } from "node:http";
@@ -32,10 +33,11 @@ import { generateOriginals } from "./converter/generate.js";
 const here = dirname(fileURLToPath(import.meta.url));
 const CONVERTER = join(here, "converter", "convert.js");
 const VERIFIER = join(here, "workers", "verifier.js");
+const THUMBNAILER = join(here, "workers", "thumbnailer.js");
 
 const classes = defineClasses({ Synchronized, synchronized });
 registerClasses(classes);
-const { PicturesLibrary: Library, PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail, PicturesVerification: Verification, PicturesTag: Tag } = classes;
+const { PicturesLibrary: Library, PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail, PicturesVerification: Verification, PicturesThumbnailing: Thumbnailing, PicturesTag: Tag } = classes;
 
 /**
  * The library's pictures, in the order of their originals' names, which is the order they are
@@ -113,7 +115,7 @@ export const USERS = ["ann", "ben", "cy"];
 export const PASSWORD = "pictures";
 
 /** What a running server knows besides its database: where the files are, and how to convert. */
-const contexts = new WeakMap(); // fountain → { files, originals, delay, verifyDelay }
+const contexts = new WeakMap(); // fountain → { files, originals, delay, verifyDelay, thumbnailDelay }
 
 /**
  * The session: every method here is a remote method. Each is answered at once: it changes the
@@ -174,6 +176,23 @@ class PicturesSession extends Session {
     if (library.verification !== null && busy(library.verification)) return false;
     library.verification = new Verification(library, library.stats.pictures);
     library.verification.job = this.fountain.enqueue(new Job("verify", { target: library.verification }));
+    library.stats.queued++;
+    return true;
+  }
+
+  /**
+   * Makes a thumbnail for every picture that has none: a job that starts the thumbnailer, a
+   * worker client that reads the originals in a process of its own and gives each picture its
+   * thumbnail (workers/thumbnailer.js). A client that shows thumbnails subscribes to its pictures
+   * with them (the selector "pictures"), and sees them arrive. Cancelling the job stops it, and
+   * keeps what it made.
+   */
+  makeThumbnails() {
+    signedInOnly(this);
+    const library = this.library;
+    if (library.thumbnailing !== null && busy(library.thumbnailing)) return false;
+    library.thumbnailing = new Thumbnailing(library, library.stats.pictures);
+    library.thumbnailing.job = this.fountain.enqueue(new Job("thumbnails", { target: library.thumbnailing }));
     library.stats.queued++;
     return true;
   }
@@ -305,7 +324,7 @@ class PicturesSession extends Session {
     }
   }
 
-  /** Cancels the jobs of nodes, or of a verification. */
+  /** Cancels the jobs of nodes, of a verification, or of a making of thumbnails. */
   cancel(...nodes) {
     signedInOnly(this);
     for (const node of nodes) if (node.job && busy(node)) this.fountain.cancelJob(node.job);
@@ -460,6 +479,23 @@ function handlersFor(fountain) {
       if (code !== 0 && !signal.aborted) throw new Error("The verifier ended with code " + code + ".");
     },
 
+    /**
+     * Makes the thumbnails in a worker client, signed in as the library's thumbnailer, which
+     * gives each picture its thumbnail and writes the counts itself. The job ends when it does,
+     * and cancelling the job stops it.
+     */
+    thumbnails: async (job, { signal, fork }) => {
+      const thumbnailing = job.target;
+      const library = thumbnailing.library;
+      const worker = fork(THUMBNAILER, {
+        user: library.thumbnailer,
+        give: { library, thumbnailing },
+        env: { ORIGINALS: originals, THUMBNAIL_DELAY: String(context.thumbnailDelay) },
+      });
+      const code = await worker.exited;
+      if (code !== 0 && !signal.aborted) throw new Error("The thumbnailer ended with code " + code + ".");
+    },
+
     /** Converts, into the conversion's work directory, and makes the result's thumbnail. */
     convert: async (job, { signal, update }) => {
       const conversion = job.target;
@@ -484,12 +520,12 @@ function handlersFor(fountain) {
  * a database in memory and work directories in a temporary directory; `vite: false` serves the
  * protocol only; `remove` replaces how directories are deleted, for measuring a slow disk.
  */
-export async function startServer({ port = 5191, vite = true, data = null, originals, delay = 0, verifyDelay = 0, concurrency = 4, remove, heartbeat, lmdb = {}, log = () => {} } = {}) {
+export async function startServer({ port = 5191, vite = true, data = null, originals, delay = 0, verifyDelay = 0, thumbnailDelay = 0, concurrency = 4, remove, heartbeat, lmdb = {}, log = () => {} } = {}) {
   const store = data === null ? new MemoryStore() : new LmdbStore(join(data, "db"), lmdb);
   const well = open({ store });
   const files = fileRoot(well, data === null ? mkdtempSync(join(tmpdir(), "pictures-work-")) : join(data, "work"), remove ? { remove } : {});
   const fountain = createFountain({ well, Session: PicturesSession, superUser: { name: "admin", password: PASSWORD }, code: CODE });
-  contexts.set(fountain, { files, originals, delay, verifyDelay });
+  contexts.set(fountain, { files, originals, delay, verifyDelay, thumbnailDelay });
   for (const [name, rules] of Object.entries(selectors)) fountain.registerSelector(name, rules);
 
   if (well.root.library === undefined) {
@@ -536,6 +572,16 @@ export async function startServer({ port = 5191, vite = true, data = null, origi
     well.atomic(() => {
       library.verifier = verifier;
       if (library.verification === undefined) library.verification = null;
+    });
+  }
+  if (!library.thumbnailer) {
+    // And the user the thumbnailer signs in as, which may give a picture its thumbnail.
+    const admin = fountain.sessionFor(fountain.superUser);
+    const existing = fountain.accountNamed("thumbnailer");
+    const thumbnailer = existing ? existing.user : fountain.call(admin, "createUser", [{ name: "thumbnailer", password: randomBytes(24).toString("hex") }]);
+    well.atomic(() => {
+      library.thumbnailer = thumbnailer;
+      if (library.thumbnailing === undefined) library.thumbnailing = null;
     });
   }
 
@@ -592,6 +638,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     delay: process.env.DELAY === undefined ? 300 : Number(process.env.DELAY),
     concurrency: Number(process.env.CONCURRENCY) || 4,
     verifyDelay: Number(process.env.VERIFY_DELAY) || 0,
+    thumbnailDelay: Number(process.env.THUMBNAIL_DELAY) || 0,
     log: (message) => console.log(message),
   });
   for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => server.close().then(() => process.exit(0)));

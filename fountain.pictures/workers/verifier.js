@@ -40,7 +40,7 @@ const until = async (condition) => { while (!condition()) await pause(); };
 await until(() => store.session !== null); // signed in, with the token the server gave
 await new Promise((resolve) => store.subscribe(library, "library", resolve)); // its counts, and the verification
 const query = await store.session.browse();
-await new Promise((resolve) => store.subscribe(query, "pictures", resolve));
+await new Promise((resolve) => store.subscribe(query, "list", resolve)); // the pictures, without their thumbnails
 const loaded = (picture) => store.world.meta(picture).sync.loaded === "loaded";
 
 /** What a picture's original says of it now: the fields to write, and the problem, if any. */

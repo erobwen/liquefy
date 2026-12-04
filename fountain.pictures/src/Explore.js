@@ -4,6 +4,10 @@
  * with how many originals have it; in the middle the path, and the originals of it, a hundred a
  * page; on the right those selected, with their tags, and what can be done with them.
  *
+ * The originals are a list of files, held without their thumbnails. "View thumbnails" shows them
+ * as a grid, subscribes to the page with its thumbnails, and has the thumbnailer, a worker client
+ * on the server, make those that are missing: they appear as it makes them.
+ *
  * The originals shown are a live query on the server (Fountain's queries.md), and so are the
  * tags: an original tagged, renamed, imported or removed in another tab comes and goes as it
  * happens.
@@ -12,9 +16,9 @@
 import { Component } from "@liquefy/cascade.component";
 import { div, span, input, text } from "@liquefy/cascade.dom";
 import { button, icon, iconButton, listItem, themeColor } from "@liquefy/cascade.ui";
-import { store, ui, openConvert, toggleSelected, selectOnly, selectedNodes, clearSelection, withSelected, setPath, typeSearch, pageTurns, turnPage } from "./state.js";
+import { store, ui, openConvert, toggleSelected, selectOnly, selectedNodes, clearSelection, withSelected, setPath, viewThumbnails, typeSearch, pageTurns, turnPage } from "./state.js";
 import { loading, isLoaded, spinner, placeholder } from "./loading.js";
-import { idOf, colours, jobBadge, thumbnailImage, pictureBox } from "./parts.js";
+import { idOf, colours, jobBadge, pictureBox } from "./parts.js";
 import { PAGE_SIZE } from "../shared/classes.js";
 
 const border = "1px solid " + themeColor.border;
@@ -53,6 +57,50 @@ function verificationBadge(verification) {
       running ? button(text("Stop"), () => store.session.cancel(verification)) : null,
     );
   }, { width: 160, height: 14 });
+}
+
+/** The last making of thumbnails: its counts as the thumbnailer writes them, and a button to stop it while it runs. */
+function thumbnailingBadge(thumbnailing) {
+  return loading(thumbnailing, () => {
+    const job = thumbnailing.job;
+    const running = job && isLoaded(job) && (job.state === "queued" || job.state === "running");
+    if (!running && thumbnailing.failed === 0) return null;
+    return span(
+      { style: { display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#555" } },
+      running ? jobBadge(job) : null,
+      running ? text(thumbnailing.checked + " / " + thumbnailing.total + " thumbnails") : null,
+      thumbnailing.failed > 0 ? span({ style: { color: colours.failed } }, text(thumbnailing.failed + " could not be made")) : null,
+      running ? button(text("Stop"), () => store.session.cancel(thumbnailing)) : null,
+    );
+  }, { width: 120, height: 14 });
+}
+
+/** One original in the grid, with its thumbnail: selected and opened as a row of the list is. */
+class FileTile extends Component {
+  setProperties({ picture }) {
+    this.picture = picture;
+  }
+
+  build() {
+    const picture = this.picture;
+    return loading(picture, () => {
+      const selected = !!ui.selected[idOf(picture)];
+      return div(
+        {
+          title: picture.original,
+          onclick: (event) => (event.ctrlKey || event.metaKey ? toggleSelected(picture) : selectOnly(picture)),
+          ondblclick: () => openConvert(picture),
+          style: {
+            width: "128px", padding: "8px", boxSizing: "border-box", borderRadius: "6px", cursor: "pointer", userSelect: "none",
+            display: "flex", flexDirection: "column", alignItems: "center", gap: "6px", background: selected ? themeColor.accentSoft : "transparent",
+          },
+        },
+        pictureBox(picture, 96),
+        span({ style: { maxWidth: "100%", fontSize: "12px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, text(picture.name)),
+        picture.problem ? span({ style: { fontSize: "11px", color: colours.failed, fontWeight: 600 } }, text("original " + picture.problem)) : null,
+      );
+    }, { width: 128, height: 140 });
+  }
 }
 
 /** What is done with the library as a whole: importing and verifying its originals. */
@@ -158,7 +206,8 @@ class FileRow extends Component {
         },
         span(
           { style: { flex: "none", width: "28px", height: "28px", display: "flex", alignItems: "center", justifyContent: "center" } },
-          picture.thumbnail ? thumbnailImage(picture.thumbnail, 28) : icon({ name: picture.broken ? "broken_image" : "image", style: { fontSize: "20px", color: themeColor.textSoft } }),
+          // A list holds no thumbnails: an icon, whether or not the original has one.
+          icon({ name: picture.broken ? "broken_image" : "image", style: { fontSize: "20px", color: themeColor.textSoft } }),
         ),
         span({ style: { flex: "1 1 160px", minWidth: "80px", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, text(picture.name)),
         picture.problem ? span({ title: "Found by the last verification", style: { flex: "none", color: colours.failed, fontWeight: 600 } }, text("original " + picture.problem)) : null,
@@ -173,7 +222,7 @@ class FileRow extends Component {
 }
 
 /** The originals of the path, a hundred a page: a live query's items. */
-function fileArea(query) {
+function fileArea(query, library) {
   return loading(query, () => {
     const turns = pageTurns(query);
     const items = [...query.items];
@@ -189,13 +238,21 @@ function fileArea(query) {
         turns.previous ? button(text("‹ Previous"), () => turnPage(false)) : null,
         turns.next ? button(text("Next ›"), () => turnPage(true)) : null,
         items.length > 0 ? button(text("Select all"), () => { for (const picture of items) if (!ui.selected[idOf(picture)]) toggleSelected(picture); }) : null,
+        div({ style: { flex: "1 1 0" } }),
+        ui.thumbnails && library.thumbnailing ? thumbnailingBadge(library.thumbnailing) : null,
+        button({ key: "view" }, text(ui.thumbnails ? "View list" : "View thumbnails"), () => viewThumbnails(!ui.thumbnails)),
         running > 0 ? span({ style: { color: colours.running, display: "inline-flex", gap: "4px", alignItems: "center" } }, spinner(10), text(running + " running")) : null,
         query.error ? span({ style: { color: colours.failed } }, text(query.error)) : null,
       ),
-      div(
-        { style: { flex: "1 1 auto", overflowY: "auto" }, onclick: (event) => { if (event.target === event.currentTarget) clearSelection(); } },
-        ...items.map((picture) => new FileRow({ key: "picture-" + idOf(picture), picture })),
-      ),
+      ui.thumbnails
+        ? div(
+          { key: "grid", style: { flex: "1 1 auto", overflowY: "auto", display: "flex", flexWrap: "wrap", alignContent: "flex-start", gap: "4px", padding: "10px" }, onclick: (event) => { if (event.target === event.currentTarget) clearSelection(); } },
+          ...items.map((picture) => new FileTile({ key: "tile-" + idOf(picture), picture })),
+        )
+        : div(
+          { key: "list", style: { flex: "1 1 auto", overflowY: "auto" }, onclick: (event) => { if (event.target === event.currentTarget) clearSelection(); } },
+          ...items.map((picture) => new FileRow({ key: "picture-" + idOf(picture), picture })),
+        ),
     );
   }, { height: 64 });
 }
@@ -228,7 +285,8 @@ class Details extends Component {
       single
         ? div(
           { key: "one", style: { display: "flex", flexDirection: "column", gap: "6px" } },
-          div({ style: { display: "flex", justifyContent: "center", background: themeColor.filled, borderRadius: "6px", padding: "8px" } }, pictureBox(single, 140)),
+          // Its thumbnail, where thumbnails are shown: a list holds none.
+          ui.thumbnails ? div({ style: { display: "flex", justifyContent: "center", background: themeColor.filled, borderRadius: "6px", padding: "8px" } }, pictureBox(single, 140)) : null,
           div({ style: { fontSize: "18px", fontWeight: "bold", overflowWrap: "anywhere" } }, text(single.name)),
           div({ style: { fontSize: "13px", ...soft, overflowWrap: "anywhere" } }, text(single.original)),
           div({ style: { fontSize: "13px", ...soft } }, text([single.format, single.width ? single.width + "×" + single.height : null, single.broken ? "broken" : null].filter(Boolean).join(" · "))),
@@ -258,7 +316,6 @@ class Details extends Component {
         { key: "actions", style: { display: "flex", flexWrap: "wrap", gap: "6px", paddingTop: "12px", borderTop: border } },
         // One original: Convert opens it in the Convert tab, as the root of its tree.
         single ? button(text("Convert"), () => { clearSelection(); openConvert(single); }) : null,
-        button(text("Preview"), () => store.session.preview(...pictures)),
         button(text("Cancel jobs"), () => store.session.cancel(...pictures)),
         button(text("Remove"), () => {
           if (ui.root !== null && pictures.includes(ui.root)) openConvert(null);
@@ -280,7 +337,7 @@ export function explore(library) {
       div(
         { style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minWidth: 0 } },
         pathBar(),
-        ui.query !== null ? fileArea(ui.query) : div({ style: { padding: "16px" } }, placeholder({ width: 300 })),
+        ui.query !== null ? fileArea(ui.query, library) : div({ style: { padding: "16px" } }, placeholder({ width: 300 })),
       ),
       div({ style: { width: "290px", flex: "none", borderLeft: border, overflowY: "auto" } }, new Details({ key: "details" })),
     ),

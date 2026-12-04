@@ -17,7 +17,7 @@
  */
 
 /** The code version: a deploy that changes the browser's code changes it. */
-export const CODE = "5";
+export const CODE = "6";
 
 export const FORMATS = ["bmp", "ppm", "pgm"];
 export const OPERATIONS = ["none", "gray", "invert", "sepia", "half"];
@@ -66,6 +66,8 @@ export function defineClasses({ Synchronized, synchronized }) {
       this.importJob = null;
       this.verification = null; // the last Verification
       this.verifier = null; // the user that verifications are done as, given by the server
+      this.thumbnailing = null; // the last Thumbnailing
+      this.thumbnailer = null; // the user that thumbnails are made as, given by the server
     }
     canWrite() { return false; }
   }
@@ -89,6 +91,27 @@ export function defineClasses({ Synchronized, synchronized }) {
       this.fixed = 0; // pictures whose format, size or brokenness was put right
     }
     canWrite(user, field) { return isVerifier(user, this.library) && ["total", "checked", "problems", "fixed"].includes(field); }
+  }
+
+  /** Whether `user` is the thumbnailer of the library. */
+  const isThumbnailer = (user, library) => user !== null && user !== undefined && library !== null && library !== undefined && user === library.thumbnailer;
+
+  /**
+   * A pass over the pictures by the thumbnailer, a worker client: each picture without a
+   * thumbnail is given one, made from its original. It counts as it goes, for every client to
+   * see; its job says whether it is under way.
+   */
+  class Thumbnailing extends Synchronized {
+    constructor(library, total) {
+      super();
+      this.library = library;
+      this.job = null;
+      this.total = total;
+      this.checked = 0;
+      this.made = 0;
+      this.failed = 0; // pictures whose original is missing or unreadable
+    }
+    canWrite(user, field) { return isThumbnailer(user, this.library) && ["checked", "made", "failed"].includes(field); }
   }
 
   /** What pictures and conversions have in common. */
@@ -120,9 +143,10 @@ export function defineClasses({ Synchronized, synchronized }) {
       this.checksum = null; // of the original, as the last verification found it
       this.problem = null; // what the last verification found wrong: "missing", "unreadable" or "changed"
     }
-    /** A signed-in user may rename a picture; the verifier may write what it finds out. */
+    /** A signed-in user may rename a picture; the verifier may write what it finds out; the thumbnailer may give it a thumbnail. */
     canWrite(user, field) {
       if (field === "name") return user !== null;
+      if (field === "thumbnail") return isThumbnailer(user, this.library);
       return VERIFIED.includes(field) && isVerifier(user, this.library);
     }
   }
@@ -164,18 +188,24 @@ export function defineClasses({ Synchronized, synchronized }) {
   return {
     PicturesStats: Stats, PicturesLibrary: Library,
     PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail,
-    PicturesVerification: Verification, PicturesTag: Tag,
+    PicturesVerification: Verification, PicturesThumbnailing: Thumbnailing, PicturesTag: Tag,
   };
 }
 
 /** The selectors, by name: what a client can subscribe to (guide, section 2.4). */
 export const selectors = {
-  // The library: its counts, its import, and its last verification. Not its pictures: those come in pages, by "pictures".
+  // The library: its counts, its import, its last verification and its last making of thumbnails. Not its pictures: those come in pages, by "list" or "pictures".
   library: {
-    PicturesLibrary: (library, selection) => selection.add(...[library.stats, library.importJob, library.verification].filter(Boolean)),
+    PicturesLibrary: (library, selection) => selection.add(...[library.stats, library.importJob, library.verification, library.thumbnailing].filter(Boolean)),
     PicturesVerification: (verification, selection) => { if (verification.job) selection.add(verification.job); },
+    PicturesThumbnailing: (thumbnailing, selection) => { if (thumbnailing.job) selection.add(thumbnailing.job); },
   },
-  // A page of pictures: a live query's items, with the job and the thumbnail of each, which a page shows.
+  // A page of pictures as a list: a live query's items, with the job of each, and no thumbnails.
+  list: {
+    "Fountain.Query": (query, selection) => selection.add(...query.items),
+    PicturesPicture: (picture, selection) => { if (picture.job) selection.add(picture.job); },
+  },
+  // A page of pictures with their thumbnails: what a page that shows thumbnails subscribes to instead.
   pictures: {
     "Fountain.Query": (query, selection) => selection.add(...query.items),
     PicturesPicture: (picture, selection) => selection.add(...[picture.job, picture.thumbnail].filter(Boolean)),

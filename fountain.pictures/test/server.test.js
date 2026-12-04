@@ -486,3 +486,76 @@ describe("the tags of a picture library", function () {
     assert.deepEqual(originalsOf(call("explore", ["bay", "bmp"]).items), tagged("bay", "bmp"));
   });
 });
+
+describe("the thumbnails of a picture library", function () {
+  this.timeout(60000);
+  let base;
+  let server;
+  let store;
+  let transport;
+  const loaded = (object) => store.world.meta(object).sync.loaded === "loaded";
+  const all = () => server.well.root.pictures.members({});
+
+  before(async function () {
+    base = mkdtempSync(join(tmpdir(), "pictures-thumbnails-"));
+    generateOriginals(join(base, "originals"), 130); // the hundredth is broken
+    server = await startServer({ port: 0, vite: false, originals: join(base, "originals"), thumbnailDelay: 20 });
+    store = createClientStore({ code: CODE });
+    store.registerClasses(defineClasses(store));
+    transport = connectWebSocket(store, "ws://127.0.0.1:" + server.port + "/fountain", { minDelay: 20 });
+    await until(() => store.session !== null, "the session");
+    store.token = await store.session.signIn("ann", PASSWORD);
+    await until(() => store.session.home, "the library");
+    await new Promise((resolve) => store.subscribe(store.session.home, "library", resolve));
+    await store.session.importOriginals();
+    await until(() => store.session.home.stats.pictures === 130, "the import");
+  });
+
+  after(async function () {
+    transport.close();
+    await server.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  it("are made by a worker client for every picture without one, and held only by a client that shows them", async function () {
+    const library = store.session.home;
+    const query = await store.session.browse();
+    const list = store.subscribe(query, "list");
+    await until(() => loaded(query) && query.items.length === 100 && [...query.items].every(loaded), "the list");
+    const counts = [];
+    store.world.repeat(() => { if (library.thumbnailing && loaded(library.thumbnailing)) counts.push(library.thumbnailing.checked); });
+    assert.equal(await store.session.makeThumbnails(), true);
+    assert.equal(await store.session.makeThumbnails(), false, "one at a time");
+    await until(() => library.thumbnailing && loaded(library.thumbnailing) && library.thumbnailing.job && loaded(library.thumbnailing.job) && library.thumbnailing.job.state === "done", "the thumbnails");
+    const thumbnailing = library.thumbnailing;
+    assert.deepEqual([thumbnailing.total, thumbnailing.checked, thumbnailing.made, thumbnailing.failed], [130, 130, 129, 1]);
+    assert.ok(counts.some((count) => count > 0 && count < 130), "the count grew as it went: " + counts.join(","));
+    assert.deepEqual(all().filter((picture) => picture.thumbnail === null).map((picture) => picture.name), ["valley-00099"], "all but the broken one");
+    const thumbnail = all()[0].thumbnail;
+    assert.ok(thumbnail.data instanceof Uint8Array && thumbnail.width <= 32 && thumbnail.height <= 32 && Math.max(thumbnail.width, thumbnail.height) === 32);
+    // The list knows that its pictures have thumbnails, and holds none of them.
+    await until(() => [...query.items].every((picture) => picture.broken || picture.thumbnail !== null), "the list to know of them");
+    assert.ok([...query.items].every((picture) => picture.thumbnail === null || !loaded(picture.thumbnail)), "a list holds no thumbnails");
+    // Shown with thumbnails, the same page holds them.
+    const shown = store.subscribe(query, "pictures");
+    list.release();
+    await until(() => [...query.items].every((picture) => picture.thumbnail === null || loaded(picture.thumbnail)), "the thumbnails to arrive");
+    assert.ok(query.items[0].thumbnail.data.length > 0);
+    shown.release();
+    await until(() => server.fountain.sessionsOf(server.well.root.library.thumbnailer).length === 0, "the thumbnailer's sign-in to end");
+  });
+
+  it("makes none a second time, and lets no one but the thumbnailer give a picture its thumbnail", async function () {
+    const library = store.session.home;
+    const first = library.thumbnailing;
+    assert.equal(await store.session.makeThumbnails(), true);
+    await until(() => library.thumbnailing !== first && loaded(library.thumbnailing) && library.thumbnailing.job && loaded(library.thumbnailing.job) && library.thumbnailing.job.state === "done", "the second pass");
+    assert.deepEqual([library.thumbnailing.checked, library.thumbnailing.made, library.thumbnailing.failed], [130, 0, 1]);
+    const root = server.well.root;
+    const picture = all()[0];
+    assert.equal(picture.canWrite(server.fountain.accountNamed("ann").user, "thumbnail"), false);
+    assert.equal(picture.canWrite(root.library.thumbnailer, "thumbnail"), true);
+    assert.equal(picture.canWrite(root.library.thumbnailer, "name"), true, "as any user");
+    assert.equal(picture.canWrite(root.library.thumbnailer, "checksum"), false);
+  });
+});

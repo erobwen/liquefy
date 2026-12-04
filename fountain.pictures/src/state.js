@@ -65,6 +65,8 @@ export const ui = observable({
   tagText: "", // what is typed in the path bar, to find a tag to add
   thumbnails: false, // whether the originals are shown with their thumbnails, and so held with them
   tags: null, // the tags there are, each with its count: a live query
+  batches: null, // the batch conversions, the last first: a live query
+  batch: null, // the batch picked in the Batch convert tab
   query: null, // the pictures shown: a live query, of the path and the search (Fountain's queries.md)
   page: 1, // which page of it, as counted here
 });
@@ -229,14 +231,18 @@ export function turnPage(forward) {
 // repeater, since it writes.
 let subscribed = null;
 let tagsSubscription = null;
+let batchesSubscription = null;
 
-/** Asks for the tags, and subscribes to them: again after reconnecting, as for the pictures. */
+/** Asks for the tags and the batches, and subscribes to them: again after reconnecting, as for the pictures. */
 async function showTags(session) {
-  const query = await session.tags();
+  const [tags, batches] = await Promise.all([session.tags(), session.batches()]);
   if (session !== store.session || session.user === null) return;
   if (tagsSubscription !== null) tagsSubscription.release();
-  tagsSubscription = store.subscribe(query, "tags");
-  ui.tags = query;
+  if (batchesSubscription !== null) batchesSubscription.release();
+  tagsSubscription = store.subscribe(tags, "tags");
+  batchesSubscription = store.subscribe(batches, "batches");
+  ui.tags = tags;
+  ui.batches = batches;
 }
 
 ensure(() => {
@@ -263,6 +269,9 @@ ensure(() => {
       ui.searchText = "";
       tagsSubscription = null;
       ui.tags = null;
+      batchesSubscription = null;
+      ui.batches = null;
+      ui.batch = null;
       ui.path = [];
       ui.tagText = "";
       ui.thumbnails = false;

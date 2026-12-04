@@ -1,7 +1,7 @@
 /**
  * The picture library's page: counts and the connection at the top, and three tabs below.
  * Explore shows the originals (Explore.js). Convert shows one original as the root of a tree of everything converted
- * from it, and converts the node picked in it. Batch convert is not made yet.
+ * from it, and converts the node picked in it. Batch convert converts every original of a path (Batch.js).
  *
  * Everything shown is read from shared objects, through `loading` where an object may not have
  * arrived; everything done is a call of a session method, answered at once, whose work shows
@@ -15,6 +15,7 @@ import { store, transport, ui, Picture, signIn, signOut, TABS, inTree } from "./
 import { loading, isLoaded, spinner, placeholder } from "./loading.js";
 import { idOf, colours, chip, jobBadge, pictureBox } from "./parts.js";
 import { explore } from "./Explore.js";
+import { batch } from "./Batch.js";
 import { FORMATS, OPERATIONS } from "../shared/classes.js";
 
 function header() {
@@ -55,14 +56,6 @@ class SignIn extends Component {
       this.failed ? div({ style: { color: "#c92a2a" } }, text("That did not work.")) : null,
     );
   }
-}
-
-/** The Batch convert tab: not made yet. */
-function batch() {
-  return div(
-    { key: "batch", style: { padding: "32px 20px", color: "#868e96", fontSize: "14px" } },
-    text("Batch conversion is not made yet: it will convert every original that a filter shows, and list the batches that were run."),
-  );
 }
 
 const nodeTitle = (node) => (node instanceof Picture ? node.name : node.format + " · " + node.operation);
@@ -139,11 +132,13 @@ function nodePanel(node) {
         isPicture && !node.thumbnail ? button(text("Preview"), () => store.session.preview(node)) : null,
         isPicture && node.thumbnail ? button(text("Drop preview"), () => store.session.dropPreview(node)) : null,
         button(text("Cancel job"), () => store.session.cancel(node)),
-        // An original is removed in the explorer; here, what was converted from it.
+        // An original is removed in the explorer; here, what was converted from it: one
+        // conversion, or all of an original's. A batch that expected them is then incomplete.
         isPicture ? null : button(text("Remove"), () => {
           ui.node = node.source;
           store.session.remove(node);
         }),
+        isPicture && node.conversions.length > 0 ? button({ title: "Removes everything converted from it. The original stays." }, text("Clear conversions"), () => store.session.clear(node)) : null,
       ),
     );
   }, { height: 120 });
@@ -199,7 +194,7 @@ export class App extends Component {
       content = loading(library, () => div(
         { key: "library", style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0 } },
         tabs(),
-        ui.tab === "explore" ? explore(library) : ui.tab === "batch" ? batch() : convert(),
+        ui.tab === "explore" ? explore(library) : ui.tab === "batch" ? batch(library) : convert(),
       ), { height: 200 });
     }
     return div({ style: { height: "100%", display: "flex", flexDirection: "column" } }, header(), content);

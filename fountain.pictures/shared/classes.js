@@ -17,7 +17,7 @@
  */
 
 /** The code version: a deploy that changes the browser's code changes it. */
-export const CODE = "6";
+export const CODE = "7";
 
 export const FORMATS = ["bmp", "ppm", "pgm"];
 export const OPERATIONS = ["none", "gray", "invert", "sepia", "half"];
@@ -68,6 +68,9 @@ export function defineClasses({ Synchronized, synchronized }) {
       this.verifier = null; // the user that verifications are done as, given by the server
       this.thumbnailing = null; // the last Thumbnailing
       this.thumbnailer = null; // the user that thumbnails are made as, given by the server
+      this.batch = null; // the Batch that is running: one at a time
+      this.waiting = synchronized([]); // the batches queued behind it, in order
+      this.batches = 0; // how many batches there have been: the next one's number
     }
     canWrite() { return false; }
   }
@@ -158,7 +161,44 @@ export function defineClasses({ Synchronized, synchronized }) {
       this.source = source;
       this.operation = operation;
       this.file = null; // the result's name in the work directory, once there is one
+      this.madeBy = null; // the Batch that made it, if one did
+      this.batches = synchronized([]); // the batches that expect it: the one that made it, and those that found it there
     }
+  }
+
+  /**
+   * A batch conversion: every original of a path (a set of tags, and how their names begin)
+   * converted to a format, with an operation. Batches run one at a time, in the order they were
+   * asked for. A batch expects one conversion of each original: it makes those that are not
+   * there, and shares those that are, with a batch before it or with someone who converted the
+   * original alone. On the server it has the set of the conversions it expects, which a client
+   * is not given.
+   *
+   * `state` is "queued", "running", "done", "cancelled" or "scrubbing". The counts are of its
+   * last run: how many originals it found, how many conversions it made, how many are still to
+   * be converted, how many failed, and how many were removed since. A batch that is done with
+   * none failed and none missing is complete.
+   */
+  class Batch extends Synchronized {
+    constructor(library, number, tags, text, format, operation, by) {
+      super();
+      this.library = library;
+      this.number = number;
+      this.tags = Object.freeze([...tags]);
+      this.text = text;
+      this.format = format;
+      this.operation = operation;
+      this.by = by; // the name of the user who asked for it
+      this.state = "queued";
+      this.job = null; // the job that finds its originals, or scrubs it
+      this.found = false; // whether every original of the path has been found
+      this.total = 0;
+      this.made = 0;
+      this.pending = 0;
+      this.failed = 0;
+      this.missing = 0;
+    }
+    canWrite() { return false; }
   }
 
   /**
@@ -188,7 +228,7 @@ export function defineClasses({ Synchronized, synchronized }) {
   return {
     PicturesStats: Stats, PicturesLibrary: Library,
     PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail,
-    PicturesVerification: Verification, PicturesThumbnailing: Thumbnailing, PicturesTag: Tag,
+    PicturesVerification: Verification, PicturesThumbnailing: Thumbnailing, PicturesTag: Tag, PicturesBatch: Batch,
   };
 }
 
@@ -213,6 +253,11 @@ export const selectors = {
   // The tags: a live query's items, each a tag with its count.
   tags: {
     "Fountain.Query": (query, selection) => selection.add(...query.items),
+  },
+  // The batches: a live query's items, each with its job.
+  batches: {
+    "Fountain.Query": (query, selection) => selection.add(...query.items),
+    PicturesBatch: (batch, selection) => { if (batch.job) selection.add(batch.job); },
   },
   // One node and everything converted from it, with thumbnails and jobs.
   node: {

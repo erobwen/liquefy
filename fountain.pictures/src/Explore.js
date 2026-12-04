@@ -137,7 +137,7 @@ function tagList(library) {
   const stats = isLoaded(library.stats) ? library.stats : null;
   const tags = tagsShown();
   return div(
-    { style: { width: "230px", flex: "none", borderRight: border, overflowY: "auto", padding: "6px", boxSizing: "border-box", display: "flex", flexDirection: "column" } },
+    { key: "tags", style: { width: "230px", flex: "none", borderRight: border, overflowY: "auto", padding: "6px", boxSizing: "border-box", display: "flex", flexDirection: "column" } },
     row("all", "photo_library", "All originals", stats ? stats.pictures : "", ui.path.length === 0, () => setPath([])),
     ui.tags === null ? placeholder({ width: 160 }) : null,
     ...tags.map((tag) => {
@@ -327,18 +327,25 @@ class Details extends Component {
   }
 }
 
+/** The tags, and beside them the path with its originals: the explorer, which the Batch convert tab shows too, smaller. */
+export function explorerPanes(library) {
+  return [
+    tagList(library),
+    div(
+      { key: "files", style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minWidth: 0 } },
+      pathBar(),
+      ui.query !== null ? fileArea(ui.query, library) : div({ style: { padding: "16px" } }, placeholder({ width: 300 })),
+    ),
+  ];
+}
+
 export function explore(library) {
   return div(
     { key: "explore", style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0 } },
     libraryBar(library),
     div(
       { style: { display: "flex", flex: "1 1 auto", minHeight: 0, margin: "10px 16px 16px 16px", background: themeColor.surface, borderRadius: "8px", boxShadow: "0 1px 3px rgba(0,0,0,0.18)", overflow: "hidden" } },
-      tagList(library),
-      div(
-        { style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minWidth: 0 } },
-        pathBar(),
-        ui.query !== null ? fileArea(ui.query, library) : div({ style: { padding: "16px" } }, placeholder({ width: 300 })),
-      ),
+      ...explorerPanes(library),
       div({ style: { width: "290px", flex: "none", borderLeft: border, overflowY: "auto" } }, new Details({ key: "details" })),
     ),
   );

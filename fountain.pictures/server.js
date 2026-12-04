@@ -37,7 +37,7 @@ const THUMBNAILER = join(here, "workers", "thumbnailer.js");
 
 const classes = defineClasses({ Synchronized, synchronized });
 registerClasses(classes);
-const { PicturesLibrary: Library, PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail, PicturesVerification: Verification, PicturesThumbnailing: Thumbnailing, PicturesTag: Tag } = classes;
+const { PicturesLibrary: Library, PicturesPicture: Picture, PicturesConversion: Conversion, PicturesThumbnail: Thumbnail, PicturesVerification: Verification, PicturesThumbnailing: Thumbnailing, PicturesTag: Tag, PicturesBatch: Batch } = classes;
 
 /**
  * The library's pictures, in the order of their originals' names, which is the order they are
@@ -65,7 +65,113 @@ class PicturesByName extends Index {
 class TagsByName extends Index {
   keyOf(tag) { return tag.name; }
 }
-registerClasses({ PicturesByOriginal, PicturesByName, TagsByName });
+
+/** The batches, in the order they were asked for: what holds them, and what a client's list of batches reads. */
+class BatchesByNumber extends Index {
+  keyOf(batch) { return batch.number; }
+}
+
+/** The conversions a batch expects: a set, which the batch's scrubbing pages through. One of each batch, `conversions`. */
+class ConversionsOfBatch extends Index {
+  keyOf() { return 0; }
+}
+registerClasses({ PicturesByOriginal, PicturesByName, TagsByName, BatchesByNumber, ConversionsOfBatch });
+
+/**
+ * Where the pictures of a path are read from: the index of the tag that the fewest pictures
+ * have, or the library's, and the filter that the other tags and the name make, if any.
+ * A tag that was never given has no index: it is in the filter.
+ */
+function pathSource(root, tags, prefix) {
+  const found = tags.map((name) => root.tags.get(name)[0]).filter(Boolean);
+  const smallest = found.length === 0 ? null : found.reduce((least, tag) => (tag.count < least.count ? tag : least));
+  const others = tags.filter((name) => smallest === null || name !== smallest.name);
+  const filter = others.length === 0 && prefix === "" ? undefined
+    : (picture) => others.every((name) => picture.tags.includes(name)) && picture.name.toLowerCase().startsWith(prefix);
+  return { index: smallest === null ? root.pictures : smallest.pictures, filter };
+}
+
+/** Makes a conversion of a node, at once, and queues the job that fills it in. */
+function makeConversion(fountain, node, format, operation) {
+  const { files } = contexts.get(fountain);
+  const library = fountain.well.root.library;
+  const conversion = new Conversion(node, format, operation);
+  conversion.work = files.inside(node.work, format + "-" + operation);
+  node.conversions.push(conversion);
+  conversion.job = fountain.enqueue(new Job("convert", { target: conversion }));
+  library.stats.queued++;
+  return conversion;
+}
+
+/** Starts the batch that has waited longest, if none is running. */
+function startNextBatch(fountain) {
+  const library = fountain.well.root.library;
+  if (library.batch !== null) return;
+  const next = library.waiting.shift();
+  if (next === undefined) return;
+  library.batch = next;
+  next.state = "running";
+  next.job = fountain.enqueue(new Job("batch", { target: next }));
+  library.stats.queued++;
+}
+
+/** A running batch whose originals are all found and converted is done, and the next one starts. */
+function settleBatch(fountain, batch) {
+  if (batch.state !== "running" || !batch.found || batch.pending > 0) return;
+  batch.state = "done";
+  const library = fountain.well.root.library;
+  if (library.batch === batch) library.batch = null;
+  startNextBatch(fountain);
+}
+
+/** A batch's part in one original: the conversion it expects of it is made, or found there. */
+function expectConversion(fountain, batch, picture) {
+  let conversion = [...picture.conversions].find((each) => each.format === batch.format && each.operation === batch.operation);
+  batch.total++;
+  if (conversion === undefined) {
+    conversion = makeConversion(fountain, picture, batch.format, batch.operation);
+    conversion.madeBy = batch;
+    batch.made++;
+  } else if (!busy(conversion) && conversion.file === null) {
+    // It failed, or was cancelled: it is tried again.
+    conversion.job = fountain.enqueue(new Job("convert", { target: conversion }));
+    fountain.well.root.library.stats.queued++;
+  }
+  if (!conversion.batches) conversion.batches = synchronized([]); // one from before there were batches
+  if (batch.conversions.add(conversion)) conversion.batches.push(batch);
+  if (busy(conversion)) batch.pending++;
+}
+
+/** A conversion that is removed is missing from the batches that expected it, which hold it no more. */
+function detachConversion(fountain, conversion) {
+  for (const batch of [...(conversion.batches || [])]) {
+    if (!batch.conversions.delete(conversion)) continue;
+    batch.missing++;
+    if (busy(conversion)) {
+      batch.pending = Math.max(0, batch.pending - 1);
+      settleBatch(fountain, batch);
+    }
+  }
+  if (conversion.batches) conversion.batches.splice(0, conversion.batches.length);
+}
+
+/** Takes a conversion out of what it was converted from. False if it was not there. */
+function removeConversion(fountain, conversion) {
+  const at = conversion.source.conversions.indexOf(conversion);
+  if (at === -1) return false;
+  conversion.source.conversions.splice(at, 1);
+  detachConversion(fountain, conversion);
+  return true;
+}
+
+/** A conversion's job has ended: the batches that expect it have one less to wait for. */
+function conversionEnded(fountain, conversion, state) {
+  for (const batch of conversion.batches || []) {
+    batch.pending = Math.max(0, batch.pending - 1);
+    if (state !== "done") batch.failed++;
+    settleBatch(fountain, batch);
+  }
+}
 
 /** Gives a picture a tag, which is made if no picture had it. False if it had it already. */
 function addTag(root, picture, name) {
@@ -220,18 +326,72 @@ class PicturesSession extends Session {
   explore(tags = [], text = "") {
     signedInOnly(this);
     if (!Array.isArray(tags) || tags.some((tag) => typeof tag !== "string") || typeof text !== "string") throw new RemoteError("A path is a list of tags.");
-    const root = this.fountain.well.root;
     const names = [...new Set(tags)];
     const prefix = text.trim().toLowerCase();
     if (names.length === 0) return prefix === "" ? this.browse() : this.search(text);
-    // A tag that was never given has no index: the path is read from the others', or from the
-    // library's, and filtered by it, so that it shows the pictures given the tag later.
-    const found = names.map((name) => root.tags.get(name)[0]).filter(Boolean);
-    const smallest = found.length === 0 ? null : found.reduce((least, tag) => (tag.count < least.count ? tag : least));
-    const others = names.filter((name) => smallest === null || name !== smallest.name);
-    const filter = others.length === 0 && prefix === "" ? undefined
-      : (picture) => others.every((name) => picture.tags.includes(name)) && picture.name.toLowerCase().startsWith(prefix);
-    return this.fountain.query(this, smallest === null ? root.pictures : smallest.pictures, { limit: PAGE_SIZE }, { filter, maxLimit: PAGE_SIZE, scan: 20 * PAGE_SIZE });
+    // A tag that was never given is in the filter, so that the path shows the pictures given it later.
+    const { index, filter } = pathSource(this.fountain.well.root, names, prefix);
+    return this.fountain.query(this, index, { limit: PAGE_SIZE }, { filter, maxLimit: PAGE_SIZE, scan: 20 * PAGE_SIZE });
+  }
+
+  /**
+   * Converts every original of a path to a format, with an operation: a batch, answered at once.
+   * It waits for the batches before it, and then finds its originals a few at a time, and
+   * makes the conversion of each that is not there already. Returns the batch.
+   */
+  batchConvert(tags, text, format, operation) {
+    signedInOnly(this);
+    if (!Array.isArray(tags) || tags.some((tag) => typeof tag !== "string") || typeof text !== "string") throw new RemoteError("A path is a list of tags.");
+    if (!FORMATS.includes(format)) throw new RemoteError("No format \"" + format + "\".");
+    if (!OPERATIONS.includes(operation)) throw new RemoteError("No operation \"" + operation + "\".");
+    const root = this.fountain.well.root;
+    const library = this.library;
+    const batch = new Batch(library, ++library.batches, [...new Set(tags)], text.trim().toLowerCase(), format, operation, this.user.name);
+    batch.conversions = new ConversionsOfBatch();
+    root.batches.add(batch);
+    library.waiting.push(batch);
+    startNextBatch(this.fountain);
+    return batch;
+  }
+
+  /** The batches, the last first, each with its counts: a live query, subscribed to with the selector "batches". */
+  batches() {
+    signedInOnly(this);
+    return this.fountain.query(this, this.fountain.well.root.batches, { limit: PAGE_SIZE, reverse: true }, { maxLimit: PAGE_SIZE });
+  }
+
+  /**
+   * Runs a batch again: it waits its turn, finds the originals of its path as they are now,
+   * makes the conversions that are missing, and tries those that failed again.
+   */
+  redo(batch) {
+    signedInOnly(this);
+    if (!(batch instanceof Batch) || (batch.state !== "done" && batch.state !== "cancelled")) return false;
+    batch.state = "queued";
+    this.library.waiting.push(batch);
+    startNextBatch(this.fountain);
+    return true;
+  }
+
+  /**
+   * Scrubs a batch: every conversion it made is removed, a few at a time, by a job. The
+   * originals stay, and so do the conversions it found there, made by others. The batch is then
+   * incomplete, and can be run again.
+   */
+  scrub(batch) {
+    signedInOnly(this);
+    if (!(batch instanceof Batch) || (batch.state !== "done" && batch.state !== "cancelled")) return false;
+    batch.state = "scrubbing";
+    batch.job = this.fountain.enqueue(new Job("scrub", { target: batch }));
+    this.library.stats.queued++;
+    return true;
+  }
+
+  /** Removes everything converted from an original. Returns how many conversions it had. */
+  clear(picture) {
+    signedInOnly(this);
+    if (!(picture instanceof Picture)) return 0;
+    return [...picture.conversions].filter((conversion) => removeConversion(this.fountain, conversion)).length;
   }
 
   /** The tags that pictures have, in order of their names, each with how many have it: a live query, subscribed to with the selector "tags". */
@@ -273,17 +433,12 @@ class PicturesSession extends Session {
     signedInOnly(this);
     if (!FORMATS.includes(format)) throw new RemoteError("No format \"" + format + "\".");
     if (!OPERATIONS.includes(operation)) throw new RemoteError("No operation \"" + operation + "\".");
-    const { files } = contexts.get(this.fountain);
     let queued = 0;
     for (const node of nodes) {
       // A conversion is converted further once its own result is there.
       if (node instanceof Conversion && node.file === null) continue;
       if (!(node instanceof Picture) && !(node instanceof Conversion)) continue;
-      const conversion = new Conversion(node, format, operation);
-      conversion.work = files.inside(node.work, format + "-" + operation);
-      node.conversions.push(conversion);
-      conversion.job = this.fountain.enqueue(new Job("convert", { target: conversion }));
-      this.library.stats.queued++;
+      makeConversion(this.fountain, node, format, operation);
       queued++;
     }
     return queued;
@@ -303,11 +458,10 @@ class PicturesSession extends Session {
         if (!root.pictures.delete(node)) continue;
         root.picturesByName.delete(node);
         for (const name of [...node.tags]) removeTag(root, node, name); // its tags' indexes hold it too
+        for (const conversion of node.conversions) detachConversion(this.fountain, conversion); // and the batches hold its conversions
         this.library.stats.pictures--;
       } else if (node instanceof Conversion) {
-        const at = node.source.conversions.indexOf(node);
-        if (at === -1) continue;
-        node.source.conversions.splice(at, 1);
+        if (!removeConversion(this.fountain, node)) continue;
       } else continue;
       removed++;
     }
@@ -324,10 +478,25 @@ class PicturesSession extends Session {
     }
   }
 
-  /** Cancels the jobs of nodes, of a verification, or of a making of thumbnails. */
+  /**
+   * Cancels the jobs of nodes, of a verification, or of a making of thumbnails. And a batch: one
+   * that waits never runs; one that runs stops finding originals, the conversions it made and
+   * has not converted yet fail when their turn comes, and the next batch starts.
+   */
   cancel(...nodes) {
     signedInOnly(this);
-    for (const node of nodes) if (node.job && busy(node)) this.fountain.cancelJob(node.job);
+    const library = this.library;
+    for (const node of nodes) {
+      if (node instanceof Batch) {
+        if (node.state !== "queued" && node.state !== "running") continue;
+        const at = library.waiting.indexOf(node);
+        if (at !== -1) library.waiting.splice(at, 1);
+        node.state = "cancelled";
+        if (node.job && busy(node)) this.fountain.cancelJob(node.job);
+        if (library.batch === node) library.batch = null;
+        startNextBatch(this.fountain);
+      } else if (node.job && busy(node)) this.fountain.cancelJob(node.job);
+    }
   }
 }
 
@@ -371,6 +540,9 @@ const pause = () => new Promise((resolve) => setImmediate(resolve));
 
 /** How many pictures one transaction of the import adds. */
 const IMPORT_BATCH = 25;
+/** How many originals a batch conversion takes on in one transaction, and how many entries it reads at most to find them. */
+const BATCH_STEP = 25;
+const BATCH_SCAN = 500;
 
 /** Runs the converter, and gives what it printed: { file, width, height, bytes }. */
 async function convert(input, output, format, operation, { name = "result", delay = 0, signal } = {}) {
@@ -496,9 +668,70 @@ function handlersFor(fountain) {
       if (code !== 0 && !signal.aborted) throw new Error("The thumbnailer ended with code " + code + ".");
     },
 
+    /**
+     * Finds the originals of a batch's path, 25 a transaction, with a pause between, and makes
+     * or finds the conversion of each. The index it reads is chosen once, and read on from the
+     * last entry of each step: an original that comes later meanwhile is found, one before is
+     * not. Run again after a restart, it counts from nothing, and finds what it made.
+     */
+    batch: async (job, { signal, update }) => {
+      const batch = job.target;
+      const root = fountain.well.root;
+      let source = null;
+      let cursor = null;
+      let more = true;
+      update(() => {
+        Object.assign(batch, { found: false, total: 0, made: 0, pending: 0, failed: 0, missing: 0 });
+        source = pathSource(root, [...batch.tags], batch.text);
+      });
+      while (more && !signal.aborted) {
+        update(() => {
+          if (batch.state !== "running") { more = false; return; }
+          const entries = source.index.entries({ ...(cursor === null ? {} : { after: cursor }), limit: BATCH_SCAN });
+          let taken = 0;
+          let read = 0;
+          for (const entry of entries) {
+            cursor = { key: entry.key, sequence: entry.sequence };
+            read++;
+            if (source.filter && !source.filter(entry.member)) continue;
+            expectConversion(fountain, batch, entry.member);
+            if (++taken === BATCH_STEP) break;
+          }
+          more = read < entries.length || entries.length === BATCH_SCAN;
+        });
+        await pause(); // give way between transactions (guide, section 2.7)
+      }
+      update(() => {
+        if (batch.state !== "running" || signal.aborted) return;
+        batch.found = true;
+        settleBatch(fountain, batch);
+      });
+    },
+
+    /** Removes the conversions a batch made, 25 a transaction, with a pause between. */
+    scrub: async (job, { signal, update }) => {
+      const batch = job.target;
+      let cursor = null;
+      let more = true;
+      while (more && !signal.aborted) {
+        update(() => {
+          const entries = batch.conversions.entries({ ...(cursor === null ? {} : { after: cursor }), limit: BATCH_STEP });
+          for (const entry of entries) {
+            // What it found there, made by another, stays, and is passed by.
+            if (entry.member.madeBy !== batch || !removeConversion(fountain, entry.member)) cursor = { key: entry.key, sequence: entry.sequence };
+          }
+          more = entries.length === BATCH_STEP;
+        });
+        await pause();
+      }
+      update(() => { if (batch.state === "scrubbing") batch.state = "done"; });
+    },
+
     /** Converts, into the conversion's work directory, and makes the result's thumbnail. */
     convert: async (job, { signal, update }) => {
       const conversion = job.target;
+      // Made by a batch that was cancelled meanwhile, and expected by no other: not converted.
+      if (conversion.madeBy && conversion.madeBy.state === "cancelled" && [...conversion.batches].every((batch) => batch.state === "cancelled")) throw new Error("Its batch was cancelled.");
       const output = files.ensure(conversion.work);
       const result = await convert(inputOf(conversion.source), output, conversion.format, conversion.operation, { delay: context.delay, signal });
       update(() => {
@@ -574,6 +807,15 @@ export async function startServer({ port = 5191, vite = true, data = null, origi
       if (library.verification === undefined) library.verification = null;
     });
   }
+  if (!well.root.batches) {
+    // A library from before there were batches.
+    well.atomic(() => {
+      well.root.batches = new BatchesByNumber();
+      library.batch = null;
+      library.waiting = synchronized([]);
+      library.batches = 0;
+    });
+  }
   if (!library.thumbnailer) {
     // And the user the thumbnailer signs in as, which may give a picture its thumbnail.
     const admin = fountain.sessionFor(fountain.superUser);
@@ -590,7 +832,10 @@ export async function startServer({ port = 5191, vite = true, data = null, origi
   const jobs = fountain.startJobs({
     concurrency,
     handlers: handlersFor(fountain),
-    onChange: (job, from, to) => countJob(well.root.library.stats, from, to),
+    onChange: (job, from, to) => {
+      countJob(well.root.library.stats, from, to);
+      if (job.kind === "convert" && (to === "done" || to === "failed" || to === "cancelled")) conversionEnded(fountain, job.target, to);
+    },
     onError: (error, job) => log(job.kind + ": " + (error && error.message)),
   });
 

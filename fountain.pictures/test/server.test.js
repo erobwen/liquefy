@@ -559,3 +559,152 @@ describe("the thumbnails of a picture library", function () {
     assert.equal(picture.canWrite(root.library.thumbnailer, "checksum"), false);
   });
 });
+
+describe("the batch conversions of a picture library", function () {
+  this.timeout(60000);
+  let base;
+  let server;
+  const ann = () => server.fountain.sessionFor(server.fountain.accountNamed("ann").user);
+  const call = (method, ...parameters) => server.fountain.call(ann(), method, parameters);
+  const all = () => server.well.root.pictures.members({});
+  const tagged = (...tags) => all().filter((picture) => tags.every((tag) => picture.tags.includes(tag)));
+  const converted = (picture, format, operation) => [...picture.conversions].filter((each) => each.format === format && each.operation === operation);
+  const counts = (batch) => ({ state: batch.state, total: batch.total, made: batch.made, pending: batch.pending, failed: batch.failed, missing: batch.missing });
+  const settled = (batch, state = "done") => until(() => batch.state === state, "batch " + batch.number + " to be " + state + ": " + JSON.stringify(counts(batch)));
+
+  before(async function () {
+    base = mkdtempSync(join(tmpdir(), "pictures-batches-"));
+    generateOriginals(join(base, "originals"), 120); // the hundredth, valley-00099, is broken
+    server = await startServer({ port: 0, vite: false, originals: join(base, "originals"), delay: 5 });
+    call("importOriginals");
+    await until(() => server.well.root.library.importJob.state === "done", "the import");
+  });
+
+  after(async function () {
+    await server.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  it("converts every original of a path, and counts as it goes", async function () {
+    const bay = tagged("bay");
+    const batch = call("batchConvert", ["bay"], "", "ppm", "gray");
+    assert.equal(batch.number, 1);
+    assert.equal(batch.by, "ann");
+    await settled(batch);
+    assert.deepEqual(counts(batch), { state: "done", total: bay.length, made: bay.length, pending: 0, failed: 0, missing: 0 });
+    for (const picture of bay) {
+      const [conversion, ...more] = converted(picture, "ppm", "gray");
+      assert.equal(more.length, 0);
+      assert.ok(conversion.file !== null && conversion.madeBy === batch);
+    }
+    assert.equal(batch.conversions.size, bay.length);
+    assert.equal(server.well.root.library.batch, null);
+    assert.throws(() => call("batchConvert", ["bay"], "", "gif", "gray"), /No format/);
+  });
+
+  it("shares the conversions that are there already, with a batch before it or a single conversion", async function () {
+    const bmp = tagged("bmp");
+    const alone = bmp.find((picture) => !picture.tags.includes("bay"));
+    call("convert", "ppm", "gray", alone);
+    const there = bmp.filter((picture) => converted(picture, "ppm", "gray").length > 0).length;
+    assert.ok(there >= 2, "one of the first batch's, and the one converted alone");
+    const batch = call("batchConvert", ["bmp"], "", "ppm", "gray");
+    await settled(batch);
+    assert.deepEqual(counts(batch), { state: "done", total: bmp.length, made: bmp.length - there, pending: 0, failed: bmp.filter((picture) => picture.broken).length, missing: 0 });
+    assert.equal(bmp.filter((picture) => picture.broken).length, 1, "the broken original is one of them");
+    for (const picture of bmp) assert.equal(converted(picture, "ppm", "gray").length, 1, picture.name + " is converted once");
+    assert.equal(batch.conversions.size, bmp.length);
+    const shared = converted(tagged("bay", "bmp")[0], "ppm", "gray")[0];
+    assert.deepEqual([...shared.batches].map((each) => each.number), [1, 2], "expected by both");
+    assert.equal(converted(alone, "ppm", "gray")[0].madeBy, null);
+  });
+
+  it("runs batches one after another, in the order they were asked for", async function () {
+    const library = server.well.root.library;
+    const first = call("batchConvert", ["pgm"], "", "bmp", "invert");
+    const second = call("batchConvert", ["harbour"], "", "bmp", "sepia");
+    const third = call("batchConvert", ["meadow"], "", "bmp", "sepia");
+    assert.deepEqual([first.state, second.state, third.state], ["running", "queued", "queued"]);
+    assert.equal(library.batch, first);
+    assert.deepEqual([...library.waiting], [second, third]);
+    // A batch that waits is cancelled, and never runs.
+    call("cancel", third);
+    assert.equal(third.state, "cancelled");
+    const seen = [];
+    server.well.world.repeat(() => { if (second.state === "running") seen.push(first.state); });
+    await settled(second);
+    assert.equal(first.state, "done");
+    assert.ok(seen.length > 0 && seen.every((state) => state === "done"), "the second ran when the first was done: " + seen.join(","));
+    assert.equal(third.total, 0);
+    assert.equal(first.total, tagged("pgm").length);
+    // The batches, the last first, as a client is given them.
+    assert.deepEqual([...call("batches").items].map((batch) => batch.number), [5, 4, 3, 2, 1]);
+  });
+
+  it("counts the conversions that fail, and tries them again when it is run again", async function () {
+    const valley = tagged("valley");
+    const batch = call("batchConvert", ["valley"], "", "pgm", "none");
+    await settled(batch);
+    assert.deepEqual(counts(batch), { state: "done", total: valley.length, made: valley.length, pending: 0, failed: 1, missing: 0 });
+    assert.equal(call("redo", batch), true);
+    await settled(batch);
+    assert.deepEqual(counts(batch), { state: "done", total: valley.length, made: 0, pending: 0, failed: 1, missing: 0 }, "the broken one fails again");
+    for (const picture of valley) assert.equal(converted(picture, "pgm", "none").length, 1);
+  });
+
+  it("is incomplete when what it expected is removed, and complete when run again", async function () {
+    const [first, second] = [...call("batches").items].filter((batch) => batch.number <= 2).reverse();
+    const picture = tagged("bay", "bmp")[0];
+    assert.equal(call("clear", picture), 1, "everything converted from one original");
+    assert.equal(picture.conversions.length, 0);
+    assert.deepEqual([first.missing, second.missing], [1, 1], "missing from both that expected it");
+    const other = tagged("bay").find((each) => each !== picture);
+    assert.equal(call("remove", converted(other, "ppm", "gray")[0]), 1);
+    assert.equal(first.missing, 2);
+    assert.equal(first.conversions.size, first.total - 2);
+    call("redo", first);
+    await settled(first);
+    assert.deepEqual(counts(first), { state: "done", total: tagged("bay").length, made: 2, pending: 0, failed: 0, missing: 0 });
+    assert.equal(converted(picture, "ppm", "gray").length, 1);
+    // The second finds what the first made again, when it is run again.
+    call("redo", second);
+    await settled(second);
+    assert.deepEqual([second.made, second.missing], [0, 0]);
+  });
+
+  it("scrubs a batch: what it made is removed, what it found there and the originals stay", async function () {
+    const second = [...call("batches").items].find((batch) => batch.number === 2);
+    const bmp = tagged("bmp");
+    const mine = bmp.filter((picture) => converted(picture, "ppm", "gray")[0].madeBy === second);
+    assert.ok(mine.length > 0 && mine.length < bmp.length);
+    assert.equal(call("scrub", second), true);
+    assert.equal(second.state, "scrubbing");
+    await settled(second);
+    assert.equal(all().length, 120, "the originals stay");
+    for (const picture of bmp) assert.equal(converted(picture, "ppm", "gray").length, mine.includes(picture) ? 0 : 1, picture.name);
+    assert.equal(second.missing, mine.length);
+    assert.equal(second.conversions.size, bmp.length - mine.length);
+    call("redo", second);
+    await settled(second);
+    assert.deepEqual(counts(second), { state: "done", total: bmp.length, made: mine.length, pending: 0, failed: 1, missing: 0 });
+  });
+
+  it("lets go of the conversions of a removed original, and stops when it is cancelled", async function () {
+    const first = [...call("batches").items].find((batch) => batch.number === 1);
+    const picture = tagged("bay")[0];
+    const size = first.conversions.size;
+    assert.equal(call("remove", picture), 1);
+    assert.equal(first.conversions.size, size - 1);
+    assert.equal(first.missing, 1);
+    // A running batch that is cancelled: the next starts, and what it had not converted fails.
+    const long = call("batchConvert", ["ppm"], "", "pgm", "half");
+    const next = call("batchConvert", ["island"], "", "pgm", "half");
+    await until(() => long.total > 0, "the batch to find originals");
+    call("cancel", long);
+    assert.equal(long.state, "cancelled");
+    await settled(next);
+    await until(() => long.pending === 0, "what the cancelled batch made to end");
+    assert.equal(long.state, "cancelled");
+    assert.ok(long.failed > 0, "what it had not converted failed: " + JSON.stringify(counts(long)));
+  });
+});

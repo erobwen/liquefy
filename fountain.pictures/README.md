@@ -20,7 +20,13 @@ View thumbnails: the list becomes a grid, and a worker client, a process of its 
 thumbnail for every original that has none, which appear as it makes them. Select
 one original and press Convert, or double-click it: the Convert
 tab shows it as the root of a tree of everything converted from it. Pick a node in the tree and
-convert it, which adds a node below it. (The Batch convert tab is not made yet.) Open a second tab
+convert it, which adds a node below it. The Batch convert tab shows the same path, smaller, and
+converts every original of it, not only the page, to the format chosen: a batch. Ask for several:
+they run one at a time, in the order they were asked for, and a batch that overlaps another shares
+its conversions, so that an original is converted once. Pick a batch to see how far it has come.
+Scrub it, and every conversion it made is removed, the originals not; clear the conversions of
+one original in the Convert tab, and the batches that expected them are incomplete. Run a batch
+again, and it makes what is missing. Open a second tab
 as someone else: it shows the same work, as it
 happens. Remove pictures: they are gone at once, in every tab, and their files go in the
 background. Verify the originals: a worker client, a process of its own, reads and decodes every
@@ -42,7 +48,7 @@ between batches, to watch them work.
   the selectors: the library (its counts, its import and its verification, not its pictures), a
   page of pictures with their jobs and thumbnails, and one node with everything converted from it.
 - `server.js` - the session's methods, each answered at once (import, verify, browse, search,
-  preview, convert, remove, drop a preview, cancel, explore, tag), the job handlers that do the
+  preview, convert, remove, drop a preview, cancel, explore, tag, batch convert, scrub), the job handlers that do the
   work with the converter, and the indexes that hold the pictures: in the order of their originals,
   by name, and one for each tag, of the pictures that have it. An index files a member under one
   key, so a picture with five tags is in five indexes; a path of several tags is a query of the
@@ -52,6 +58,12 @@ between batches, to watch them work.
   ([Fountain's queries](../fountain/documents/queries.md)): a client holds the page it shows, and
   no more of the library. A library from before, kept in pages of a hundred, is migrated as the
   server starts.
+- Batches, in `server.js`: a batch is a stored object with its counts, and a set of the
+  conversions it expects, an index of its own. The library has the one that runs and those that
+  wait. A batch's job finds the originals of its path 25 a transaction, and makes the conversion
+  of each, or finds it there; the conversions are ordinary jobs in Fountain's queue, and when the
+  last of a batch's has ended, the next batch starts. A conversion knows the batches that expect
+  it: when it ends they count it, and when it is removed it is missing from them.
 - `workers/verifier.js` - the verifier: a worker client ([Fountain's worker clients](../fountain/documents/workers.md)),
   started by the verify job, signed in as the library's verifier user, which may write only what
   it finds out about the originals. It pages through the library as any client does.
@@ -67,6 +79,7 @@ between batches, to watch them work.
   the page shows.
 - `src/loading.js` - the loading wrapper that every view of a shared object goes through.
 - `src/App.js` - the page, its tabs, and the Convert tab, with one original's tree of conversions.
+- `src/Batch.js` - the Batch convert tab: the explorer, smaller, the batches, and the one picked.
 - `src/Explore.js` - the Explore tab: the tags, the path, the originals of it, and those selected.
 - `src/parts.js` - what the tabs share: a job's state, a thumbnail.
 

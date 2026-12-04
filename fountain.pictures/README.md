@@ -88,40 +88,58 @@ What it does not have: no API routes, no serialization, no deletion code, no pol
 ## Measuring
 
 ```console
-npm run bench -w @liquefy/fountain.pictures -- --pictures=1000 --previews=300
+npm run bench -w @liquefy/fountain.pictures -- --pictures=1000
 ```
 
 runs the server in a process of its own, on LMDB, and measures from other connections how long
-the server takes to answer while it imports, verifies the originals, searches, makes previews and removes everything, how long a
-client is busy with one message, and how long a client that arrives later waits for the library
-and its first page. The clients show the library's first page, as the page does.
+the server takes to answer while it imports and tags the originals, verifies them, searches,
+shows paths of tags, tags a page, makes every thumbnail, runs two batch conversions that overlap,
+scrubs one and removes everything; how long a client is busy with one message; and how long a
+client that arrives later waits for the library, its first page, the tags and the batches. The
+clients show the library's first page as a list, as the page does. The originals are named by
+twenty words and are of three formats, which are their tags: a word has a twentieth of them, a
+format a third.
 
-### What it has found (2026-12-03, each size run twice)
+### What it has found (2026-12-04, each size run twice)
 
 On a laptop with performance and efficiency cores, where timings vary by up to two times between
 runs.
 
 | | 1,000 pictures | 3,000 pictures |
 |---|---|---|
-| import, 25 a transaction | 1.5 to 2.0 s; the server answers in 18 to 32 ms (median), 59 ms at most | 4.1 s; 15 ms, 51 ms at most |
-| a new client: the library and its first page | 0.07 s, 48 kB, the longest message 6 ms to apply | 0.06 to 0.09 s, 48 kB, the longest message 5 ms |
-| verifying every original, in a worker client, 50 a transaction, a page of a hundred at a time | 1.4 to 1.6 s; the server answers in 0.8 ms (median), 14 ms at most | 4.0 to 5.0 s; 0.8 ms, 16 ms at most |
-| a new client searches every name, a hundred a page | the first page in 31 to 47 ms, 54 kB; 10 pages, the slowest 36 ms; the server answers in 0.9 ms (median), 29 ms at most | the first page in 30 ms, 54 kB; 30 pages, the slowest 58 ms; 2.6 to 3.8 ms, 27 ms at most |
-| 300 previews, 8 at once, 10 queued a transaction | 12 s; the slowest call 17 ms; the server answers in 1.9 to 2.6 ms (median), 54 ms at most | 12 s; 22 ms; 1.5 to 3.0 ms, 100 ms at most |
-| removing all, the first page at a time, which then shows the next | answered in 0.6 s; the slowest call 105 ms; the server answers in 38 to 45 ms (median), 128 ms at most | 1.6 to 2.2 s; 116 ms; 31 to 44 ms, 137 ms at most |
-| deleting the 300 directories, 20 ms each | after 10 s; the server answers in 0.9 ms meanwhile, 41 ms at most | after 25 to 27 s; 0.8 ms, 42 ms at most |
+| import, 25 a transaction, each original tagged by its word and its format | 1.8 to 2.1 s; the server answers in 25 to 29 ms (median), 104 ms at most | 6.5 to 7.6 s; 35 to 46 ms, 139 ms at most |
+| a new client: the library, its first page as a list, the tags and the batches | 0.15 to 0.17 s, 65 kB, the longest message 10 to 17 ms to apply | 0.20 to 0.29 s, 64 kB, the longest message 8 to 18 ms |
+| verifying every original, in a worker client, 50 a transaction, a page of a hundred at a time | 1.3 to 1.8 s; the server answers in 0.7 to 1.6 ms (median), 57 ms at most | 4.8 to 6.5 s; 1.1 to 1.5 ms, 51 ms at most |
+| a new client searches every name, a hundred a page | the first page in 48 to 58 ms, 65 kB; 10 pages, the slowest 54 ms; the server answers in 0.7 to 2.1 ms (median), 42 ms at most | the first page in 51 to 67 ms, 65 kB; 30 pages, the slowest 70 ms; 1.7 to 4.4 ms, 46 ms at most |
+| the first page of a path, asked for and shown: one tag; two tags; a format and a name, a third of the library filtered down to a twentieth of that | 29 to 56 ms (50 originals); 31 to 33 ms (17); 32 to 34 ms (17) | 62 to 76 ms (a full page); 30 to 33 ms (50); 50 to 53 ms (50) |
+| a page of a hundred given a tag in one call, while another client shows that tag's path, and the tag taken from them again | tagged in 49 to 102 ms, which is when the other client has them; untagged in 37 to 73 ms; the server answers in 11 to 16 ms (median), 88 ms at most | 67 to 103 ms; 60 to 119 ms; 28 to 50 ms, 89 ms at most |
+| every thumbnail, made by a worker client, 20 a transaction | 990 in 1.7 to 2.7 s; the server answers in 6 to 12 ms (median), 84 ms at most; the client that shows a list is sent 15 kB, the one that shows its page with thumbnails 263 kB | 2,970 in 4.9 to 8.8 s; 6 to 11 ms, 110 ms at most; 29 kB, and 337 kB |
+| two batches asked for together: a format, and then a word, a third of which the first has converted; 8 conversions at once | the first, 334 conversions, in 10 to 11 s; the second, 50 originals and 33 conversions, 1.2 s more; the server answers in 3.9 to 4.4 ms (median), 75 ms at most | 1,000 conversions in 33 to 37 s; 150 originals and 100 conversions, 3.4 to 3.6 s more; 4.6 to 6.9 ms, 102 ms at most |
+| scrubbing the first batch, 25 conversions a transaction | 334 removed in 0.37 to 0.42 s, and 17 missing from the second; the server answers in 12 to 16 ms (median), 33 ms at most | 1,000 in 1.0 to 1.5 s, and 50; 12 to 19 ms, 36 ms at most |
+| removing all, the first page at a time, which then shows the next | answered in 0.9 to 1.5 s; the slowest call 127 to 168 ms; the server answers in 47 to 128 ms (median), 171 ms at most | 3.0 to 5.2 s; 135 to 269 ms; 68 to 135 ms, 294 ms at most |
+| deleting the directories of the conversions left, 20 ms each | 367, after 12 to 14 s; the server answers in 0.7 to 1.2 ms meanwhile, 57 ms at most | 1,100, after 42 to 45 s; 0.6 to 1.0 ms, 619 ms at most, once |
 
-Before the library's pages were queries, a new client was sent the whole library: 0.3 s and
-0.5 MB at 1,000 pictures, 0.8 s and 1.4 MB at 3,000 (2026-12-02), computed 500 objects a turn
-and sent 50 records a message. Now it is sent the page it shows, at any size of library.
+What a new client is sent does not grow with the library: the page it shows, the tags and the
+batches, 65 kB together, 17 kB more than before there were tags. Before the library's pages were queries it was sent the whole
+library, 0.5 MB at 1,000 pictures and 1.4 MB at 3,000 (2026-12-02). A path of tags is as quick as
+a page of the library, also where a filter refuses most of what it reads.
 
-Removing everything is what keeps others waiting longest: the calls follow one another with no
-pause, each removes a hundred pictures in one transaction and makes every client's page show the
-next hundred, and the server answers others in 30 to 45 ms (median) meanwhile. A call of a
-hundred takes the server about 50 ms, a quarter of it the commit, a fifth Aquifer's write
-barrier, and a seventh the clients' queries computed again; one of ten takes 14 ms. (Measured
-before the barrier was made to read and write each of its keys once a transaction, which took a
-seventh off the time of a call of a hundred without clients: Aquifer's backlog.)
+A list holds no thumbnails: the client that shows one is sent 15 to 29 kB while every thumbnail
+of the library is made, the counts as they grow, and the client that shows its page with them is
+sent the hundred it shows.
+
+A batch is as fast as its conversions: about 30 a second here, two processes each, and the
+server answers others in 4 to 7 ms (median) while a thousand are converted. The second batch
+converts only what the first has not.
+
+Removing everything is what keeps others waiting longest, and longer than it did before the
+pictures had tags: the server answers others in 47 to 135 ms (median) meanwhile, from 31 to 45 ms
+(2026-12-03). The calls follow one another with no pause, each removes a hundred pictures in one
+transaction and makes every client's page show the next hundred. A picture is now taken out of
+the index of each of its tags too, each tag's count is written, which the clients' list of tags
+is computed again for, and here a third of the pictures have a conversion with a directory of
+its own. Not looked into yet. Tagging a page of a hundred costs about as much as removing one
+did: 50 to 100 ms for the call.
 
 On 2026-12-01, at 1,000 pictures: the new client 0.3 s, the previews 16.5 s with answers in 78 ms
 (330 ms at most), removing all 3.7 s with the slowest call 770 ms.

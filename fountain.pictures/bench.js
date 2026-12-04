@@ -4,9 +4,11 @@
  * pictures. The server runs in a process of its own, on LMDB, as it would in production; this
  * process is its clients.
  *
- *   node bench.js [--pictures=1000] [--previews=500] [--concurrency=8] [--removeDelay=20]
+ *   node bench.js [--pictures=1000] [--concurrency=8] [--removeDelay=20]
  *
- * It measures, while it imports, verifies the originals, searches, makes previews, and removes everything:
+ * It measures, while it imports and tags the originals, verifies them, searches, explores paths
+ * of tags, tags a page, makes every thumbnail, runs two batch conversions that overlap, scrubs
+ * one, and removes everything:
  *   - how long the server takes to answer, from a connection that pings it all the while: the
  *     time a click would wait (median, 95th percentile, longest);
  *   - how long a client is busy applying one message from the server: the longest is how long
@@ -16,7 +18,11 @@
  *     long each page takes.
  *
  * The clients show a page of the library, a hundred pictures, as the page does: a live query
- * (Fountain's queries.md), which is all they hold of its pictures.
+ * (Fountain's queries.md), which is all they hold of its pictures, without their thumbnails; and
+ * the tags and the batches, as the page does.
+ *
+ * The originals are named by twenty words and are of three formats, which are their tags: a
+ * word has a twentieth of them, a format a third.
  */
 
 import { spawn } from "node:child_process";
@@ -30,7 +36,7 @@ import { defineClasses, CODE } from "./shared/classes.js";
 import { generateOriginals } from "./converter/generate.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const options = { pictures: 1000, previews: 500, concurrency: 8, removeDelay: 20 };
+const options = { pictures: 1000, concurrency: 8, removeDelay: 20 };
 for (const arg of process.argv.slice(2)) {
   const match = /^--([A-Za-z]+)=(\d+)$/.exec(arg);
   if (match) options[match[1]] = Number(match[2]);
@@ -147,14 +153,15 @@ async function client(url, name) {
   };
 }
 
-/** Asks for a query of pictures, subscribes to it, and waits until it and its items have arrived. */
-async function showPage(client, ask) {
+/** Asks for a query, subscribes to it, as a list of pictures unless told otherwise, and waits until it and its items have arrived. */
+async function showPage(client, ask, selector = "list") {
   const query = await ask();
   let arrived = false;
-  const subscription = client.store.subscribe(query, "pictures", () => { arrived = true; });
+  const subscription = client.store.subscribe(query, selector, () => { arrived = true; });
   await until(() => arrived, "a page");
   return { query, subscription };
 }
+const loadedIn = (client, object) => object !== null && client.store.world.meta(object).sync.loaded === "loaded";
 const allLoaded = (client, query) => [...query.items].every((picture) => client.store.world.meta(picture).sync.loaded === "loaded");
 /** Waits until the query shows another first entry, or none, with every item arrived. */
 const moved = (client, query, start) => until(() => (query.start === null || start === null || query.start.sequence !== start.sequence) && allLoaded(client, query), "another page");
@@ -175,7 +182,7 @@ const row = (step, values) => {
 };
 
 const originals = join(tmpdir(), "pictures-bench", "originals-" + options.pictures);
-console.log(`Pictures: ${options.pictures}, previews: ${options.previews}, conversions at once: ${options.concurrency}, ${options.removeDelay} ms added to each directory's deletion.\n`);
+console.log(`Pictures: ${options.pictures}, conversions at once: ${options.concurrency}, ${options.removeDelay} ms added to each directory's deletion.\n`);
 generateOriginals(originals, options.pictures);
 const data = mkdtempSync(join(tmpdir(), "pictures-bench-data-"));
 const server = await startServer(originals, data);
@@ -187,8 +194,10 @@ try {
   ann.store.subscribe(ann.library, "library", () => { subscribed = true; });
   await until(() => subscribed, "ann's subscription");
   const annPage = await showPage(ann, () => ann.store.session.browse());
+  const annTags = await showPage(ann, () => ann.store.session.tags(), "tags");
+  const annBatches = await showPage(ann, () => ann.store.session.batches(), "batches");
 
-  // Import, with a client watching the library grow, and its first page fill.
+  // Import, with a client watching the library grow, its first page fill, and the tags come.
   ping.start();
   ann.reset();
   let begun = performance.now();
@@ -196,7 +205,7 @@ try {
   await until(() => ann.library.stats.pictures === options.pictures && ann.library.importJob && ann.library.importJob.state === "done", "the import");
   row("import", { time: ms(performance.now() - begun), "server answers (median / p95 / max)": latency(ping.take()), "watching client's longest message": ms(ann.busy.longest) });
 
-  // A client that arrives now: the library, and its first page.
+  // A client that arrives now: the library, its first page, the tags and the batches.
   ping.start();
   const ben = await client(server.url, "ben");
   begun = performance.now();
@@ -204,6 +213,8 @@ try {
   ben.store.subscribe(ben.library, "library", () => { arrived = true; });
   await until(() => arrived, "ben's selection");
   const benPage = await showPage(ben, () => ben.store.session.browse());
+  await showPage(ben, () => ben.store.session.tags(), "tags");
+  await showPage(ben, () => ben.store.session.batches(), "batches");
   row("a new client subscribes", { "until shown": ms(performance.now() - begun), size: (ben.busy.bytes / 1e3).toFixed(0) + " kB", "longest message": ms(ben.busy.longest), "server answers": latency(ping.take()) });
 
   // A verification of every original, by a worker client, with both clients watching: the
@@ -234,30 +245,86 @@ try {
   }
   searching.release();
   row("search, a new client", { "first page": ms(firstPage), size: (firstBytes / 1e3).toFixed(0) + " kB", pages: turned + 1, "slowest page": ms(slowestPage), "server answers": latency(ping.take()) });
+
+  // Paths of tags, each asked for and shown from nothing: one tag, a twentieth of the library;
+  // two tags, the smaller one's index filtered by the other; and the worst there is, a third of
+  // the library filtered by a name that a twentieth of it has.
+  ping.start();
+  const pathTimes = {};
+  for (const [label, tags, text] of [["one tag", ["bay"], ""], ["two tags", ["bmp", "bay"], ""], ["a tag and a name", ["bmp"], "bay"]]) {
+    const before = performance.now();
+    const shown = await showPage(cy, () => cy.store.session.explore(Object.freeze(tags), text));
+    pathTimes[label] = ms(performance.now() - before) + " (" + shown.query.items.length + ")";
+    shown.subscription.release();
+  }
+  row("paths, first page (pictures)", { ...pathTimes, "server answers": latency(ping.take()) });
   cy.transport.close();
 
-  // Previews of the first pictures, a page at a time, as a client pages through them, with both
-  // clients watching the first page.
-  const doneBefore = ann.library.stats.done + ann.library.stats.failed;
+  // Tagging: a page of a hundred given a tag, in one call, and the tag taken from them again,
+  // while another client shows the path of that tag, and both show the tags.
+  ping.start();
+  ann.reset();
+  ben.reset();
+  const starred = await showPage(ben, () => ben.store.session.explore(Object.freeze(["starred"]), ""));
+  const page = [...annPage.query.items];
+  begun = performance.now();
+  await ann.store.session.tag("starred", ...page);
+  const tagCall = performance.now() - begun;
+  await until(() => starred.query.items.length === page.length && allLoaded(ben, starred.query), "the tagged pictures");
+  const tagSeen = performance.now() - begun;
+  begun = performance.now();
+  await ann.store.session.untag("starred", ...page);
+  const untagCall = performance.now() - begun;
+  await until(() => starred.query.items.length === 0, "the untagged pictures to leave");
+  starred.subscription.release();
+  row("tag a page, and untag it", { "tag call": ms(tagCall), "another client sees them": ms(tagSeen), "untag call": ms(untagCall), "server answers": latency(ping.take()), "clients' longest message": ms(Math.max(ann.busy.longest, ben.busy.longest)) });
+
+  // Every thumbnail, made by a worker client, while one client shows its page as a list, and
+  // the other with thumbnails, which arrive as they are made.
+  ping.start();
+  ann.reset();
+  ben.reset();
+  const benThumbnails = ben.store.subscribe(benPage.query, "pictures");
+  begun = performance.now();
+  await ann.store.session.makeThumbnails();
+  await until(() => loadedIn(ann, ann.library.thumbnailing) && loadedIn(ann, ann.library.thumbnailing.job) && ann.library.thumbnailing.job.state === "done", "the thumbnails");
+  const thumbnailsMade = performance.now() - begun;
+  await until(() => [...benPage.query.items].every((picture) => picture.broken || loadedIn(ben, picture.thumbnail)), "the page's thumbnails");
+  row("thumbnails", {
+    made: ann.library.thumbnailing.made, time: ms(thumbnailsMade), "server answers": latency(ping.take()),
+    "list client": (ann.busy.bytes / 1e3).toFixed(0) + " kB, longest " + ms(ann.busy.longest),
+    "thumbnail client": (ben.busy.bytes / 1e3).toFixed(0) + " kB, longest " + ms(ben.busy.longest),
+  });
+  benThumbnails.release();
+
+  // Two batch conversions asked for together, which overlap: a third of the library, and then
+  // a twentieth, a third of which the first has converted. Both clients watch the batches.
   ping.start();
   ann.reset();
   ben.reset();
   begun = performance.now();
-  let slowestCall = 0;
-  let wanted = 0;
-  const paging = await showPage(ann, () => ann.store.session.browse());
-  for (;;) {
-    const page = [...paging.query.items].slice(0, options.previews - wanted);
-    const before = performance.now();
-    await ann.store.session.preview(...page);
-    slowestCall = Math.max(slowestCall, performance.now() - before);
-    wanted += page.length;
-    if (wanted >= options.previews || !paging.query.more) break;
-    await nextPage(ann, paging.query);
-  }
-  paging.subscription.release();
-  await until(() => ann.library.stats.done + ann.library.stats.failed - doneBefore >= wanted && ann.library.stats.running === 0, "the previews");
-  row("previews", { count: wanted, time: ms(performance.now() - begun), "slowest call": ms(slowestCall), "server answers": latency(ping.take()), "clients' longest message": ms(Math.max(ann.busy.longest, ben.busy.longest)) });
+  const large = await ann.store.session.batchConvert(Object.freeze(["bmp"]), "", "ppm", "gray");
+  const small = await ann.store.session.batchConvert(Object.freeze(["bay"]), "", "ppm", "gray");
+  const batchCalls = performance.now() - begun;
+  await until(() => loadedIn(ann, large) && large.state === "done", "the first batch");
+  const largeDone = performance.now() - begun;
+  await until(() => loadedIn(ann, small) && small.state === "done", "the second batch");
+  row("two batches that overlap", {
+    "both calls": ms(batchCalls), first: large.total + " originals, " + large.made + " made, " + ms(largeDone),
+    second: small.total + " originals, " + small.made + " made, " + ms(performance.now() - begun - largeDone) + " more",
+    "server answers": latency(ping.take()), "clients' longest message": ms(Math.max(ann.busy.longest, ben.busy.longest)),
+  });
+
+  // Scrubbing the first batch: every conversion it made is removed, 25 a transaction.
+  ping.start();
+  ann.reset();
+  ben.reset();
+  begun = performance.now();
+  await ann.store.session.scrub(large);
+  await until(() => large.state === "done" && large.missing >= large.made, "the scrub");
+  row("scrub the first batch", { removed: large.missing, time: ms(performance.now() - begun), "the second is missing": small.missing, "server answers": latency(ping.take()), "clients' longest message": ms(Math.max(ann.busy.longest, ben.busy.longest)) });
+  annTags.subscription.release();
+  annBatches.subscription.release();
 
   // Remove everything: one call for the first page, which then shows the next hundred, until it
   // is empty. Then the collector, and the slow disk.
@@ -267,7 +334,7 @@ try {
   ann.reset();
   ben.reset();
   begun = performance.now();
-  slowestCall = 0;
+  let slowestCall = 0;
   while (annPage.query.items.length > 0) {
     const start = annPage.query.start;
     const before = performance.now();

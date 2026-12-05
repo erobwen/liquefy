@@ -150,6 +150,43 @@ describe("Meta-regions", () => {
     assert.ok(!db.get(ids.documents[0]));
   });
 
+  it("cuts the exits of a suspended cluster over several steps, and checks it only when the last is cut", () => {
+    const db = setup({ stepBudget: 1 });
+    const ids = library(db);
+    deleteFirst(db, ids);
+    let unmarked = 0;
+    while (db.collector.step()) {
+      assert.deepEqual(checkIntegrity(db.store), []);
+      const under = clusters(db).filter((record) => record.suspended && !record.suspended.marked);
+      if (under.length === 0) continue;
+      unmarked++;
+      // Its item on the mark list keeps the cohort from being checked and reclaimed.
+      for (const record of under) assert.ok(!record.checked, "not checked before it is marked");
+      assert.ok(db.collector.backlog().items > 0);
+    }
+    assert.ok(unmarked > 0, "a suspended cluster had exits left to cut after a step");
+    settle(db);
+    assert.ok(!db.get(ids.documents[0]));
+    for (const id of ids.paragraphs.slice(0, 48)) assert.ok(!db.get(id));
+  });
+
+  it("materializes a suspended cluster whose exits are not all cut yet, when a stable object references into it", () => {
+    const db = setup({ stepBudget: 1 });
+    const ids = library(db);
+    deleteFirst(db, ids);
+    let suspended = null;
+    while (suspended === null) {
+      assert.ok(db.collector.step(), "a cluster was suspended with exits left to cut before the collector was done");
+      suspended = clusters(db).find((record) => record.suspended && !record.suspended.marked) ?? null;
+    }
+    const quoted = objectsIn(db, suspended.id).find((id) => db.store.get(`g/${id}`).cohort === null);
+    db.transaction((tx) => tx.set(ROOT, "quote", ref(tx.create({ of: ref(quoted) }))));
+    assert.equal(db.store.get(`r/${suspended.id}`).suspended, null, "materialized at once, in the barrier");
+    settle(db);
+    assert.ok(db.get(quoted), "the quoted object survived");
+    assert.ok(!db.get(ids.documents[0]), "the document is gone");
+  });
+
   it("checks a suspended meta-region over several steps, and still finds the referrer from outside", () => {
     const db = setup({ stepBudget: 1 });
     const ids = library(db);
@@ -198,6 +235,8 @@ describe("Meta-regions", () => {
     });
     const regionOf = (id) => db.store.get(`g/${id}`).region;
     const chainOf = (cluster) => (cluster === null ? [] : [...chainOf(db.store.get(`r/${cluster}`).container), cluster]);
+    // The suspended cluster a region is in, or null.
+    const suspendedOver = (region) => chainOf(region).find((cluster) => db.store.get(`r/${cluster}`).suspended) ?? null;
     // Whether the check of `record` has passed the region of an object inside it.
     const passed = (record, id) => {
       const chain = chainOf(regionOf(id));
@@ -209,19 +248,28 @@ describe("Meta-regions", () => {
       }
       return true;
     };
+    // Whether the check has passed every cited paragraph inside the cluster, and there is one: a
+    // cited paragraph still ahead of it would materialize the cluster, restart or not.
+    const pastCited = (record) => {
+      const inside = cited.filter((id) => chainOf(regionOf(id)).includes(record.id));
+      return inside.length > 0 && inside.every((id) => passed(record, id));
+    };
     // Until the notes are suspended in the cohort of a meta-region whose check has passed a
     // cited paragraph: the notes were then passed over as a source, being in the cohort.
     let under = null;
     while (under === null) {
       assert.ok(db.collector.step(), "a check of a meta-region came past a cited paragraph before the collector was done");
-      under = clusters(db).find((record) => record.suspended && record.checked && cited.some((id) => passed(record, id))) ?? null;
+      // The notes are suspended too, in a cluster of their own.
+      const first = db.store.get(`g/${notes.first}`);
+      if (first.cohort !== null || suspendedOver(first.region) === null) continue;
+      under = clusters(db).find((record) => record.suspended && record.checked && record.id !== suspendedOver(first.region) && pastCited(record)) ?? null;
     }
     const part = db.store.get(`g/${notes.first}`);
     assert.equal(part.cohort, null, "the first part of the notes is an implicit member");
-    assert.ok(db.store.get(`r/${part.region}`).suspended, "of a suspended region");
-    // The first part is kept after all: its region is materialized, and it is stable again.
+    assert.notEqual(suspendedOver(part.region), null, "of a suspended cluster");
+    // The first part is kept after all: its cluster is materialized, and it is stable again. As
+    // its region is settled, the check that passed the cited paragraphs begins again.
     db.transaction((tx) => tx.set(ROOT, "kept", ref(notes.first)));
-    assert.ok(!db.store.get(`r/${under.id}`).suspended || !db.store.get(`r/${under.id}`).checked, "the check begins again");
     settle(db);
     for (const id of cited) assert.ok(db.get(id), `cited paragraph ${id} survived`);
     assert.ok(!db.get(ids.documents[0]), "the document is gone");

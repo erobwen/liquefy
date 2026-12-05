@@ -1362,8 +1362,9 @@ export class GcState {
    * Suspends a cluster in a cohort (§8.1): all its stable objects become implicitly unstable at
    * once. Clusters inside it that were suspended in the same cohort are now covered by it
    * (invariant U5). Mark items inside it (its anchors) leave the mark list, and inner cluster
-   * items the check list. The caller then cuts the tree edges that leave the cluster, in the
-   * same step (Collector.markRegion), which queues the cluster's own item for its check.
+   * items the check list. The caller then cuts the tree edges that leave the cluster, a budget
+   * of them a step, beginning in the same step (Collector.markRegion); the step that cuts the
+   * last sets `marked` and queues the cluster's own item for its check.
    */
   suspend(cluster, root) {
     for (const familyId of this.cohortFamily(root)) {

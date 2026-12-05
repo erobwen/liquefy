@@ -460,7 +460,7 @@ export class Collector {
       const chain = gc.chain(gc.regionOf(id));
       for (let level = chain.length - 1; level >= 0; level--) {
         if (!gc.suspendable(chain[level], root)) continue;
-        // Suspend it and cut its exits in the same step: a suspended cluster is always marked.
+        // Suspend it and begin to cut its exits, a budget of them a step (markRegion).
         gc.suspend(chain[level], root);
         this.markRegion(gc, chain[level], cohortId);
         this.stats.suspended++;
@@ -511,27 +511,41 @@ export class Collector {
    * The exits are found from the T/ counts: from a meta-region, only the members with tree
    * edges leaving it are descended into, down to the level-0 regions where those edges start,
    * whose objects' tree children are read. The cost follows the boundary, not the size.
+   *
+   * A step cuts a budget of exits (B1, U3): the search stops when it has found that many, and
+   * the cluster's item goes back on the mark list. No place is kept: a cut exit is no longer a
+   * tree edge, so the next step finds the ones that are left. Until the last is cut the
+   * suspension is not `marked`, and the cluster is not checked.
    */
   markRegion(gc, cluster, cohortId) {
     const suspended = gc.regionExists(cluster) ? gc.suspension(cluster) : null;
     if (suspended === null || gc.findCohort(suspended.cohort) !== gc.findCohort(cohortId)) return; // materialized since
+    const budget = gc.options.stepBudget;
     const exits = [];
     const visit = (id) => {
       if (gc.cluster(id).level === 0) {
         const members = new Set(gc.regionMembers(id));
         for (const member of members) {
           for (const child of gc.treeChildren(member)) {
+            if (exits.length >= budget) return;
             if (!members.has(child) && !gc.isInside(gc.regionOf(child), cluster)) exits.push([member, child]);
           }
         }
         return;
       }
       for (const member of gc.regionMembers(id)) {
+        if (exits.length >= budget) return;
         if (gc.treeExits(member).some(([to]) => !gc.isInside(to, cluster))) visit(member);
       }
     };
     visit(cluster);
     this.detach(gc, exits, cohortId);
+    if (exits.length >= budget) {
+      // There may be more: the next step looks.
+      gc.push(gc.findCohort(cohortId), "mark", "@" + cluster);
+      if (this.lastStep) this.lastStep.more = true;
+      return;
+    }
     gc.setSuspension(cluster, { ...suspended, marked: true });
     gc.push(gc.findCohort(cohortId), "check", "@" + cluster);
   }

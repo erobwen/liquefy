@@ -43,12 +43,13 @@
  * holds level k-1 clusters. Every level-0 region has a chain of containers of the same length,
  * ending at a top-level cluster. A cluster record is
  *   { id, level, container, objects, deferred, explicit: { cohortId: n }, weight, flags,
- *     suspended, materializedIn, expanding, pinned }
+ *     suspended, checked, materializedIn, expanding, pinned }
  * where objects, deferred and explicit count the objects anywhere inside it (aggregated
  * counters, §6.8): all objects, deferred ones, and explicitly unstable ones per cohort id.
  * A level-0 region also keeps its weight: its objects plus their outgoing strong edges (§6.1).
  * `flags` is the number of entry flags on the cluster. `pinned` marks a region made for one
- * heavily referenced object (§14).
+ * heavily referenced object (§14). `checked` says how far the check of a suspended cluster
+ * has come, when it takes several steps (Collector.checkRegion).
  *
  * State of an object (§7.1):
  *   - STABLE: no cohort. It has a tree parent, is ROOT, or is deferred. It may be stale-stable,
@@ -1311,8 +1312,19 @@ export class GcState {
     return null;
   }
 
+  /** Sets or ends a cluster's suspension. A check of it that was under way is forgotten. */
   setSuspension(cluster, suspended) {
-    this.patchCluster(cluster, { suspended });
+    const record = this.cluster(cluster);
+    this.putCluster(record.checked ? { ...record, suspended, checked: null } : { ...record, suspended });
+  }
+
+  /**
+   * Queues the check of a suspended cluster, from its start: one that was under way has passed
+   * what is to be looked at again.
+   */
+  queueClusterCheck(root, cluster) {
+    if (this.cluster(cluster).checked) this.patchCluster(cluster, { checked: null });
+    this.push(root, "check", regionItem(cluster));
   }
 
   /** Clusters suspended in a cohort, under that cohort id (not its root). */
@@ -1469,7 +1481,7 @@ export class GcState {
         }
         const suspended = this.suspensionOf(targetMeta.region);
         if (suspended && suspended.marked && this.findCohort(suspended.cohort) === root) {
-          this.push(root, "check", regionItem(suspended.cluster));
+          this.queueClusterCheck(root, suspended.cluster);
         }
       }
     }

@@ -150,6 +150,84 @@ describe("Meta-regions", () => {
     assert.ok(!db.get(ids.documents[0]));
   });
 
+  it("checks a suspended meta-region over several steps, and still finds the referrer from outside", () => {
+    const db = setup({ stepBudget: 1 });
+    const ids = library(db);
+    const quoted = ids.paragraphs[40];
+    db.transaction((tx) => tx.set(ids.documents[1], "quote", ref(quoted)));
+    settle(db);
+    deleteFirst(db, ids);
+    let continued = 0;
+    while (db.collector.step()) {
+      assert.deepEqual(checkIntegrity(db.store), []);
+      // A cluster whose check is under way says how far it came, and its item keeps the cohort open.
+      const under = clusters(db).filter((record) => record.checked);
+      if (under.length === 0) continue;
+      continued++;
+      for (const record of under) assert.ok(record.suspended && record.level > 0 && record.checked.length > 0);
+      assert.ok(db.collector.backlog().items > 0);
+    }
+    assert.ok(continued > 0, "a check went on in a later step");
+    settle(db);
+    assert.ok(db.get(quoted), "the quoted paragraph survived");
+    assert.ok(!db.get(ids.documents[0]));
+    assert.ok(clusters(db).every((record) => !record.checked), "no check is left under way");
+  });
+
+  it("begins the check of a suspended meta-region again when a suspended source it passed is materialized", () => {
+    const db = setup({ stepBudget: 1 });
+    const ids = library(db);
+    // Notes on the first document: a second structure, whose two parts refer into it.
+    const notes = {};
+    const cited = [0, 8, 16, 24, 32, 40].map((index) => ids.paragraphs[index]);
+    db.transaction((tx) => {
+      notes.first = tx.create({ about: cited.map(ref) });
+      notes.second = tx.create({ about: [ref(ids.paragraphs[47])] });
+      notes.top = tx.create({ parts: [ref(notes.first), ref(notes.second)] });
+      tx.set(ROOT, "notes", ref(notes.top));
+      // The document refers to its notes, so that the two are deleted as one cohort.
+      tx.set(ids.paragraphs[1], "notes", ref(notes.top));
+    });
+    settle(db);
+    // Both are deleted at once.
+    db.transaction((tx) => {
+      const docs = tx.get(ids.library).docs;
+      docs.shift();
+      tx.set(ids.library, "docs", docs);
+      tx.delete(ROOT, "notes");
+    });
+    const regionOf = (id) => db.store.get(`g/${id}`).region;
+    const chainOf = (cluster) => (cluster === null ? [] : [...chainOf(db.store.get(`r/${cluster}`).container), cluster]);
+    // Whether the check of `record` has passed the region of an object inside it.
+    const passed = (record, id) => {
+      const chain = chainOf(regionOf(id));
+      if (!chain.includes(record.id)) return false;
+      const path = chain.slice(chain.indexOf(record.id) + 1);
+      for (let depth = 0; depth < path.length; depth++) {
+        if (depth >= record.checked.length) return true;
+        if (path[depth] !== record.checked[depth]) return path[depth] < record.checked[depth];
+      }
+      return true;
+    };
+    // Until the notes are suspended in the cohort of a meta-region whose check has passed a
+    // cited paragraph: the notes were then passed over as a source, being in the cohort.
+    let under = null;
+    while (under === null) {
+      assert.ok(db.collector.step(), "a check of a meta-region came past a cited paragraph before the collector was done");
+      under = clusters(db).find((record) => record.suspended && record.checked && cited.some((id) => passed(record, id))) ?? null;
+    }
+    const part = db.store.get(`g/${notes.first}`);
+    assert.equal(part.cohort, null, "the first part of the notes is an implicit member");
+    assert.ok(db.store.get(`r/${part.region}`).suspended, "of a suspended region");
+    // The first part is kept after all: its region is materialized, and it is stable again.
+    db.transaction((tx) => tx.set(ROOT, "kept", ref(notes.first)));
+    assert.ok(!db.store.get(`r/${under.id}`).suspended || !db.store.get(`r/${under.id}`).checked, "the check begins again");
+    settle(db);
+    for (const id of cited) assert.ok(db.get(id), `cited paragraph ${id} survived`);
+    assert.ok(!db.get(ids.documents[0]), "the document is gone");
+    assert.ok(!db.get(ids.paragraphs[47]), "and so is what only the other part cited");
+  });
+
   it("removes levels again when the data shrinks", () => {
     const db = setup();
     const ids = library(db);

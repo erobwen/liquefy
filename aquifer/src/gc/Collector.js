@@ -542,99 +542,185 @@ export class Collector {
    *
    * Edges from outside are covered by the flags on the cluster at its own level (invariant G2).
    * A flagged source at level k can be as big as the cluster, or much bigger (the top-level
-   * cluster that holds the parent of a deleted branch), so it is not scanned whole. Instead each
-   * pair (target cluster, source cluster) is narrowed one level down: the target's members'
-   * flags that name clusters inside the source. At level 0 the source region is scanned for
-   * edges into the target region. By G2, a pair with no narrower pair below it has no edge at
-   * all, and its flag is stale and is deleted, as is a level-0 flag whose scan found nothing.
-   * A source inside a cluster suspended in this cohort is skipped wholesale: everything in it
-   * is in the cohort.
+   * cluster that holds the parent of a deleted branch), so it is not scanned whole. Instead the
+   * sources are narrowed one level down for each member of the cluster: the member's flags that
+   * name clusters inside a source (or one that holds it). A member with none is passed over, and
+   * the others are gone into, down to level 0, where the source regions are scanned for edges
+   * into the target region. By G2, a pair (target, source) with no narrower pair below it has no
+   * edge at all, and its flag is stale and is deleted, as is a level-0 flag whose scan found
+   * nothing. A source inside a cluster suspended in this cohort is skipped wholesale: everything
+   * in it is in the cohort.
    *
    * Referrers inside the cohort leave the cluster suspended; one in another cohort merges the
    * two; a stable one means the cluster is not entirely garbage, and it is materialized, so that
    * marking proceeds object by object and the referrer becomes a replacement parent.
+   *
+   * A source region is not read whole: the edge index ordered by target gives the edges into
+   * the target region's objects (GcState.referrersIn), one range for each pair of regions.
+   *
+   * A step does a budget of this (B1): a member whose flags are read counts for one, and so
+   * does a source region whose edges into a target are read. When the budget is spent, the
+   * check stops after the member it is in, down to one level-0 region; the
+   * cluster record keeps how far it came (`checked`: the member finished last, as the path of
+   * ids down to it), and the cluster's item goes back on the check list, which keeps the cohort
+   * open. The members are taken in the order of their ids, and stay the same meanwhile:
+   * structure tasks leave a suspended cluster alone. What changes between two steps is treated
+   * as what changes after a whole check is: an edge added from a stable object materializes the
+   * cluster in the barrier, and so does a referrer that is rescued, when it expands (U4); a
+   * source that was passed over as suspended and is materialized queues the check again, from
+   * the start (GcState.settle). A flag above level 0 is deleted as stale only by a step that
+   * went through all of its target: one that began or ended inside it does not know what the
+   * other steps found.
+   *
+   * Returns whether the check is to go on in a later step.
    */
   checkRegion(gc, cluster, cohortId) {
     const suspended = gc.regionExists(cluster) ? gc.suspension(cluster) : null;
-    if (suspended === null || gc.findCohort(suspended.cohort) !== gc.findCohort(cohortId)) return;
-    const NONE = 0;
-    const FOUND = 1;
-    const STOP = 2;
-    const seen = new Set();
-    // What the check reads of a region, read once: a cluster of clusters is gone through once
-    // for each region that has a flag on it, and the same regions flag many of its members.
+    if (suspended === null || gc.findCohort(suspended.cohort) !== gc.findCohort(cohortId)) return false;
+    const STOP = 1; // a stable referrer: the cluster is materialized
+    const MORE = 2; // the step's budget is spent
+    const budget = gc.options.stepBudget;
+    const cursor = gc.cluster(cluster).checked ?? null;
+    let cost = 0;
+    let done = cursor; // the path to the member finished last
+    // What the check reads of a cluster, read once in a step.
     const once = (read) => {
       const known = new Map();
       return (region) => {
         let value = known.get(region);
-        if (value === undefined) known.set(region, value = read(region));
+        if (value === undefined) known.set(region, (value = read(region)));
         return value;
       };
     };
-    const membersOf = once((region) => gc.regionMembers(region));
-    const edgesOf = once((region) => gc.edgesOfRegion(region));
-    const flags = new Map(); // a region → the regions that have a flag on it, less those deleted here
-    const flagsOn = (region) => {
-      if (!flags.has(region)) flags.set(region, gc.flagSources(region));
-      return flags.get(region);
-    };
-    const deleteFlag = (target, source) => {
-      gc.deleteFlag(target, source);
-      if (flags.has(target)) flags.set(target, flags.get(target).filter((other) => other !== source));
-    };
-    const visit = (target, source) => {
-      if (!gc.regionExists(source)) {
-        deleteFlag(target, source);
-        return NONE;
-      }
-      if (gc.isInside(source, cluster)) return FOUND; // inside: not a referrer from outside
-      const sourceSuspension = gc.suspensionOf(source);
-      if (sourceSuspension && gc.findCohort(sourceSuspension.cohort) === gc.findCohort(cohortId)) return FOUND;
-      const key = `${target}|${source}`;
-      if (seen.has(key)) return FOUND;
-      seen.add(key);
-      let found = false;
-      if (gc.cluster(target).level === 0) {
-        for (const region of gc.levelZeroRegions(source)) {
-          for (const { source: from, target: to } of edgesOf(region)) {
-            const meta = gc.meta(to);
-            if (!meta || meta.region !== target) continue;
-            found = true;
-            if (meta.cohort !== null) continue; // explicit objects have checks of their own
-            const current = gc.findCohort(cohortId);
-            const sourceState = gc.state(from);
-            if (sourceState === STABLE) {
-              gc.materialize(cluster);
-              return STOP;
+    const membersOf = once((region) => gc.regionMembers(region).sort());
+    const chainOf = once((region) => gc.chain(region));
+    const edgesOf = once((region) => gc.edgesOfRegion(region)); // without the edge index
+    // Needs no look: inside the cluster, or inside a cluster suspended in this cohort.
+    const covered = once((source) => {
+      if (gc.isInside(source, cluster)) return 1;
+      const suspension = gc.suspensionOf(source);
+      return suspension && gc.findCohort(suspension.cohort) === gc.findCohort(cohortId) ? 1 : 0;
+    });
+
+    /**
+     * The sources to look at for a target: of the clusters flagged on it, those inside one of
+     * `outer`, the sources of its container, and those of `outer` inside one of them (a flag
+     * may name a container of what the level above names). At the top every flag counts. Each
+     * comes with the outer sources it stands for, and those that need no look are found at once.
+     */
+    const sourcesOf = (target, outer, found) => {
+      cost++;
+      let holders = null; // a cluster → the outer sources inside it
+      const sources = new Map();
+      for (const flagged of gc.flagSources(target)) {
+        if (!gc.regionExists(flagged)) {
+          gc.deleteFlag(target, flagged);
+          continue;
+        }
+        const stands = [];
+        if (outer === null) stands.push([flagged, flagged]);
+        else {
+          for (const above of chainOf(flagged)) if (outer.has(above)) stands.push([flagged, above]);
+          if (stands.length === 0) {
+            if (holders === null) {
+              holders = new Map();
+              for (const source of outer) {
+                for (const above of chainOf(source)) {
+                  if (holders.has(above)) holders.get(above).push(source);
+                  else holders.set(above, [source]);
+                }
+              }
             }
-            if (sourceState !== current && !gc.isReclaiming(sourceState)) gc.merge(current, sourceState); // a referrer being reclaimed is dead
+            for (const source of holders.get(flagged) ?? []) stands.push([source, source]);
           }
+        }
+        for (const [source, above] of stands) {
+          if (covered(source) === 1) found.add(above);
+          else if (sources.has(source)) sources.get(source).push(above);
+          else sources.set(source, [above]);
+        }
+      }
+      return sources;
+    };
+
+    /** Scans a source for edges into a level-0 target. Returns whether there are any, or STOP. */
+    const scan = (target, source) => {
+      let found = false;
+      const objects = membersOf(target);
+      for (const region of gc.levelZeroRegions(source)) {
+        cost++;
+        const edges = gc.options.edgeIndex
+          ? gc.referrersIn(region, objects)
+          : edgesOf(region).map((edge) => [edge.target, edge.source]);
+        for (const [to, from] of edges) {
+          const meta = gc.meta(to);
+          if (!meta || meta.region !== target) continue;
+          found = true;
+          if (meta.cohort !== null) continue; // explicit objects have checks of their own
+          const current = gc.findCohort(cohortId);
+          const sourceState = gc.state(from);
+          if (sourceState === STABLE) {
+            gc.materialize(cluster);
+            return STOP;
+          }
+          if (sourceState !== current && !gc.isReclaiming(sourceState)) gc.merge(current, sourceState); // a referrer being reclaimed is dead
+        }
+      }
+      return found;
+    };
+
+    /**
+     * Checks a target against its sources (a Map as sourcesOf returns), from where `path` says
+     * the steps before came to: the ids of the members they finished last, from `depth` down;
+     * null where they have not been. `trail` is the path to the target. Adds to `found` the
+     * outer sources that turned out to have edges into the target, if this step went through
+     * all of it. Returns STOP, MORE or undefined.
+     */
+    const visit = (target, sources, found, path, depth, trail) => {
+      const mine = new Set(); // the sources with edges into the target
+      if (gc.cluster(target).level === 0) {
+        for (const source of sources.keys()) {
+          const result = scan(target, source);
+          if (result === STOP) return STOP;
+          if (result) mine.add(source);
         }
       } else {
+        const at = path !== null && depth < path.length ? path[depth] : null;
+        const outer = new Set(sources.keys());
         for (const member of membersOf(target)) {
-          for (const narrower of flagsOn(member)) {
-            if (!gc.regionExists(narrower)) {
-              deleteFlag(member, narrower);
-              continue;
-            }
-            const next = gc.isInside(narrower, source) ? narrower : gc.isInside(source, narrower) ? source : null;
-            if (next === null) continue;
-            const result = visit(member, next);
-            if (result === STOP) return STOP;
-            if (result === FOUND) found = true;
+          if (at !== null && (member < at || (member === at && depth === path.length - 1))) continue;
+          if (cost >= budget && done !== cursor) return MORE; // a step finishes one member at least
+          const narrower = sourcesOf(member, outer, mine);
+          if (narrower.size > 0) {
+            const result = visit(member, narrower, mine, member === at ? path : null, depth + 1, [...trail, member]);
+            if (result !== undefined) return result;
           }
+          done = [...trail, member];
         }
+        if (path !== null) return undefined; // begun by another step: what is stale is not known
       }
-      if (!found) deleteFlag(target, source);
-      return found ? FOUND : NONE;
+      for (const [source, above] of sources) {
+        if (mine.has(source)) for (const outer of above) found.add(outer);
+        else gc.deleteFlag(target, source);
+      }
+      return undefined;
     };
-    for (const source of flagsOn(cluster)) if (visit(cluster, source) === STOP) return;
+
+    const result = visit(cluster, sourcesOf(cluster, null, new Set()), new Set(), cursor, 0, []);
+    if (result === STOP) return false;
+    if (result === MORE) {
+      gc.patchCluster(cluster, { checked: done });
+      gc.push(gc.findCohort(cohortId), "check", "@" + cluster);
+      return true;
+    }
+    if (cursor !== null) gc.patchCluster(cluster, { checked: null });
+    return false;
   }
 
   /**
    * What an item of a check batch counts for, in objects. A suspended cluster counts for
-   * several; one of clusters, a meta-region, for a whole step: its check goes through every
-   * member and the flags of each, and is not divided (backlog, item 2).
+   * several; one of clusters, a meta-region, for a whole step: its check does a step's budget
+   * of work, and goes on in the next (checkRegion).
    */
   checkCost(gc, item) {
     if (!isRegionItem(item)) return 1;
@@ -650,7 +736,9 @@ export class Collector {
 
   check(gc, batch, cohortId) {
     this.checkObjects(gc, batch.filter((item) => !isRegionItem(item)), cohortId);
-    for (const item of batch.filter(isRegionItem)) this.checkRegion(gc, regionOfItem(item), cohortId);
+    for (const item of batch.filter(isRegionItem)) {
+      if (this.checkRegion(gc, regionOfItem(item), cohortId) && this.lastStep) this.lastStep.more = true;
+    }
   }
 
   /**

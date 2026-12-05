@@ -238,8 +238,8 @@ So **no member is referenced by any object outside the cohort**, and no member i
 
 **B1. Bounded steps.** One collector step takes on at most `stepBudget` items: a check batch has at most that many items, a mark step detaches at most that many tree children of its object, and a reclaim step deletes about that many objects (it finishes the region it is in).
 *Maintained by:* `Collector.finish`, `ladder`, `mark`, `reclaim`. *Verified:* the fuzzer varies the budget from 1 to 200.
-Expanding a resumed cluster and settling a materialized one (U6) take one level-0 region a step.
-*Not bounded:* marking and checking a suspended cluster grow with its boundary; a check of objects reads every region flagged on theirs (P1 keeps that few); a structure task reads one region.
+Expanding a resumed cluster and settling a materialized one (U6) take one level-0 region a step. The check of a suspended cluster of clusters does a budget a step too, counted in members whose flags it reads and source regions it reads edges from, and finishes the level-0 region it is in (U7).
+*Not bounded:* marking a suspended cluster grows with its boundary; the check of one level-0 region, alone or inside a cluster, reads from every region flagged on it, and a check of objects every region flagged on theirs (P1 keeps that few); a structure task reads one region.
 
 **S2. Completeness when idle.** When no active cohort and no deferral exists, the stored objects are exactly the reachable ones, and every object reaches ROOT through tree parents.
 *Verified:* the fuzzer, at the end of every run.
@@ -267,12 +267,19 @@ These come with suspension (design §8): marking, checking, resuming and reclaim
 - **resume:** rescuing the cluster's only anchor makes every object in it stable again with its internal tree, and queues the cluster for expansion;
 - **materialize:** in every other case (an edge added from a stable object to an implicit member, a tree edge cut inside the cluster, a stable referrer found by the cluster's check, an anchor rescued while others remain), implicit members turn stale-stable at once, and the cluster is settled (U6): anchors go back to the mark and check lists (M1, M2), and what the members reference is queued for checking again (M3).
 
-The check of a suspended cluster at level k starts from the sources flagged on it at level k (G2), and skips wholesale a source that is inside a cluster suspended in the same cohort. It does not scan a flagged meta-region whole, which can be far bigger than the cluster (the top-level cluster holding the parent of a deleted branch): it narrows each pair (target, source) one level down, to the target members' flags that name clusters inside the source, and scans level-0 source regions only. By G2, a pair with nothing below it has no edge, and its flag is deleted.
+The check of a suspended cluster at level k starts from the sources flagged on it at level k (G2), and skips wholesale a source that is inside a cluster suspended in the same cohort. It does not scan a flagged meta-region whole, which can be far bigger than the cluster (the top-level cluster holding the parent of a deleted branch): it narrows the sources one level down for each member of the target, to the member's flags that name clusters inside a source, passes over a member that has none, and at level 0 reads the edges from a source region into the target region's objects, from the edge index ordered by target (Y2). By G2, a pair with nothing below it has no edge, and its flag is deleted.
 
 *Maintained by:* `GcState.rescue`, the barrier, `Collector.checkRegion`. *Verified:* oracle (U2 and M3 after every step); safety at every reclaim.
 
 **U6. A materialized cluster is settled a region at a time.** Materializing sets `settling` on the cluster and settles its first level-0 region in the same transaction; if there are more, a settle item (`~<cluster>`) on the mark list of the cohort that materialized it does one region a step, in the order of their ids. While a cluster is settling, its item is on that mark list, so the cohort cannot be reclaimed; structure tasks leave it alone; and it is not suspended again (a cluster suspended around it ends the settling: that suspension covers everything in it). M1, M2 and M3 do not yet hold for objects inside it: an anchor in a region not yet settled is not on the lists, and a rescue of it is skipped as for any unmarked object (D1), which is safe because settling will queue its check.
 *Maintained by:* `GcState.materialize`, `settle`. *Verified:* oracle (the settle item exists); safety at every reclaim.
+
+**U7. The check of a suspended cluster of clusters is done a budget at a time.** Its members are taken in the order of their ids, at every level down to the level-0 regions. When a step's budget is spent, the cluster record keeps the member finished last (`checked`, the path of ids down to it), and the cluster's item goes back on the check list, so the cohort cannot be reclaimed. The members stay the same meanwhile (G4). What a later step no longer looks at is covered as it is after a whole check:
+- an edge added from a stable object to an implicit member materializes the cluster in the barrier, and a referrer in the cohort that is rescued does so when it expands (U4);
+- a source that was passed over because it was suspended in the same cohort, and is then materialized, queues the cluster's check again as it is settled (M3), and that check begins from the start: `checked` is cleared.
+
+A suspension that ends, or is taken over by one around it (U5), clears `checked` too. A flag above level 0 is deleted as stale only by a step that went through the whole of its target; one that began or ended inside it leaves the flag.
+*Maintained by:* `Collector.checkRegion`, `GcState.queueClusterCheck`, `setSuspension`. *Verified:* `meta.test.js` (a check over several steps; without the restart, a reachable object was reclaimed); the fuzzer, with a budget from 1; safety at every reclaim.
 
 ## 3.9 Corollaries
 

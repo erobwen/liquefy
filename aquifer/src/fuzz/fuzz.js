@@ -1,15 +1,15 @@
 /**
  * Fuzzer with oracle (documents/persistent-garbage-collection.md §16.2).
  *
- * Applies random transactions to objects reachable from ROOT, as an application would,
+ * Applies random transactions to objects an application can reach from ROOT (withinReach),
  * interleaved with random amounts of collector work, and checks:
  *   - safety: every reclaimed object is unreachable in the committed state at reclaim time;
  *   - integrity: GC metadata is consistent with the object records;
  *   - completeness: once the collector is idle, stored objects are exactly the reachable ones.
  */
 
-import { Database, ROOT } from "../Database.js";
-import { ref, weak, isRef } from "../model.js";
+import { Database, ROOT, PINS_FIELD } from "../Database.js";
+import { ref, weak, isRef, strongReferences } from "../model.js";
 import { reachableFromRoot, checkIntegrity } from "../oracle.js";
 
 /** A seeded pseudo-random generator (mulberry32). */
@@ -28,6 +28,22 @@ export function random(seed) {
 }
 
 const FIELDS = ["a", "b", "c", "d"];
+
+/**
+ * What an application can reach: the objects reachable from ROOT, without those that hold the
+ * pins, which are Aquifer's own (the pins object under ROOT's reserved field, its groups and
+ * their buckets). An application is not shown them, and cannot write to them by following
+ * references; what is pinned is within reach, as the application has its identity.
+ */
+export function withinReach(store) {
+  const reachable = reachableFromRoot(store);
+  const pins = store.get("o/" + ROOT)[PINS_FIELD];
+  if (pins === undefined) return reachable;
+  const below = (id) => [...strongReferences(store.get("o/" + id)).keys()];
+  const groups = below(pins.$ref);
+  for (const id of [pins.$ref, ...groups, ...groups.flatMap(below)]) reachable.delete(id);
+  return reachable;
+}
 
 const OPERATIONS = [
   "create", "create", "create",
@@ -52,7 +68,7 @@ const OPERATIONS = [
  * dropped; while it exists, relinking it must be safe in any GC state.
  */
 export function randomTransaction(db, rng, clipboard = []) {
-  const reachable = [...reachableFromRoot(db.store)].sort();
+  const reachable = [...withinReach(db.store)].sort();
   const operation = rng.pick(OPERATIONS);
 
   db.transaction((tx) => {
@@ -243,7 +259,7 @@ export function runSeed(seed, { transactions = 300, maxSteps = 4, integrityEvery
     // Now and then the layer above holds an object, or lets one go. It holds only what it can
     // reach, as a selection does: it holds on to it if that is cut later.
     if (holdRng.next() < 0.3) {
-      const ids = [...reachableFromRoot(db.store)];
+      const ids = [...withinReach(db.store)];
       if (ids.length > 0) held.add(ids[holdRng.int(ids.length)]);
     }
     if (held.size > 0 && holdRng.next() < 0.25) {

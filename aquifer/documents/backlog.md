@@ -98,6 +98,7 @@ Chunked collections (below, "Big collections") belong here as well, and can come
 ## Testing gaps
 
 - **Fuzz graphs are still small** next to a real database: a few hundred objects. Meta-regions are exercised through small caps, not through size.
+- **The suite's fuzz test runs seeds 1 to 40.** A sweep over other seeds (`node tools/sweep.js`) is run by hand, and found what the suite did not (2026-12-05): about one seed in fourteen failed on invariant H2, "held objects stay in cohort though they are pinned". The fault was the fuzzer's: it wrote to every object reachable in the store, among them Aquifer's own pins object, its groups and their buckets, which an application is not shown. Its dequeue operation made a bucket's field for one object refer to another, so that the first was no longer reachable though its pin was stored. The fuzzer now keeps to what an application can reach (`withinReach`).
 - **No crash test on LMDB itself:** the abort test runs on the in-memory store. Killing a process in the middle of a commit would test LMDB, not this code.
 
 ## Visualizer

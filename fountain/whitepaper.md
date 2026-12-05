@@ -1,8 +1,8 @@
 # A Reactive Distributed Object Database
 ## Fountain: architecture, synchronization, and security
 
-**Status:** Architectural proposal. Decisions made so far are listed in section 1.3; what is open is in section 8. The storage and garbage-collection layer exists as a prototype, Aquifer, and is described in its own documents.  
-**Date:** November 2026
+**Status:** A design, most of which is built. All three layers exist: Aquifer (records and garbage collection), Deepwell (persistent objects, indexes) and Fountain (users, clients, the protocol, queries, worker clients), with two applications on them. Decisions are listed in section 1.3 and what is open in section 8; section 10 says what is built, what is described here and not built, and what is built and described elsewhere. Reviewed against the code 2026-12-05.  
+**Date:** November 2026, revised December 2026
 
 ---
 
@@ -96,7 +96,7 @@ The default is live and simple; optimization is local and does not change the mo
 | The server alone decides what a selection contains. Clients do not run selectors. | 3.4 |
 | Selections are per session. They are not shared between users. | 4.4 |
 | Writes are one real-time stream, and the last write wins. No conflict detection or merging in the base model. | 3.9 |
-| Per subscription, synchronization can be gated: a write succeeds only against the values its writer saw, and server changes to locally edited fields are marked out of sync instead of applied. Resolving is the application's procedure, built on pull and force. | 3.10 |
+| Per subscription, synchronization can be gated: a write succeeds only against the values its writer saw, and server changes to locally edited fields are marked out of sync instead of applied. Resolving is the application's procedure, built on pull and force. Decided, and not built yet. | 3.10 |
 | Stricter rules, such as locks, are built by applications from authorization. | 3.9 |
 | Users, sessions and authentication are part of Fountain from the start. | 4.1 |
 | Security is activated per class, by defining `canRead` and `canWrite`, and runs the same on both sides. | 4.2 |
@@ -109,7 +109,7 @@ The default is live and simple; optimization is local and does not change the mo
 | What keeps derived data up to date is a persistent repeater: a pure computed value with a reaction, defined by an object and its methods. | 5.3 |
 | Index trees are maintained by the index's own code, not by repeaters. B-trees are the default. | 5.3 |
 | The collector is Aquifer's: a maintained spanning tree with regions and cohorts. | 7 |
-| Fountain's main loop schedules background work, garbage collection included, in a configured ratio to the messages it handles, and may stall new messages when Deepwell reports pressure. | 2.6 |
+| Fountain does background work, garbage collection included, in short timed turns between the messages it handles, whenever there is any. | 2.6, 8.20 |
 | Shared publications for large readerships are left for later. | 8.13 |
 
 ---
@@ -400,13 +400,13 @@ The data model itself, which is the encoding of values, the registry of classes,
 
 **What each layer asks of the one below**
 
-Deepwell asks of Aquifer: volatile roots, so that a loaded object is not collected while it is held; the set of changes of each transaction, with a commit number, from which everything reactive is triggered; notification of a reclaim inside the transaction that performs it, so that indexes and weak references are updated with it; and the commit that last changed each record (section 7).
+Deepwell asks of Aquifer: volatile roots, so that a loaded object is not collected while it is held; the set of changes of each transaction, with a commit number, from which everything reactive is triggered; notification of what was reclaimed, once the step that reclaimed it has committed, so that what is in memory forgets it, and inside that step a record of what a reclaimed object owned outside the store (section 8.19); and the commit that last changed each record (section 7). A notification inside the reclaiming transaction, from which an index could take a member out as it is reclaimed, is not built: an index holds its members (section 5.4).
 
 **The main loop**
 
-The server is one synchronous loop. It takes the next message from a client, handles it in a transaction, and sends what has to be sent. Between messages, it lets Deepwell do background work, including Aquifer's garbage collection, in a ratio that is a setting: one step of background work after every message, or one after every fifth. When no message is waiting, it does background work until there is none.
+The server runs application code on one thread. It handles each message from a client as it arrives, in a transaction, and sends what has to be sent. Background work, Aquifer's garbage collection included, is done in turns between messages: a turn is a number of steps bounded by a count and by a time (64 steps or 8 ms, as built), and the next turn is scheduled at once while there is work, and after a pause when there is none ([background work](documents/background.md)).
 
-The collector's steps are bounded and can be interleaved with transactions in any order, so the ratio decides only how fast garbage is reclaimed, not whether the database is correct. In the rare case that Deepwell reports pressure, because the collector has fallen far behind or memory is running out, the loop may stop taking new messages until the pressure is gone (Deepwell's [design](../deepwell/documents/design.md), section 9.4).
+The collector's steps are bounded and can be interleaved with transactions in any order, so how much time the turns get decides only how fast garbage is reclaimed, not whether the database is correct. An earlier version of this section proposed a set ratio of background steps to messages, and stopping new messages when Deepwell reports pressure. Neither is built: Deepwell reports no pressure yet, and what should raise the collector's effort is open (section 8.20).
 
 Fountain asks of Deepwell: objects, classes and `load`; a transaction around a client's writes; the change set of each commit, in terms of objects; and a way to run a selector as a given user, passing only through what that user may read.
 
@@ -856,6 +856,8 @@ The server stores the object and answers with its identity. The client records i
 Until the answer arrives, the object exists only on its client. Another client cannot have a reference to it, because every message that could carry one comes from the server, after the object has been created there.
 
 ## 3.10 Gated synchronization
+
+*Status: decided, and not built. The client's `subscribe` takes no options yet, no write carries the value it replaced, and the server compares none. What follows is the specification.*
 
 Last-write-wins suits games, whiteboards, and editors where people see each other and adjust. It does not suit an information system in which several people work on the same record, and no one's work may be lost without their knowing: a case file, a patient's chart, a contract under negotiation.
 
@@ -1326,7 +1328,7 @@ What is decided is listed in section 1.3. This section holds what is open, and w
 
 ## 8.1 Incremental selections
 
-*Status: open.*
+*Status: answered in part. Selections are maintained incrementally, with one repeater for each application of a rule, and a removal retraces the selection ([selections](documents/selections.md)). The spanning tree at this level, and regions as a unit of selection, have not been tried.*
 
 Can a selection be maintained with work proportional to the change, including removals through shared paths and cycles?
 
@@ -1348,7 +1350,7 @@ At what size or rate of change does a live index stop being the right implementa
 
 ## 8.3 Reactive authorization
 
-*Status: open.*
+*Status: the first question is answered, yes: read rights are evaluated as the selection is computed, by a repeater for each member whose right can change, and a change of rights changes the selection. Audiences are open.*
 
 Can authorization be evaluated as part of running the selector, so that it is itself reactive and a change of permissions updates the selection like any other change?
 
@@ -1386,7 +1388,7 @@ Of the options above, the lock and the list of words are the natural start, beca
 
 ## 8.5 Metadata
 
-*Status: open.*
+*Status: answered in practice. Every object the client store names has its `sync` metadata; property metadata exists only while a write to the property is pending or an error stands on it.*
 
 Which metadata fields should be standard, defined by Cascade or by the synchronization layer, and which should be left to applications?
 
@@ -1441,7 +1443,7 @@ What remains open is whether the root is too coarse in practice. A finer rule, i
 
 ## 8.9 Stale writes
 
-*Status: proposed.*
+*Status: proposed; the base commit is sent. Every transaction carries the commit its client had last seen, and the server uses it to move positional splices past those of others. Nothing yet detects a write over a value its writer had not seen, marks it, or refuses it for its age.*
 
 Last-write-wins means last to arrive, not last to be made. A client that was offline for an hour, or on a slow connection, sends writes made against data that has since changed, and they override everything that happened meanwhile.
 
@@ -1451,7 +1453,7 @@ Offline work in general, with writes queued for longer than a reconnection, is n
 
 ## 8.10 Atomicity of a client transaction
 
-*Status: proposed.*
+*Status: decided, and built: all or nothing, and the refusal names the write that failed.*
 
 A client sends one transaction as one message (section 3.8). If one of its writes is refused, are the others applied?
 
@@ -1515,7 +1517,7 @@ Overwriting erases the data from the database as applications see it. The bytes 
 
 ## 8.16 Errors in application code on the server
 
-*Status: open.*
+*Status: open in part. Built: an authorization method that throws refuses the write, and a session method that throws writes nothing and answers that the call failed. Not built: the list of members whose key threw; such a key fails the transaction or the background step.*
 
 An authorization method that throws refuses the write. That much is clear.
 
@@ -1750,7 +1752,7 @@ Indexes, publications and distribution are not specified in detail until what th
 
 ## Throughout: a visualizer
 
-Aquifer's visualizer proved its worth while the collector was built. Fountain should have one from the start, and grow it with each step:
+Aquifer's visualizer proved its worth while the collector was built. Fountain should have one, and does not yet:
 
 - Browse the database: follow references, see an object's fields, its metadata, its incoming references, and its region.
 - Manipulate objects directly: edit a field, create an object, cut a reference, and watch what follows.
@@ -1768,13 +1770,13 @@ Establish the user model, security, and subscriptions. Security is not added lat
 In order:
 
 1. In Cascade: `meta()`, `untrackedMeta()` and `innerMeta()` (section 2.4), and `onTransactionEnd` (section 3.8). Done.
-2. Aquifer's interface upward: volatile roots, a change set and commit number per transaction, reclaim notifications inside the transaction, and the commit that last changed each record (section 2.6).
-3. Deepwell, following [its own roadmap](../deepwell/documents/design.md): persistent objects as observables, one instance per identity, classes registered by name, the data model's encoding, `load` with hold counts, unloading, and a store that turns each transaction into one Aquifer transaction. Usable and tested on its own, without clients.
+2. Aquifer's interface upward: volatile roots, a change set and commit number per transaction, reclaim notifications, and the commit that last changed each record (section 2.6). Done; the notification comes after the reclaiming step has committed.
+3. Deepwell, following [its own roadmap](../deepwell/documents/design.md): persistent objects as observables, one instance per identity, classes registered by name, the data model's encoding, `load` with hold counts, unloading, and a store that turns each transaction into one Aquifer transaction. Usable and tested on its own, without clients. Done.
 4. The user model, from the start: `User`, the super user, sessions whose class the application extends, remote methods on the session (beginning with signing in and creating users), passwords, and verification of external access tokens. `canRead` and `canWrite` are evaluated from the first write, with the subscription forest protecting arrays and classless objects (sections 3.4, 4.1 and 4.2). Done, without a network: specified in [the user model](documents/user-model.md).
 5. Observation: recording what a computation reads, and matching it against commit change sets (section 3.6). Done, with what each session is to be sent after each commit: specified in [observation](documents/observation.md).
 6. Selections per session, with subscription counts: named selectors, first by rerunning the whole selector, then incrementally, tested against the first (sections 3.4, 3.5 and 3.7). Selections pass only through objects the user may read. Done: specified in [selections](documents/selections.md).
 7. The protocol and `subscribe`: authenticated connections, subscribing to a selection, receiving it, receiving changes, reconnecting. Read-only clients first. Done for read-only clients: what is implemented of [the protocol](documents/protocol.md) is in [its status](documents/protocol-status.md).
-8. Client stores: the stream of writes from clients, last write wins, each carrying its base commit, all or nothing per transaction, with temporary ids for new objects and save states in metadata (sections 3.8, 3.9, 8.9 and 8.10). Done: the server's half in [the protocol's status](documents/protocol-status.md), and the client's in [the client store](documents/client-store.md).
+8. Client stores: the stream of writes from clients, last write wins, each carrying its base commit, all or nothing per transaction, with temporary ids for new objects and save states in metadata (sections 3.8, 3.9, 8.9 and 8.10). Done, without the detection of stale writes (section 8.9) and without gated synchronization (section 3.10): the server's half in [the protocol's status](documents/protocol-status.md), and the client's in [the client store](documents/client-store.md).
 9. Presence objects (section 3.11). Done: specified in [presence](documents/presence.md).
 10. Code versions: clients state their version, old clients are told to reload, and a reload recovers subscriptions and unconfirmed writes (section 8.6). Done: specified in [code versions](documents/code-versions.md).
 
@@ -1794,8 +1796,39 @@ Test every index against one rebuilt from nothing.
 
 - Shared publications for large readerships (section 8.13).
 - Scaling beyond one server (section 8.7).
-- External resources: proxies for files and folders, deleted as the collector reclaims them (section 8.19).
+- External resources: proxies for files and folders, deleted as the collector reclaims them (section 8.19). Directories owned by objects are built; the rest of that section is not.
 - Worker clients: a child process, worker thread or other machine that connects as a client of the protocol, to work in parallel with the server on shared objects (section 8.21). Child processes and worker threads are built, and jobs that start them: specified in [worker clients](documents/workers.md).
+
+## What is described here and not built
+
+Found by reading the paper against the code, 2026-12-05. Each is still intended unless its section says otherwise.
+
+- **Gated synchronization** (section 3.10), with out-of-sync marking, pull, force and explicit sending.
+- **Detection of stale writes** (sections 8.9 and 3.11): a write over a value its writer had not seen is applied without a mark.
+- **A subscription that belongs to the computation that made it** (section 3.7): a subscription is released by its handle only, on the client and on the server.
+- **Reports in development** (sections 2.4, 3.7, 3.8 and 4.2): reading a field of an object that is not loaded gives `undefined` on a client without a report, and nothing reports a client repeater that writes to synchronized data or an authorization method that reads outside the selection.
+- **An object's store in its metadata** (sections 2.4 and 3.8): a client has one store for its Cascade world, and on the server every open database is asked whether an object is its own.
+- **Selectors as functions in Fountain** (sections 3.4 and 3.5): a selector registered for clients is a table of rules by class name. Deepwell's `load` takes a function.
+- **Volatile observers inside the transaction** (section 3.6): selections and queries are brought up to date inside it; `observe` and everything that makes deliveries run after the commit.
+- **Persistent repeaters as a construct of their own** (section 5.3): the one that exists is the key of an index, kept in the member's record and in the index, not an object.
+- **Indexes that hold their members weakly** (sections 5.4 and 7), member sets that follow a selection, lazy indexes, a rebuild when an index's class changes, and coarse dependency records (sections 5.2, 5.7 and 8.6).
+- **Live queries as server-local objects** (sections 5.5 and 5.6): a query is a volatile synchronized object that its client subscribes to and pages by writing its range ([queries](documents/queries.md)).
+- **The client's own subscriptions and loading as synchronized state of its session** (section 4.1): they are state of the client store.
+- **Unloading by hold count** (sections 2.6 and 3.7): an object that nothing holds stays in memory until JavaScript's own collector takes it.
+- **Limits, undo, shared publications, blobs, several servers** (sections 8.11 to 8.13, 8.17 and 8.7), and the throttling of presence (section 3.11).
+- **A visualizer for Fountain** (above): Aquifer's exists; it shows nothing of Deepwell or Fountain.
+
+## What is built and described elsewhere
+
+- **Classes that are the server's alone** (`static serverOnly = true`): never read, written or created by a client. Credentials are kept in one.
+- **Views:** each connection is a view of its session, with its own subscriptions and deliveries, so that one user's two windows hold different things ([observation](documents/observation.md)).
+- **Jobs:** a stored, synchronized queue of work, done on the server's thread, by an external program or by a worker client ([jobs](documents/jobs.md)).
+- **A client without Cascade** (`PlainClient`), for simulators and tools.
+- **Queries with pages:** cursors, a limit, and a mark for a result that is being brought up to date ([queries](documents/queries.md)).
+- **Passwords hashed off the server's thread**, with the client's later messages kept in order meanwhile.
+- **Migrations completed in the background**, and records made by a client with older code migrated as they arrive (section 6).
+- **Costs taken out since:** a commit's records are serialized once for all connections, the applications of a rule are shared between loads, and a read right that cannot change is decided once.
+- **In Aquifer:** holds with a lifetime, lazy pins, tombstones for what a reclaimed object owned, and the batching of the LMDB store ([its invariants](../aquifer/documents/invariants.md)).
 
 ---
 
@@ -1809,6 +1842,6 @@ Synchronization is defined by data selectors, which draw the boundary of what a 
 
 Users and sessions are part of the system from the start. Authorization is written as methods of the application's classes and runs the same on both sides, and the session object is the one place through which a client asks the server to do something on its behalf.
 
-Garbage collection, which was the hardest part of the original proposal, exists as a prototype. What remains is the layer above it.
+Garbage collection, which was the hardest part of the original proposal, is built, and so are the layers above it: persistent objects and indexes in Deepwell, and users, selections, the protocol, client stores, live queries and worker clients in Fountain, each from a specification with invariants that tests and simulators check. Two applications run on them.
 
-The data model and the protocol are specified, with invariants that tests and a simulator can check. The next step is the smallest implementation that can be tested against them: the data model's code first, then Deepwell's objects over Aquifer's records, then the protocol with plain fields only.
+What is described here and not yet built is listed in section 10. The largest part is control over concurrent writes beyond the last one winning: gated synchronization, and the detection of stale writes.

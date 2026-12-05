@@ -98,6 +98,7 @@ The default is live and simple; optimization is local and does not change the mo
 | Writes are one real-time stream, and the last write wins. No conflict detection or merging in the base model. | 3.9 |
 | Per subscription, synchronization can be gated: a write succeeds only against the values its writer saw, and server changes to locally edited fields are marked out of sync instead of applied. Resolving is the application's procedure, built on pull and force. Decided, and not built yet. | 3.10 |
 | Stricter rules, such as locks, are built by applications from authorization. | 3.9 |
+| A subscription can be locked: while a client holds it, no other client writes to what it selects. The lock is on all of the selection or refused, follows the selection, and is volatile. | 3.12 |
 | Users, sessions and authentication are part of Fountain from the start. | 4.1 |
 | Security is activated per class, by defining `canRead` and `canWrite`, and runs the same on both sides. | 4.2 |
 | A client's subscriptions form a forest whose roots the server gives. A client can subscribe from, write to, and refer to only what is in it. Arrays and classless objects come along as parts, and are written under the `canWrite` of the selection's root. Without security methods, everything reachable is freely editable. | 3.4, 4.2 |
@@ -941,7 +942,7 @@ Since users can see each other, collisions are rare. That changes what the rare 
 - **Convergence and no silent loss are still required.** Every client must end with the server's state, and nothing a user did may disappear without a trace, however rarely it happens.
 - **The result of a collision may be crude.** When two users do edit the same place at the same time, it is enough that the outcome is consistent, visible, and correctable by the users, who can see each other and talk. It need not be the best possible merge.
 
-Presence is also a natural advisory lock. A paragraph with someone else's cursor in it can be shown as being edited, and the user interface can discourage entering it, without any lock being taken.
+Presence is also a natural advisory lock. A paragraph with someone else's cursor in it can be shown as being edited, and the user interface can discourage entering it, without any lock being taken. A lock that is enforced is section 3.12.
 
 **What it does not make simpler**
 
@@ -952,6 +953,52 @@ The rule that follows: **the unit of last-write-wins must be smaller than the di
 - Arrays of objects still need anchoring by identity (section 3.9). Distance makes the anchors almost always valid, so the fallbacks are seldom exercised.
 - For text, the distance users keep is about a paragraph. A paragraph's text as one string, written last-write-wins, is acceptable if two users in the same paragraph are rare, and the user interface makes them rarer. Then it should be detected rather than silently resolved: a write that replaces a paragraph text that the writer had not yet seen can be marked in metadata and shown, so that the overwritten user knows.
 - When writing inside the same paragraph must work, text needs splices (section 8.4).
+
+## 3.12 Locked subscriptions
+
+*Status: the write lock is built, 2026-12-05 (`locks.test.js`; [protocol](documents/protocol.md), section 6.4). The read-write lock is proposed, and waits for gated synchronization (section 3.10).*
+
+A subscription is live (section 3.9: the last write wins) or gated (section 3.10: the application handles a change underneath it). A third kind keeps others out: a **locked subscription** is a mutex over everything it selects. While a client holds it, no other client writes to any object of its selection.
+
+```javascript
+const work = store.subscribe(table, "tableWithRows", { lock: "write" }, () => {
+    // Nobody else writes to the table or its rows until work.release().
+});
+```
+
+A lock built from authorization (section 3.9) covers the objects whose `canWrite` asks for it, one field at a time, and is stored. This one covers a selection, whatever its classes, needs nothing from the application's classes, and is gone when its holder is.
+
+**L1. All of the selection, or nothing.** The server computes the selection whole, and grants the lock only if every member is free, or locked by this same connection already, and the user may write it. Otherwise there is no subscription: the client is answered `subscribeRefused`, with reason `locked` when another client has something of it, and `lock` when the user may not write something of it. Nothing waits, so two clients that each want what the other has are both refused or one of them is, and neither hangs.
+
+**L2. Other clients cannot write.** A write by another connection to a locked object is refused, with its whole transaction, with reason `locked`. The lock is the connection's, not the user's: the same user's other window is another client. The server's own code is not held back: a session's method, a job on the server's thread, a migration. It is the application's code and is trusted, as it is by authorization (section 4).
+
+**L3. The lock follows the selection.** What joins the selection is locked as it joins, and what leaves is free. If something joins that another subscription has locked, it stays the other's, and this subscription has it when the other lets go. A locked subscription may therefore select something its client cannot write, for a while; the client can see that it does (L4).
+
+**L4. Everyone who holds a locked object knows.** `meta(object).sync.locked` is `"mine"`, `"other"` or `false` on every client that holds the object, and observable, so that a user interface can show a field as locked before the user types in it.
+
+**L5. A lock is volatile.** It is kept in the server's memory. It ends when its subscription is released, when its connection closes, and when the server breaks it (`fountain.breakLock(object)`: the holder is told, and its subscription goes on, live). A client that connects again asks for its lock again, and is refused if another client took it meanwhile. A server that restarts has no locks.
+
+**What it is for**
+
+- **A worker client that must not be disturbed** (section 8.21). A sweep that reorganizes a table reads it, computes for seconds, and writes. With a lock it can assume that what it read is what is there when it writes: none of its writes is stale, and it needs no code for the case that one is.
+- **Editing that excludes**, where merging is not wanted: a form, a drawing, a record that one person at a time should change. The lock of section 3.9 does the same for one class, and asks for a field and a `canWrite`.
+
+**What it is not**
+
+- **Not a way to share memory.** JavaScript shares no objects between threads. A worker's selection is a copy however exclusive its claim is (`SharedArrayBuffer` shares bytes, not objects), so a lock saves no copying. What it saves is the handling of stale writes and, with the read-write lock below, the applying of others' changes.
+- **Not a queue.** A refused client asks again when it sees the lock go (L4). A lock that waits its turn needs an order, a time limit, and an answer to deadlock, and is left until something needs it.
+- **Not a transaction.** What the holder writes is committed and delivered to everyone a transaction at a time, as always. Others read the work in progress.
+
+**The read-write lock**
+
+A write lock stops other clients. The server's own code can still write, and the holder sees those changes arrive as commits. A read-write lock would also hold those changes back from the holder: its copy stands still until it lets go or asks. That is gated synchronization with explicit sending (section 3.10) with a lock around it: with other clients kept out, the only writes that can mark something out of sync are the server's own. It is therefore built on top of gated synchronization and not beside it.
+
+**Open**
+
+- **A grace period.** A connection that is lost for a second loses its lock (L5), and may find it taken. A lock could be kept for its token for a short time.
+- **Who has it.** A client is told `"other"`, not who. The session that holds a lock could be named, to those who may read it.
+- **Whether the server's own code should be stopped too**, by an option of the lock, for the worker that wants no change at all underneath it. A session method that fails for a reason its caller cannot see is the cost.
+- **Reading locked.** Nothing here keeps another client from reading what is locked. Keeping work in progress from being seen is a matter of where it is written (a draft object), not of the lock.
 
 ---
 
@@ -1648,7 +1695,7 @@ Message passing between processes is the usual way to parallelism in JavaScript.
 
 - **The data is copied.** A worker's selection is a copy of what it reads, in its own memory, made by sending the records. A selection of a million objects is a million records sent and decoded (gradual delivery, section 8.18, spreads it out), and the memory is spent twice. A worker suits work that costs much more than reading its data: matching n rows against m costs far more than sending n + m.
 - **Writes still cost the server.** The computing moves out; storing the results does not. Each transaction a worker writes is applied on the server's thread, with its barrier, its selections and its deliveries. A worker writes in batches of moderate size, as the import does (guide, section 2.7).
-- **A worker's writes can be refused.** It writes to live data like any client: a write based on a value that changed meanwhile is a stale write, and a sweep must expect that, and its own changes come back to it as commits.
+- **A worker's writes can be refused.** It writes to live data like any client: a write based on a value that changed meanwhile is a stale write, and a sweep must expect that, and its own changes come back to it as commits. A worker that must not be disturbed takes a locked subscription (section 3.12): no other client writes to what it selects until it lets go.
 - **It is not for answering a call.** Results arrive after messages to and fro. A worker is for work that takes seconds or more.
 
 **One protocol, three places.** The same worker code can run in a child process (the IPC channel), in a worker thread (a `MessagePort`, which starts faster and copies with structured clone instead of JSON), or on another machine (a WebSocket). On another machine, a worker spreads the computing over machines, though not the database: every write still goes to the one server (section 8.7). The name could be *worker client* for all three, and *child process client* for the first.

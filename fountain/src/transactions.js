@@ -154,6 +154,7 @@ export function resolveTemps(encoded, created) {
 /** Why a write failed, as the protocol's reason. */
 function reasonOf(error) {
   if (error instanceof Refusal) return error.reason;
+  if (error && error.name === "LockedError") return "locked";
   if (error instanceof DataModelError) return "value";
   if (error && error.name === "AuthorizationError") {
     return /holds|knows of/.test(error.message) ? "missing" : "authorization";

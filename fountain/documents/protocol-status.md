@@ -38,6 +38,8 @@ The server takes any transport that delivers JSON messages in order. With `{ tex
 
 Writes have a simulator of their own: three clients of two users write what they see, setting fields, splicing a positional array, making objects and inserting, moving and removing them in an anchored one, and giving and taking away rights, while the server writes too; connections are cut with messages in flight, and the server restarts. Messages are delivered only partly between some steps, so that transactions cross commits and each other. At every quiet point, with nothing in flight, every transaction is answered (P4) and each client's records equal the server's (P1, A1, A2). At the end, every transaction has been answered exactly once, whatever was resent, and Aquifer's invariants hold. A run makes some ninety transactions, of which a few are refused, with some twenty cuts and seven restarts.
 
+**Locked subscriptions** (section 6.4, whitepaper 3.12): the write lock, with `locks` and `unlocked`, the refusals `locked` and `lock`, and the lock taken again on reconnecting. Verified by `locks.test.js` alone: no simulator takes a lock yet, and none cuts a connection that holds one while others write.
+
 ---
 
 # Different from the specification

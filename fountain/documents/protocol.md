@@ -177,6 +177,7 @@ For a field without pending writes, the local value is the saved value, and no c
 - `start`: the identity of the starting object. It must be an object the client holds or knows as a stub, which includes what its session refers to.
 - `options`: `gated` (boolean), `send` (`"immediate"` or `"explicit"`), whitepaper section 3.10. `send` concerns the client only; the server needs `gated`, to check base values.
 - `whole`: `true` asks for every record in the `selection` message, however large the selection (S1).
+- `lock`: `"write"` asks for a locked subscription (section 6.4). Its selection is computed whole.
 
 A client cannot name an object by an identity it has not been given. Identities therefore need not be secret.
 
@@ -230,6 +231,30 @@ Arrays and classless objects that a member refers to are members too, without th
 ```
 
 The server forgets the subscription, and answers `{ "type": "left", "sub": 7, "ids": [...] }`, listing the objects that are no longer in any of the client's selections as a result. They leave (section 8.3).
+
+## 6.4 Locked subscriptions
+
+Whitepaper section 3.12, whose rules L1 to L5 these messages carry.
+
+A `subscribe` with `"lock": "write"` is answered with a `selection` that has `"lock": "write"`, or with `subscribeRefused` and the reason `locked` (another connection has a member locked) or `lock` (the user may not write a member). A refused subscription does not exist, and what was sent for it is nothing.
+
+A transaction that writes to an object another connection has locked is refused whole, with reason `locked` (section 7.4).
+
+```json
+{ "type": "locks", "set": { "n123": "mine", "n200": "other" }, "clear": ["n124"] }
+```
+
+The server sends `locks` to a connection when the lock on something it holds changes, and when it comes to hold something that is locked: `mine` for a lock of the connection's own, `other` for another's, and `clear` for what is locked no longer. The message may come before the record of an object it names, and the client keeps it until the record is there. What leaves the client has no lock state. After `welcome` the client knows of no locks, and is told again.
+
+```json
+{ "type": "unlocked", "sub": 7 }
+```
+
+The server broke the lock of a subscription (`fountain.breakLock`). The subscription goes on, without its lock.
+
+When it connects again, the client names the lock of each subscription it resumes (`hello.resume`), and the server grants it or refuses the subscription, as it does a new one.
+
+*Maintained by:* `Fountain.subscribe`, `checkWrite`, `selectionChanged`, `takeLock`, `dropLock` and `tellLocks`. *Verified:* `locks.test.js`. The simulators do not take locks yet.
 
 ---
 

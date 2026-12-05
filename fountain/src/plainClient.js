@@ -129,9 +129,9 @@ export class PlainClient {
     };
   }
 
-  subscribe(sub, selector, start) {
-    this.subscriptions.set(sub, { selector, start, members: new Set(), answered: false });
-    this.send({ type: "subscribe", sub, selector, start });
+  subscribe(sub, selector, start, options = {}) {
+    this.subscriptions.set(sub, { selector, start, members: new Set(), answered: false, ...options });
+    this.send({ type: "subscribe", sub, selector, start, ...options });
   }
 
   unsubscribe(sub) {
@@ -290,7 +290,16 @@ export class PlainClient {
         this.leave();
         return;
       }
+      case "locks":
+        this.locks ??= new Map();
+        for (const [id, state] of Object.entries(message.set || {})) this.locks.set(id, state);
+        for (const id of message.clear || []) this.locks.delete(id);
+        return;
+      case "unlocked":
+        (this.unlocked ??= []).push(message.sub);
+        return;
       case "subscribeRefused":
+        (this.refusedSubscriptions ??= new Map()).set(message.sub, message.reason);
         this.subscriptions.delete(message.sub);
         this.resuming.delete(message.sub);
         this.leave();

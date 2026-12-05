@@ -47,4 +47,5 @@ In the picture library, with 3,000 pictures, the verifier reads, decodes and che
 
 - **Other machines.** The same worker could run on another machine, over a WebSocket (whitepaper section 8.21). Child processes and worker threads are built.
 - **Restarting.** A worker that dies is not started again. The result it was writing keeps what it wrote, from which a new worker can take up.
-- **Reading without copying.** A worker's selection is a copy of what it reads, sent to it. Whether large inputs should have a way around that is open.
+- **Reading without copying.** A worker's selection is a copy of what it reads, sent to it. Whether large inputs should have a way around that is open. A locked subscription does not help here: JavaScript shares no objects between threads (whitepaper section 3.12).
+- **Working undisturbed.** A worker can take a locked subscription, `store.subscribe(start, selector, { lock: "write" })`, so that no other client writes to what it works on. No worker in the tests or the picture library does yet.

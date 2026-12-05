@@ -172,6 +172,7 @@ export class ClientStore {
     this.open = false;
     this.closedWith = null;
     this.resuming = new Set();
+    this.lockStates = new Map(); // identity → "mine" or "other": what is locked of what this client holds (whitepaper 3.12)
     this.releasedMeanwhile = new Set(); // subscriptions released after hello went out with them, before welcome
     this.errors = []; // what could not be applied, such as an unknown class (data model C4)
     this.refusals = []; // { tx, reason, at }: the client's refused transactions
@@ -199,7 +200,7 @@ export class ClientStore {
       lastCommit: this.lastCommit,
       nextTx: this.nextTx,
       nextSub: this.nextSub,
-      subscriptions: [...this.subscriptions.values()].map(({ sub, selector, start }) => ({ sub, selector, start })),
+      subscriptions: [...this.subscriptions.values()].map(({ sub, selector, start, lock }) => (lock === null ? { sub, selector, start } : { sub, selector, start, lock })),
       pending: this.pending.map((pending) => this.withoutVolatile(pending.message)).filter((message) => message.writes.length > 0 || message.create.length > 0),
       local,
     }));
@@ -230,8 +231,8 @@ export class ClientStore {
     this.lastCommit = state.lastCommit || 0;
     this.nextTx = state.nextTx || 1;
     this.nextSub = state.nextSub || 1;
-    for (const { sub, selector, start } of state.subscriptions || []) {
-      this.subscriptions.set(sub, this.newSubscription({ sub, selector, start, action: null, recovered: true }));
+    for (const { sub, selector, start, lock = null } of state.subscriptions || []) {
+      this.subscriptions.set(sub, this.newSubscription({ sub, selector, start, action: null, recovered: true, lock }));
     }
     for (const message of state.pending || []) {
       this.pending.push({ message: this.withoutVolatile(message), fields: new Map(), arrays: new Set(), created: [], recovered: true });
@@ -291,7 +292,7 @@ export class ClientStore {
     if (this.subscriptions.size > 0 || this.held.size > 0) {
       hello.resume = {
         commit: this.lastCommit,
-        subscriptions: [...this.subscriptions].map(([sub, { selector, start }]) => ({ sub, selector, start })),
+        subscriptions: [...this.subscriptions].map(([sub, { selector, start, lock }]) => (lock === null ? { sub, selector, start } : { sub, selector, start, lock })),
         held: [...this.held].filter((id) => !isVolatileId(id)),
         stubs: [...this.objects.keys()].filter((id) => !this.held.has(id) && !isVolatileId(id)),
       };
@@ -308,12 +309,19 @@ export class ClientStore {
   }
 
   /** Subscribes to what a selector selects from an object: `action(subscription)` runs once it has arrived (S1). */
-  subscribe(start, selector, action = null) {
+  subscribe(start, selector, options = null, action = null) {
+    // Options come before the action: `{ lock: "write" }` (whitepaper 3.12).
+    if (typeof(options) === "function") {
+      action = options;
+      options = null;
+    }
+    const lock = options !== null && options.lock !== undefined && options.lock !== null ? options.lock : null;
+    if (lock !== null && lock !== "write") throw new Error("A subscription's lock is \"write\".");
     const id = this.model.identityOf(start);
     if (id === undefined) throw new Error("A subscription starts from an object the server has named.");
     // The same subscription, taken up across a reload, is the one asked for (code-versions.md V4).
     for (const recovered of this.subscriptions.values()) {
-      if (!recovered.recovered || recovered.adopted || recovered.selector !== selector || recovered.start !== id) continue;
+      if (!recovered.recovered || recovered.adopted || recovered.selector !== selector || recovered.start !== id || recovered.lock !== lock) continue;
       recovered.adopted = true;
       recovered.action = action;
       if (recovered.answered && !recovered.selecting && recovered.waiting === 0 && action !== null && !recovered.acted) {
@@ -323,10 +331,10 @@ export class ClientStore {
       return recovered;
     }
     const sub = this.nextSub++;
-    const subscription = this.newSubscription({ sub, selector, start: id, action });
+    const subscription = this.newSubscription({ sub, selector, start: id, action, lock });
     this.subscriptions.set(sub, subscription);
     this.markLoading(start);
-    if (this.open) this.send({ type: "subscribe", sub, selector, start: id });
+    if (this.open) this.send(lock === null ? { type: "subscribe", sub, selector, start: id } : { type: "subscribe", sub, selector, start: id, lock });
     return subscription;
   }
 
@@ -354,12 +362,15 @@ export class ClientStore {
    * follow. `progress.whole` says whether every member has arrived, `progress.arrived` and
    * `progress.total` how many of how many; the action runs when it is whole.
    */
-  newSubscription({ sub, selector, start, action, recovered = false }) {
+  newSubscription({ sub, selector, start, action, recovered = false, lock = null }) {
     const subscription = {
       sub, selector, start, members: new Set(), action, answered: false,
+      lock, // "write" for a locked subscription: what it asks for
       waiting: 0, // members announced whose records have not arrived
       selecting: false, // the server is still computing the selection: more members are to come
-      progress: this.world.observable({ whole: false, arrived: 0, total: 0 }),
+      // `locked`: whether the lock is had, observable; `refused`: why the server would not have
+      // the subscription ("locked": another client has something of it locked), or null.
+      progress: this.world.observable({ whole: false, arrived: 0, total: 0, locked: false, refused: null }),
       release: () => this.unsubscribe(sub),
     };
     if (recovered) subscription.recovered = true;
@@ -656,6 +667,9 @@ export class ClientStore {
     switch (message.type) {
       case "welcome": {
         this.open = true;
+        // Locks went with the old connection; the server says again what is locked.
+        for (const id of [...this.lockStates.keys()]) this.setLockState(id, null);
+        for (const subscription of this.subscriptions.values()) subscription.progress.locked = false;
         // Volatile objects are gone with the old connection (protocol section 12). This client's
         // own presence objects are made again, the same objects, in the new connection's list.
         const mine = this.connection === null ? [] : this.world.withoutRecording(() => [...this.connection.presence]).filter((object) => object instanceof this.Presence);
@@ -717,11 +731,13 @@ export class ClientStore {
         this.applyRecords(message.objects || [], message.stubs);
         this.setMembers(subscription, new Set(message.members));
         subscription.answered = true;
+        subscription.progress.locked = message.lock === "write";
         subscription.selecting = message.selecting === true;
         this.resuming.delete(message.sub);
         for (const id of message.reclaimed || []) this.drop(id);
         this.lastCommit = Math.max(this.lastCommit, message.commit);
         this.settleMembership();
+        if (this.lockStates.size > 0) this.settleLocks();
         return;
       }
       case "selected": {
@@ -730,11 +746,33 @@ export class ClientStore {
         if (subscription !== undefined) subscription.selecting = false;
         return;
       }
-      case "subscribeRefused":
+      case "locks":
+        for (const [id, state] of Object.entries(message.set || {})) this.setLockState(id, state);
+        for (const id of message.clear || []) this.setLockState(id, null);
+        return;
+      case "unlocked": {
+        // The server ended the lock (it was broken): the subscription goes on without it.
+        const subscription = this.subscriptions.get(message.sub);
+        if (subscription !== undefined) {
+          subscription.lock = null;
+          subscription.progress.locked = false;
+        }
+        return;
+      }
+      case "subscribeRefused": {
+        const refused = this.subscriptions.get(message.sub);
+        if (refused !== undefined) {
+          refused.progress.refused = message.reason || "refused";
+          // What it was to load from is not being loaded any longer, unless something else holds it.
+          const start = this.objects.get(refused.start);
+          const startSync = start === undefined ? undefined : this.syncOf(start);
+          if (startSync !== undefined && startSync.loaded === "loading" && !this.held.has(refused.start)) startSync.loaded = "unloaded";
+        }
         this.dropSubscription(message.sub);
         this.resuming.delete(message.sub);
         this.settleMembership();
         return;
+      }
       case "commit": {
         this.nameCreated(message.created);
         if (message.changes === undefined) {
@@ -758,6 +796,7 @@ export class ClientStore {
         if (message.tx !== undefined) this.confirmed(message);
         this.lastCommit = Math.max(this.lastCommit, message.commit);
         this.settleMembership();
+        if (this.lockStates.size > 0) this.settleLocks();
         return;
       }
       case "left":
@@ -847,7 +886,7 @@ export class ClientStore {
     const object = this.model.adopt(target);
     this.model.setIdentity(object, id);
     this.objects.set(id, object);
-    this.world.meta(object).sync = this.world.observable({ loaded: "unloaded", subscriptions: 0, gated: false, left: false });
+    this.world.meta(object).sync = this.world.observable({ loaded: "unloaded", subscriptions: 0, gated: false, locked: false, left: false });
     return object;
   }
 
@@ -1061,6 +1100,24 @@ export class ClientStore {
     for (const id of members) this.addMember(subscription, id);
   }
 
+  /** What the server says of the lock on an object this client holds: "mine", "other", or null for none. */
+  setLockState(id, state) {
+    if (state === null) this.lockStates.delete(id);
+    else this.lockStates.set(id, state);
+    const object = this.objects.get(id);
+    const sync = object === undefined ? undefined : this.syncOf(object);
+    if (sync !== undefined && sync.locked !== (state ?? false)) sync.locked = state ?? false;
+  }
+
+  /** The locks the server told of before their objects arrived, put in their metadata now. */
+  settleLocks() {
+    for (const [id, state] of this.lockStates) {
+      const object = this.objects.get(id);
+      const sync = object === undefined ? undefined : this.syncOf(object);
+      if (sync !== undefined && sync.locked !== state) sync.locked = state;
+    }
+  }
+
   /** A subscription ends: its members leave it. */
   dropSubscription(sub) {
     const subscription = this.subscriptions.get(sub);
@@ -1075,9 +1132,11 @@ export class ClientStore {
     this.stubClasses.set(id, this.model.classNameOf(object));
     if (Array.isArray(object)) object.splice(0, object.length);
     else for (const key of Object.keys(object)) delete object[key];
+    this.lockStates.delete(id);
     const sync = this.syncOf(object);
     if (sync) {
       sync.loaded = "unloaded";
+      if (sync.locked) sync.locked = false;
       if (this.pending.some((pending) => pending.fields.has(object) || pending.arrays.has(object))) sync.left = true;
     }
   }
@@ -1148,7 +1207,7 @@ export class ClientStore {
       this.held.add(id);
       this.unsettled.add(id);
       if (object instanceof this.Presence && !this.presence.includes(object)) this.presence.push(object);
-      if (this.syncOf(object) === undefined) this.world.meta(object).sync = this.world.observable({ loaded: "loaded", subscriptions: 0, gated: false, left: false });
+      if (this.syncOf(object) === undefined) this.world.meta(object).sync = this.world.observable({ loaded: "loaded", subscriptions: 0, gated: false, locked: false, left: false });
     }
     if (Object.keys(created).length > 0) for (const other of this.pending) other.message = resolveTemps(other.message, created);
   }

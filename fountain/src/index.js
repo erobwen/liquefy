@@ -36,6 +36,14 @@ export class AuthorizationError extends Error {
   }
 }
 
+/** A write to an object that another client has locked, or a lock that cannot be had (whitepaper 3.12). */
+export class LockedError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "LockedError";
+  }
+}
+
 /**
  * An error whose message a session's method means for the client: a failed call carries it
  * (protocol M3). Any other error is reported to the client without its message.
@@ -484,6 +492,11 @@ export class Fountain {
     this.unsentTimer = null;
     this.connections = new Set();
     this.views = new Set(); // every view not yet closed: released when the Fountain is
+    // Locked subscriptions (whitepaper 3.12): volatile, gone with their connections.
+    this.locks = new Map(); // object → the subscription that has it locked
+    this.lockWaiting = new Map(); // object → the locked subscriptions that hold it, and wait for its lock
+    this.lockNoted = new Set(); // the views to be told of locks that changed
+    this.lockListeners = new Map(); // view → what tells its client
     this.liveSessions = new Map(); // token hash → the session made for it, while it has connections
     this.actor = null; // the session whose user is acting, or null: the system, with full access
     this.sessions = new Map(); // user → the sessions that are signed in as that user
@@ -963,6 +976,7 @@ export class Fountain {
    *-----------------------------------------------------------------*/
 
   committed(change) {
+    this.tellLocks();
     // The splices of arrays, for transforming the positional splices of clients (protocol 7.3).
     if (change.commit !== null) {
       for (const event of change.events) {
@@ -1356,6 +1370,8 @@ export class Fountain {
   closeView(view) {
     if (view.closed) return;
     for (const subscription of [...view.subscriptions]) subscription.release();
+    this.lockListeners.delete(view);
+    this.lockNoted.delete(view);
     this.untrack(view, view.session);
     view.closed = true;
     this.views.delete(view);
@@ -1398,6 +1414,11 @@ export class Fountain {
 
   /** Objects joined and left the selection of one of a session's subscriptions. */
   selectionChanged(state, subscription, joined, left) {
+    // A locked subscription's lock follows its members (L3).
+    if (subscription.lock !== null) {
+      for (const object of joined) this.takeLock(subscription, object);
+      for (const object of left) this.dropLock(subscription, object);
+    }
     for (const object of joined) state.pendingMemberships.add(object);
     for (const object of left) state.pendingMemberships.add(object);
     if (joined.length > 0 || left.length > 0) this.touched.add(state);
@@ -1405,6 +1426,11 @@ export class Fountain {
       let holders = state.holders.get(object);
       if (holders === undefined) {
         state.holders.set(object, holders = new Set());
+        // Held from now on: if it is locked, the client is told.
+        if (this.locks.has(object)) {
+          (state.lockNotes ??= new Set()).add(object);
+          this.lockNoted.add(state);
+        }
         if (!state.outgoing.has(object)) this.track(state, object);
         if (state.pendingLeft.has(object)) {
           state.pendingLeft.delete(object); // held all along
@@ -1424,6 +1450,7 @@ export class Fountain {
       holders.delete(subscription);
       if (holders.size > 0) continue;
       state.holders.delete(object);
+      if (state.lockSent !== undefined) state.lockSent.delete(object); // a stub is not told of locks
       if (object === state.session) continue;
       this.untrack(state, object);
       if (state.pendingJoined.has(object)) {
@@ -1722,6 +1749,9 @@ export class Fountain {
     const session = this.actor;
     if (session === null) return;
     const refuse = (why) => { throw new AuthorizationError(why); };
+    // Locked by another client's subscription (whitepaper 3.12, L2).
+    const lock = this.locks.get(object);
+    if (lock !== undefined && lock.view !== session) throw new LockedError("The object is locked by another client.");
     if (!this.holds(session, object)) refuse("A client can write only to an object that it holds (user-model.md Z3).");
     if (!this.mayWrite(session, object, key, value)) {
       refuse("The user may not write " + (key === undefined ? "this object" : "\"" + String(key) + "\"") + " (user-model.md Z2).");
@@ -1792,6 +1822,10 @@ export class Fountain {
       root: start,
       handle: null,
       onSelected: null,
+      view: state,
+      lock: null, // "write" while the subscription has its members locked
+      locked: new Set(), // the objects it has locked
+      lockWaits: new Set(), // its members that another subscription has locked
       get selection() { return subscription.handle.selection; },
       get selected() { return subscription.handle === null || subscription.handle.selected !== false; },
       release: () => {
@@ -1799,6 +1833,7 @@ export class Fountain {
         state.subscriptions.delete(subscription);
         state.subs.delete(sub);
         subscription.handle.release();
+        this.endLock(subscription);
         this.queries.released(session, start); // a query that nothing holds any longer stops (queries.md Q8)
       },
     };
@@ -1820,7 +1855,159 @@ export class Fountain {
       state.subs.delete(sub);
       throw error;
     }
+    if (options.lock !== undefined && options.lock !== null) {
+      // All or nothing (L1): every member is free, or this view's already, and the user may
+      // write it. Otherwise there is no subscription.
+      let refusal = null;
+      if (options.lock !== "write") refusal = new Error("A subscription's lock is \"write\".");
+      else if (!subscription.selected) refusal = new Error("A locked subscription's selection is computed whole.");
+      else {
+        for (const object of subscription.selection) {
+          const holder = this.locks.get(object);
+          if (holder !== undefined && holder.view !== state) refusal = new LockedError("Something in the selection is locked by another client.");
+          else if (!this.isVolatileObject(object) && !this.mayWrite(state, object)) refusal = new AuthorizationError("A lock covers only what the user may write (whitepaper 3.12).");
+          if (refusal !== null) break;
+        }
+      }
+      if (refusal !== null) {
+        subscription.release();
+        throw refusal;
+      }
+      subscription.lock = "write";
+      for (const object of subscription.selection) this.takeLock(subscription, object);
+      this.tellLocks();
+    }
     return subscription;
+  }
+
+  /*------------------------------------------------------------------
+   *  Locked subscriptions (whitepaper section 3.12)
+   *-----------------------------------------------------------------*/
+
+  /** Whether an object is volatile: by its identity, or by its class while it is new and has none. */
+  isVolatileObject(object) {
+    const id = model.identityOf(object);
+    if (id !== undefined) return typeof(id) === "string" && id.startsWith("v");
+    const prototype = Object.getPrototypeOf(object);
+    return Boolean(prototype && prototype.constructor && prototype.constructor.volatile === true);
+  }
+
+  /** Who has an object locked: `{ session, sub }`, or null. */
+  lockOf(object) {
+    const holder = this.locks.get(object);
+    return holder === undefined ? null : { session: holder.view.session, sub: holder.sub };
+  }
+
+  /** A member of a locked subscription: locked by it, unless another has it, and then waited for (L3). */
+  takeLock(subscription, object) {
+    if (this.isVolatileObject(object)) return;
+    const holder = this.locks.get(object);
+    if (holder === subscription) return;
+    if (holder !== undefined) {
+      subscription.lockWaits.add(object);
+      if (!this.lockWaiting.has(object)) this.lockWaiting.set(object, new Set());
+      this.lockWaiting.get(object).add(subscription);
+      return;
+    }
+    this.locks.set(object, subscription);
+    subscription.locked.add(object);
+    this.noteLock(object);
+  }
+
+  /** An object is no longer a member of a locked subscription: its lock goes to one that waited for it, or ends. */
+  dropLock(subscription, object) {
+    const waiting = this.lockWaiting.get(object);
+    if (this.locks.get(object) !== subscription) {
+      subscription.lockWaits.delete(object);
+      if (waiting !== undefined) {
+        waiting.delete(subscription);
+        if (waiting.size === 0) this.lockWaiting.delete(object);
+      }
+      return;
+    }
+    subscription.locked.delete(object);
+    this.locks.delete(object);
+    if (waiting !== undefined) {
+      const [next] = waiting;
+      waiting.delete(next);
+      if (waiting.size === 0) this.lockWaiting.delete(object);
+      next.lockWaits.delete(object);
+      next.locked.add(object);
+      this.locks.set(object, next);
+    }
+    this.noteLock(object);
+  }
+
+  /** Ends a subscription's lock: everything it had locked is free, or another's. The subscription goes on. */
+  endLock(subscription) {
+    if (subscription.lock === null) return;
+    subscription.lock = null;
+    for (const object of [...subscription.locked, ...subscription.lockWaits]) this.dropLock(subscription, object);
+    this.tellLocks();
+  }
+
+  /**
+   * Breaks the lock on an object, for server code that must (an operator, a holder that does
+   * not answer): the whole lock of the subscription that has it ends, and its client is told.
+   * Returns whether there was one.
+   */
+  breakLock(object) {
+    const holder = this.locks.get(object);
+    if (holder === undefined) return false;
+    const listener = this.lockListeners.get(holder.view);
+    this.endLock(holder);
+    if (listener !== undefined) listener({ type: "unlocked", sub: holder.sub });
+    return true;
+  }
+
+  /** The lock on an object changed: every view that holds it is to be told. */
+  noteLock(object) {
+    for (const view of this.views) {
+      if (!view.holders.has(object)) continue;
+      (view.lockNotes ??= new Set()).add(object);
+      this.lockNoted.add(view);
+    }
+  }
+
+  /** Tells each client what changed of the locks on what it holds: its own, and others' (L4). */
+  tellLocks() {
+    if (this.lockNoted.size === 0) return;
+    const noted = [...this.lockNoted];
+    this.lockNoted.clear();
+    for (const view of noted) {
+      const sent = (view.lockSent ??= new Map());
+      const set = {};
+      const clear = [];
+      const later = []; // new in a transaction under way: told of when it is stored
+      for (const object of view.lockNotes) {
+        const id = model.identityOf(object);
+        if (id === undefined) {
+          if (view.holders.has(object)) later.push(object);
+          continue;
+        }
+        const holder = view.holders.has(object) ? this.locks.get(object) : undefined;
+        const value = holder === undefined ? null : holder.view === view ? "mine" : "other";
+        if ((sent.get(object) ?? null) === value) continue;
+        if (value === null) sent.delete(object);
+        else sent.set(object, value);
+        if (value === null) clear.push(id);
+        else set[id] = value;
+      }
+      view.lockNotes.clear();
+      if (later.length > 0) {
+        for (const object of later) view.lockNotes.add(object);
+        this.lockNoted.add(view);
+      }
+      const listener = this.lockListeners.get(view);
+      if (listener !== undefined && (clear.length > 0 || Object.keys(set).length > 0)) listener({ type: "locks", set, clear });
+    }
+  }
+
+  /** `listener(message)` is given what a view's client is to be told of locks. Returns a function that ends it. */
+  onLocks(target, listener) {
+    const view = viewOf(target);
+    this.lockListeners.set(view, listener);
+    return () => { if (this.lockListeners.get(view) === listener) this.lockListeners.delete(view); };
   }
 
   /**
@@ -1834,6 +2021,7 @@ export class Fountain {
       this.touched.delete(state);
       this.deliver(state, null, new Map());
     }
+    this.tellLocks();
     if (subscription.selected && subscription.onSelected !== null) {
       const onSelected = subscription.onSelected;
       subscription.onSelected = null;

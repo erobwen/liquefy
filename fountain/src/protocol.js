@@ -231,6 +231,8 @@ export class ServerConnection {
     this.view = fountain.openConnection(this, session);
     this.phase = "open";
     this.removeDeliveryListener = fountain.onDelivery(this.view, (delivery) => this.delivered(delivery));
+    // What changes of the locks on what the client holds (whitepaper 3.12).
+    fountain.onLocks(this.view, (locks) => { if (this.phase === "open") this.send(locks); });
     this.lastCommit = fountain.well.lastCommit;
     this.send({ type: "welcome", commit: this.lastCommit, session: model.identityOf(session), connection: model.identityOf(this.view.connection), methods: fountain.remoteMethods(session.constructor) });
     fountain.takeDeliveries(this.view); // the session, in a volatile message (protocol section 4.3)
@@ -411,15 +413,22 @@ export class ServerConnection {
     if (!fountain.mayRead(this.view, start)) return refuse("start");
     if (this.view.session.maySubscribe(message.selector, start) !== true) return refuse("selector");
 
+    const lock = message.lock === undefined || message.lock === null ? null : message.lock;
     this.answering = [];
     let subscription;
     let gathered;
     try {
-      // The client's options are its own (gated and send are not implemented here); none of
-      // them chooses how the server computes the selection.
       // Computed gradually, as delivered gradually, unless the client asks for it whole, or
-      // resumes (observation D11).
-      subscription = fountain.subscribe(this.view, start, message.selector, { sub, gradual: message.whole !== true && resume === null });
+      // resumes (observation D11), or locks it: a lock is had on all of it or not at all.
+      try {
+        subscription = fountain.subscribe(this.view, start, message.selector, { sub, lock, gradual: message.whole !== true && resume === null && lock === null });
+      } catch (error) {
+        if (lock === null || !error || (error.name !== "LockedError" && error.name !== "AuthorizationError")) throw error;
+        // The lock cannot be had (L1): there is no subscription, and nothing joined.
+        fountain.takeDeliveries(this.view);
+        this.answering = null;
+        return refuse(error.name === "LockedError" ? "locked" : "lock");
+      }
       // Whole when the client asks for it, and when it resumes: what it keeps is decided record
       // by record below, which needs them all. Otherwise a large selection arrives gradually.
       fountain.takeDeliveries(this.view, { whole: message.whole === true || resume !== null });
@@ -457,6 +466,7 @@ export class ServerConnection {
     }
     this.lastCommit = Math.max(this.lastCommit, fountain.well.lastCommit);
     const selection = { type: "selection", sub, commit: this.lastCommit, members, objects, stubs: this.newStubs(stubs) };
+    if (subscription.lock !== null) selection.lock = subscription.lock;
     // Members whose records come later, by class: the client makes them, not yet loaded (8.18).
     if (Object.keys(pending).length > 0) selection.pending = pending;
     // Still being computed: more members join in commit messages, and `selected` says when
@@ -471,6 +481,7 @@ export class ServerConnection {
     }
     this.send(selection);
     if (volatileObjects.length > 0) this.send({ type: "volatile", objects: volatileObjects, changes: [], left: [] });
+    fountain.tellLocks(); // what is locked of what joined
   }
 
   unsubscribe(message) {
@@ -485,6 +496,7 @@ export class ServerConnection {
       gathered = this.answering;
       this.answering = null;
     }
+    this.fountain.tellLocks();
     const ids = [];
     const volatileLeft = []; // presence objects at what left, sent after
     for (const delivery of gathered) {
@@ -515,6 +527,7 @@ export class ServerConnection {
     const context = { held, commit: typeof(resume.commit) === "number" ? resume.commit : -1 };
     // What the client knew as stubs it may still name, as far as it knows them; the server
     // tells it again what it needs.
+    // A locked subscription is taken up with its lock, if that is still to be had (L5).
     const subscriptions = Array.isArray(resume.subscriptions) ? resume.subscriptions : [];
     for (const subscription of subscriptions) this.subscribe({ type: "subscribe", ...subscription }, context);
     if (this.reclaimed !== null && this.reclaimed.length > 0) {

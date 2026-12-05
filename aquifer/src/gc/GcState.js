@@ -395,7 +395,7 @@ export class GcState {
   /** Deletes an object's records: the reclaim of one object outside a suspended cluster. */
   deleteObject(id) {
     const meta = this.meta(id);
-    if (this.treeChildren(id).length > 0) throw new Error(`Deleting ${id}, which has tree children`);
+    if (this.hasTreeChildren(id)) throw new Error(`Deleting ${id}, which has tree children`);
     this.contribute(meta.region, meta, -1);
     if (meta.treeParent !== null) {
       this.countTreeEdge(this.regionOf(meta.treeParent), meta.region, -1);
@@ -435,8 +435,16 @@ export class GcState {
     return meta.cohort === null && this.suspensionOf(meta.region) !== null;
   }
 
-  treeChildren(parent) {
-    return this.tx.keys(treePrefix(parent)).map((key) => key.slice(treePrefix(parent).length));
+  /** An object's tree children: all of them, or with `limit`, at most that many, the first by id. */
+  treeChildren(parent, limit = Infinity) {
+    const prefix = treePrefix(parent);
+    const keys = limit === Infinity ? this.tx.keys(prefix) : this.tx.keysBetween(prefix, prefix + "￿", limit);
+    return keys.map((key) => key.slice(prefix.length));
+  }
+
+  /** Whether an object has a tree child: one key read, however many it has. */
+  hasTreeChildren(parent) {
+    return this.tx.first(treePrefix(parent)) !== undefined;
   }
 
   markShared(id) {
@@ -1233,7 +1241,7 @@ export class GcState {
     this.clearDeferral(id);
     this.updateMeta(id, { treeParent: null, cohort: root });
     this.tx.put(memberKey(root, id), true);
-    if (this.treeChildren(id).length > 0) this.push(root, "mark", id);
+    if (this.hasTreeChildren(id)) this.push(root, "mark", id);
     this.push(root, "check", id);
   }
 
@@ -1259,7 +1267,7 @@ export class GcState {
     // children are all implicit members of the cluster, none of them stable, so none of them
     // can be the would-be parent.
     if (suspended !== null && suspended.marked) return true;
-    return this.treeChildren(id).length === 0;
+    return !this.hasTreeChildren(id);
   }
 
   /**
@@ -1400,7 +1408,7 @@ export class GcState {
     for (const familyId of this.cohortFamily(this.findCohort(this.meta(id).cohort))) {
       for (const key of this.tx.keys(memberPrefix(familyId))) {
         const member = key.slice(memberPrefix(familyId).length);
-        if (member === id || this.treeChildren(member).length === 0) continue;
+        if (member === id || !this.hasTreeChildren(member)) continue;
         if (this.isInside(this.regionOf(member), cluster)) return false;
       }
     }
@@ -1467,7 +1475,7 @@ export class GcState {
     for (const id of this.regionMembers(next)) {
       const meta = this.meta(id);
       if (meta.cohort !== null) {
-        if (this.findCohort(meta.cohort) === root && this.treeChildren(id).length > 0) {
+        if (this.findCohort(meta.cohort) === root && this.hasTreeChildren(id)) {
           this.push(root, "mark", id);
           this.push(root, "check", id);
         }

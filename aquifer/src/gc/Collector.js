@@ -470,9 +470,10 @@ export class Collector {
       }
     }
 
-    // At most a step's budget of children at a time: an object with more comes back.
-    const children = gc.treeChildren(id);
+    // At most a step's budget of children at a time: an object with more comes back. No more
+    // of them are read than that, and one to know that there are more.
     const budget = gc.options.stepBudget;
+    const children = gc.treeChildren(id, budget + 1);
     this.detach(gc, children.slice(0, budget).map((child) => [id, child]), cohortId);
     if (children.length > budget) gc.push(gc.findCohort(cohortId), "mark", id);
   }

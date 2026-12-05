@@ -893,10 +893,49 @@ export class Fountain {
     return this.state.applied.get(tx)[0] || null;
   }
 
+  /**
+   * The commit of an applied transaction. Its record is stored in the transaction itself (O1),
+   * so it is the commit that last changed the record; a record of a refusal, and one written by
+   * earlier code, says it.
+   */
+  appliedCommit(applied) {
+    if (applied.commit !== null && applied.commit !== undefined) return applied.commit;
+    return this.well.db.lastChanged(model.identityOf(applied)) ?? this.well.lastCommit;
+  }
+
   /** The identity given to an object a client made, by its temporary identity, or null (W2). */
   tempIdentity(client, temp) {
     const entry = this.state.temps.get([client, temp])[0];
-    return entry === undefined ? null : entry.id;
+    return entry === undefined || entry.id === null ? null : entry.id;
+  }
+
+  /**
+   * Records a client's transaction as applied, inside it (O1): the record is stored with what
+   * the transaction wrote, or not at all, so that a transaction sent again after a crash is
+   * never applied twice. Called inside the transaction's `atomic`, as the system. The
+   * identities of what the client made exist only when the transaction is stored, and are
+   * filled in then (Deepwell's `whenStoring`); the commit is the one that stores the record.
+   */
+  recordApplying(tx, client, created) {
+    const applied = new AppliedTransaction(tx, client, null, Object.freeze({}), null);
+    this.state.applied.add(applied);
+    const entries = [];
+    for (const [temp, object] of created) {
+      const entry = new TempIdentity(client, temp, null);
+      this.state.temps.add(entry);
+      entries.push([entry, temp, object]);
+    }
+    if (entries.length === 0) return;
+    this.well.whenStoring((identityOf) => {
+      const ids = {};
+      for (const [entry, temp, object] of entries) {
+        const id = identityOf(object);
+        if (id === undefined) continue; // made, and referred to by nothing: it stays the client's
+        ids[temp] = id;
+        this.well.setUnobserved(entry, "id", id);
+      }
+      this.well.setUnobserved(applied, "created", Object.freeze(ids));
+    });
   }
 
   /** The arrays that refused transactions of a client spliced (protocol section 7.3). */
@@ -905,7 +944,7 @@ export class Fountain {
     return this.refused.get(client);
   }
 
-  /** Records a transaction in the table of applied transactions, as the system. */
+  /** Records a refused transaction in the table of applied transactions, as the system: it wrote nothing. */
   recordApplied(tx, client, commit, ids, created, refused) {
     const freeze = (value) => JSON.parse(JSON.stringify(value), (key, item) => (item !== null && typeof(item) === "object" ? Object.freeze(item) : item));
     this.well.atomic(() => {

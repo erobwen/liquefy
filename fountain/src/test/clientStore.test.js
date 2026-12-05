@@ -288,6 +288,40 @@ describe("the client store: reconnecting", function () {
   });
 });
 
+describe("the client store: releasing a subscription while away", function () {
+
+  it("ends it at once, and does not take it up when the connection is back", async function () {
+    const world = started();
+    stocked(world);
+    const alice = await member(world, "alice", "a");
+    const [subscription] = [...alice.store.subscriptions.values()];
+    const card = alice.board.cards[0];
+    assert.equal(alice.store.world.meta(card).sync.loaded, "loaded");
+    cut(alice.channel);
+    subscription.release();
+    assert.equal(alice.store.subscriptions.size, 0, "the subscription is gone");
+    assert.equal(alice.store.world.meta(card).sync.loaded, "unloaded", "and what it held is a stub");
+    const channel = link(world, alice.store);
+    pump([channel]);
+    assert.equal(world.fountain.subscriptionsOf(channel.connection).length, 0, "the server has none for it");
+    assert.deepEqual(alice.store.view(), world.fountain.clientView(channel.connection));
+  });
+
+  it("tells the server when hello had gone out with it already", async function () {
+    const world = started();
+    stocked(world);
+    const alice = await member(world, "alice", "a");
+    const [subscription] = [...alice.store.subscriptions.values()];
+    cut(alice.channel);
+    const channel = link(world, alice.store); // hello is on its way, with the subscription
+    subscription.release();
+    pump([channel]);
+    assert.equal(alice.store.subscriptions.size, 0);
+    assert.equal(world.fountain.subscriptionsOf(channel.connection).length, 0, "the server let it go");
+    assert.deepEqual(alice.store.view(), world.fountain.clientView(channel.connection));
+  });
+});
+
 describe("the client store: the simulator", function () {
 
   // Seeds 64 and 65 deliver every selection gradually, a record at a time, with the server's

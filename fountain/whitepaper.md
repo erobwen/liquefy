@@ -1491,7 +1491,7 @@ The security condition is the one that sharing selections could not meet in gene
 
 ## 8.14 Reconnecting, and applying a transaction once
 
-*Status: decided; specified in the protocol.*
+*Status: decided; specified in the protocol, and built. The record that a transaction was applied is stored in the transaction itself. Open: for how long the records are kept; nothing removes them yet.*
 
 **Once only.** If a connection is lost after a client has sent a transaction and before the confirmation has arrived, the client cannot know whether the server applied it. Sending it again would apply it twice, which for an insertion into a list is a visible error. Each client transaction therefore carries an identity, and the server remembers, for a while, which it has applied, and answers a repeated one with the confirmation it gave the first time.
 

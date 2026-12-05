@@ -181,7 +181,7 @@ export function applyTransaction(connection, message) {
   const before = fountain.appliedTransaction(tx);
   if (before !== null) {
     if (before.refused !== null) connection.send({ type: "refused", tx, reason: before.refused.reason, at: before.refused.at, current: [] });
-    else connection.send({ type: "commit", commit: before.commit, tx, created: { ...before.created } });
+    else connection.send({ type: "commit", commit: fountain.appliedCommit(before), tx, created: { ...before.created } });
     return;
   }
 
@@ -215,6 +215,9 @@ export function applyTransaction(connection, message) {
   connection.currentTx = { tx, client, created, written, answered: false };
   const commitBefore = well.lastCommit;
   try {
+    // One transaction, made whole or not at all, for the client's writes and for the record that
+    // they were applied (O1): a crash leaves both or neither.
+    well.atomic(() => {
     fountain.applyAs(view, client, () => {
       // The objects the client made, empty first, so that they can refer to each other.
       const creates = Array.isArray(message.create) ? message.create : [];
@@ -296,6 +299,8 @@ export function applyTransaction(connection, message) {
         }
       }
     });
+    fountain.recordApplying(tx, client, created);
+    });
   } catch (error) {
     connection.currentTx = null;
     const reason = reasonOf(error);
@@ -322,7 +327,6 @@ export function applyTransaction(connection, message) {
   connection.currentTx = null;
   const ids = createdIds(created);
   const commit = well.lastCommit !== commitBefore ? well.lastCommit : null;
-  fountain.recordApplied(tx, client, commit === null ? well.lastCommit : commit, ids, created, null);
   if (!answer.answered) {
     // Nothing the client holds changed in a way it was sent: the short answer.
     if (commit !== null) connection.send({ type: "commit", commit, tx, created: ids, changes: [], objects: [], stubs: {}, joined: {}, left: {} });

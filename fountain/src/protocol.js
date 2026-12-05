@@ -374,7 +374,9 @@ export class ServerConnection {
     if (volatileObjects.length > 0 || volatileChanges.length > 0 || volatileLeft.length > 0) {
       const message = { type: "volatile", objects: volatileObjects, changes: volatileChanges, left: volatileLeft };
       if (storedObjects.length === 0 && storedChanges.length === 0) message.stubs = stubs;
-      if (tx !== null && !tx.answered && delivery.commit === null) {
+      // The client's own transaction, when all it wrote that it is sent is volatile: answered here.
+      // (Its commit stores the record that it was applied, whatever else it stored.)
+      if (tx !== null && !tx.answered) {
         message.tx = tx.tx;
         message.created = createdIds(tx.created);
         tx.answered = true;

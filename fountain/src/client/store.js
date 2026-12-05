@@ -172,6 +172,7 @@ export class ClientStore {
     this.open = false;
     this.closedWith = null;
     this.resuming = new Set();
+    this.releasedMeanwhile = new Set(); // subscriptions released after hello went out with them, before welcome
     this.errors = []; // what could not be applied, such as an unknown class (data model C4)
     this.refusals = []; // { tx, reason, at }: the client's refused transactions
     this.removeTransactionEndListener = this.world.onTransactionEnd(() => this.transactionEnded());
@@ -283,6 +284,7 @@ export class ClientStore {
   connect(send) {
     this.send = send;
     this.open = false;
+    this.releasedMeanwhile.clear();
     this.closedWith = null;
     const hello = { type: "hello", protocol: PROTOCOL, code: this.code, classes: this.signature(), client: this.client };
     if (this.token !== null) hello.token = this.token;
@@ -300,6 +302,7 @@ export class ClientStore {
   disconnected() {
     this.send = null;
     this.open = false;
+    this.releasedMeanwhile.clear();
     for (const call of this.calls.values()) call.reject(new Error("The connection was lost."));
     this.calls.clear();
   }
@@ -327,8 +330,22 @@ export class ClientStore {
     return subscription;
   }
 
+  /**
+   * Ends a subscription. Connected, the server is told, and its answer says what left. Not
+   * connected, nothing would answer: the subscription ends here at once, and is not taken up
+   * when the connection is back. If hello has gone out with it already, the server takes it up
+   * all the same, and is told once it has welcomed.
+   */
   unsubscribe(sub) {
-    if (this.open) this.send({ type: "unsubscribe", sub });
+    if (this.open) {
+      this.send({ type: "unsubscribe", sub });
+      return;
+    }
+    if (!this.subscriptions.has(sub)) return;
+    this.dropSubscription(sub);
+    this.resuming.delete(sub);
+    this.settleMembership();
+    if (this.send !== null) this.releasedMeanwhile.add(sub);
   }
 
   /**
@@ -675,6 +692,8 @@ export class ClientStore {
         // Pending transactions are sent again, in order; the server takes up the resumed
         // subscriptions first, since they came with hello (protocol section 11.1).
         for (const pending of this.pending) this.send(pending.message);
+        for (const sub of this.releasedMeanwhile) this.send({ type: "unsubscribe", sub });
+        this.releasedMeanwhile.clear();
         return;
       }
       case "reload":

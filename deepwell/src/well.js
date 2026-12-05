@@ -123,6 +123,7 @@ export class Well {
     this.inRule = 0; // a rule is running: a reference to what is not in memory reads as a stub
     this.pendingSettles = new Set(); // selections to settle at the end of the transaction under way
     this.flushSteps = []; // what is computed again at the end of each transaction, after the indexes (addFlushStep)
+    this.storingHooks = []; // run as the transaction under way is stored (whenStoring)
     this.ruleTables = new Map(); // rules → Map(object → its application), shared by the loads using them
     this.growing = new Set(); // loads whose selections grow a slice at a time (design section 3.7)
     this.growTimer = null;
@@ -564,15 +565,18 @@ export class Well {
     }
 
     if (this.changed.size === 0) {
+      this.storingHooks = [];
       this.writePins();
       return;
     }
     const changed = [...this.changed];
     const events = this.events;
     const noted = this.noted;
+    const storingHooks = this.storingHooks;
     this.changed = new Set();
     this.noted = new Set();
     this.events = [];
+    this.storingHooks = [];
 
     // What becomes shared: local synchronized objects reachable from what changed. Those that
     // stored objects reach are stored; those that only volatile objects reach become volatile.
@@ -632,6 +636,7 @@ export class Well {
         return id;
       };
       const identityOf = (object) => this.model.identityOf(object) ?? newIds.get(object);
+      for (const hook of storingHooks) hook(identityOf);
       for (const object of created) tx.replace(newIds.get(object), this.encode(object, identify, identityOf));
       for (const object of storedChanged) {
         if (!this.isStored(object)) continue;
@@ -737,7 +742,24 @@ export class Well {
    * before it, from the old values that its events carry (design section 4), so that what is in
    * memory is what is stored. The writes that undo it are not recorded.
    */
+  /**
+   * Runs `hook(identityOf)` as the transaction under way is stored: when every object it makes
+   * has its identity, and before any record is encoded. It is for a field that names what the
+   * transaction made by the identities it is given, which do not exist before: the hook sets
+   * such a field with `setUnobserved`. It runs once; a transaction that is rolled back, or
+   * stores nothing, forgets it.
+   */
+  whenStoring(hook) {
+    this.storingHooks.push(hook);
+  }
+
+  /** Sets a field of an object without an event: what a hook of `whenStoring` sets, as the object is encoded. */
+  setUnobserved(object, key, value) {
+    this.world.innerMeta(object).target[key] = value;
+  }
+
   rollBack(events, journal = []) {
+    this.storingHooks = [];
     this.loading++;
     this.indexes.state.maintaining++; // the nodes of an index are among what is returned
     try {

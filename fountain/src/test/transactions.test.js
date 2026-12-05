@@ -283,6 +283,31 @@ describe("client writes: once only", function () {
     assert.deepEqual(alice.client.objects.get(id(board.tags)).$elements, [...board.tags]);
   });
 
+  it("stores the record that a transaction was applied with the transaction: one commit for both (O1)", function () {
+    const world = started();
+    const { board } = stocked(world);
+    const alice = member(world, "alice", "a");
+    const before = world.well.lastCommit;
+    const tx = alice.client.transaction((t) => {
+      const card = t.create({ $class: "TxCard", $version: 0, owner: null, text: "new", isPublic: true, count: 0 });
+      t.insert(id(board.cards), [card], { at: 99 });
+    });
+    alice.channel.connection.receive(alice.channel.toServer.shift());
+    // A crash here loses nothing of the two, or both: they are one commit.
+    assert.equal(world.well.lastCommit, before + 1, "the writes and the record are one commit");
+    const applied = world.fountain.appliedTransaction(tx);
+    assert.ok(applied, "the record is there");
+    assert.equal(world.fountain.appliedCommit(applied), before + 1);
+    const made = board.cards[board.cards.length - 1];
+    assert.deepEqual(Object.values(applied.created), [id(made)], "with the identity the new card was given");
+    cut(alice.channel);
+    const again = link(world, alice.client);
+    pump([again]);
+    assert.equal(world.well.lastCommit, before + 1, "sent again, it writes nothing");
+    assert.equal(board.cards.filter((card) => card.text === "new").length, 1);
+    assert.ok(answered(alice.client));
+  });
+
   it("remembers what it applied across a restart", function () {
     let world = started();
     const { board } = stocked(world);

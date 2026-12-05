@@ -459,7 +459,7 @@ export function runRehomeTask(gc, cluster) {
 /**
  * Moves the internal subtrees of the objects of `region` whose tree parent is in region
  * `source`: into `source` if they fit, else into a small region that hangs only from
- * `source`, else into a new region next to it.
+ * `source`, else into a new region next to it, which `source` remembers (`sibling`).
  */
 function rehomeObjects(gc, region, source) {
   const loaded = loadRegion(gc, region);
@@ -486,7 +486,14 @@ function rehomeObjects(gc, region, source) {
   else {
     // A sibling: a region in the same container that hangs only from `source`, with room
     // (judged by its object count, to avoid reading it).
-    for (const [candidate] of gc.treeExits(source).slice(0, 8)) {
+    // The region made for `source` the last time comes first: where what hangs from `source`
+    // arrives a little at a time from many regions, as when an index adopts the paragraphs of a
+    // cut document, the first eight regions it has tree edges to are the ones they come from,
+    // and without this each arrival got a region of its own.
+    const remembered = gc.cluster(source).sibling;
+    const candidates = gc.treeExits(source).slice(0, 8).map(([candidate]) => candidate);
+    if (remembered && gc.regionExists(remembered)) candidates.unshift(remembered);
+    for (const candidate of candidates) {
       const record = gc.cluster(candidate);
       if (candidate === region || record.container !== sourceContainer || !canReceive(gc, candidate)) continue;
       if (gc.treeEntries(candidate).length !== 1 || record.objects + moved.size > cap / 3) continue;
@@ -494,7 +501,10 @@ function rehomeObjects(gc, region, source) {
       break;
     }
   }
-  if (to === null) to = gc.newCluster(0, sourceContainer);
+  if (to === null) {
+    to = gc.newCluster(0, sourceContainer);
+    gc.patchCluster(source, { sibling: to });
+  }
   moveObjects(gc, loaded, moved, to, region);
   return true;
 }

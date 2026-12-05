@@ -43,12 +43,13 @@
  * holds level k-1 clusters. Every level-0 region has a chain of containers of the same length,
  * ending at a top-level cluster. A cluster record is
  *   { id, level, container, objects, deferred, explicit: { cohortId: n }, weight, flags,
- *     suspended, checked, materializedIn, expanding, pinned }
+ *     suspended, checked, materializedIn, expanding, pinned, sibling }
  * where objects, deferred and explicit count the objects anywhere inside it (aggregated
  * counters, §6.8): all objects, deferred ones, and explicitly unstable ones per cohort id.
  * A level-0 region also keeps its weight: its objects plus their outgoing strong edges (§6.1).
  * `flags` is the number of entry flags on the cluster. `pinned` marks a region made for one
- * heavily referenced object (§14). `checked` says how far the check of a suspended cluster
+ * heavily referenced object (§14). `sibling` is the region last made to take what is re-homed to this one and does not fit in it
+ * (regions.js). `checked` says how far the check of a suspended cluster
  * has come, when it takes several steps (Collector.checkRegion).
  *
  * State of an object (§7.1):

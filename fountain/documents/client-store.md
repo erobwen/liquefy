@@ -29,6 +29,10 @@ store.subscribe(store.session.home, "notebook", () => {
 
 `store.subscribe(start, selector, options, action)` returns the subscription: `release()`, and `progress`, an observable record with `whole`, `arrived`, `total`, `locked` and `refused` (the reason, when the server refused it). The options and the action may each be left out. `{ lock: "write" }` asks for a locked subscription (whitepaper section 3.12): while it is held, no other client writes to what it selects, and `store.world.meta(object).sync.locked` says `"mine"`, `"other"` or `false` of every object the store holds.
 
+`{ gated: true }` asks for a gated subscription (whitepaper section 3.10): a write to what it holds is applied only if the server still has the value the write replaced. A transaction refused for that keeps its writes here, and `store.world.meta(object, field).outOfSync` is true of each field that differs from the server's, with the server's value in `.saved`; `meta(object).sync.outOfSync` says it of an object or an array, `subscription.progress.outOfSync` counts them, and `store.outOfSync(subscription)` lists them. `store.pull(object, field)` takes the server's value, and `store.force(object, field)` writes the local one over it; both take an object alone, or a subscription, for everything out of sync in it (`subscription.pull()`, `subscription.force()`).
+
+`{ send: "explicit" }` makes the subscription a draft, which is gated: writes to what it holds stay here, with `meta(object, field).draft` true and `subscription.progress.unsent`, until `subscription.send()` sends them as one transaction. It returns false, and sends nothing, while something in the draft is out of sync.
+
 Any transport that carries JSON messages in order will do: `store.connect(send)`, `store.receive(message)` and `store.disconnected()` are what [the WebSocket transport](websocket.md) calls.
 
 The store makes its own Cascade world, `store.world`, or uses one it is given, `createClientStore({ world })`: cascade.component's, so that components observe its objects (one store to a world). A world of its own is a new one each time (cascade.reactive's `newWorld`), which nothing else keeps, so that a store is gone when nothing refers to it; `store.close()` ends a store on a world it was given, which lives on. It has its own data model; classes extend `store.Synchronized`, and are registered on the store under the names the server registers them by. It depends on cascade.reactive and Deepwell's data model only, and uses nothing of Node: it runs in a browser.
@@ -98,7 +102,7 @@ Across a reload, with new code, the store keeps its subscriptions and pending tr
 
 # 7. Not done
 
-- **Gated subscriptions** (protocol sections 7.5 and 3.10): `was`, `outOfSync`, `pull` and `force`.
+- **Of gated subscriptions:** a gated object that leaves a selection with local changes keeps none of them, and a draft is not kept by `saveState`.
 - **Reading a field of a stub** is not reported (data model S3).
 - **A client-side repeater that writes a shared object** is not reported in development (protocol W1); its writes are sent.
 - **A call's arguments** refer only to objects the server has named (protocol section 9, `create`).

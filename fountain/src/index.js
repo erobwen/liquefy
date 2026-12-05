@@ -951,10 +951,25 @@ export class Fountain {
     });
   }
 
-  /** The arrays that refused transactions of a client spliced (protocol section 7.3). */
-  refusedArrays(client) {
-    if (!this.refused.has(client)) this.refused.set(client, new Set());
-    return this.refused.get(client);
+  /**
+   * A transaction of a client was refused: the arrays it spliced by position are remembered,
+   * with which of the client's refusals it was (protocol section 7.3).
+   */
+  noteRefused(client, arrays) {
+    let refused = this.refused.get(client);
+    if (refused === undefined) this.refused.set(client, refused = { count: 0, arrays: new Map() });
+    refused.count++;
+    for (const id of arrays) refused.arrays.set(id, refused.count);
+  }
+
+  /**
+   * Whether a refused transaction of a client spliced an array, in a refusal the client did not
+   * know of when it wrote: `seen` is how many of its refusals it had been told of. The positions
+   * of such a splice cannot be trusted. One written knowing of the refusal can.
+   */
+  refusedSince(client, id, seen) {
+    const refused = this.refused.get(client);
+    return refused !== undefined && (refused.arrays.get(id) ?? 0) > seen;
   }
 
   /** Records a refused transaction in the table of applied transactions, as the system: it wrote nothing. */

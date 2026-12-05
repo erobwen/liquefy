@@ -385,7 +385,15 @@ For an array in a gated subscription, a change is applied only if no other clien
 
 **G3. Resolving.** `pull(object, field)` sets the local value to the saved value, clears `outOfSync`, and drops the field from writes not yet sent. `force(object, field)` writes the local value again in a new transaction, with the saved value as its `was`. Both can be applied to an object or a subscription at once.
 
-**Drafts.** With `send: "explicit"`, the client store does not send transactions at the end of Cascade transactions. It accumulates writes, coalesced, until the application calls `send(subscription)`, and then sends them as one transaction, whose `was` holds the saved values. Until then, they are local values, and incoming changes to them are held (G2).
+**As built.** The server checks what a write carries: a field named in `was`, and an array change marked `"gated": true`, which the client sets for the arrays of gated subscriptions. It compares encoded values, with the keys of plain objects in order. The check goes through the whole transaction, so that `at` names the first write that failed, and `current` has every field the transaction wrote and every array it changed.
+
+A transaction says how many of its client's refusals the client knew of when it wrote, in `refusals` (absent for none). The rule of section 7.3, that a positional splice is refused after an earlier one of the same array was, holds for the transactions written before the client knew: one that says it knew is taken. Without this a client could never change such an array by position again, and so never force it.
+
+On the client, a transaction refused as gated is kept, not sent: its writes stay as local values, each field that differs from the server's is `outOfSync`, and so is each array. Later writes to a field that is out of sync join what is kept. `force` sends a field in a new transaction whose `was` is the saved value; an array is forced whole, as one change that replaces what the server has with what the client has.
+
+*Verified:* `gated.test.js`: two clients, one gated, with the other's commit held back while the first writes. No simulator writes gated yet.
+
+**Drafts.** With `send: "explicit"`, the client store does not send transactions at the end of Cascade transactions. It accumulates writes, coalesced, until the application calls `send(subscription)`, and then sends them as one transaction, whose `was` holds the saved values. Until then, they are local values, and incoming changes to them are held (G2). As built: `send` sends nothing, and says so, while something in the draft is out of sync; `force` in a draft clears the mark, and the field goes with the draft. A draft that is refused returns to the draft, under what was written since. A draft is not sent when the client connects again, and is not kept across a reload.
 
 ---
 

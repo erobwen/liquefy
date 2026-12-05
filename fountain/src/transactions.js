@@ -105,6 +105,18 @@ export class SpliceHistory {
   }
 
   /**
+   * Whether anyone but a client has changed an array since `base`, as far as is known: what is
+   * not known counts as changed (protocol G1).
+   */
+  changedByOthers(id, lastChanged, client, base) {
+    if (lastChanged === undefined || lastChanged <= base) return false;
+    const history = this.arrays.get(id);
+    const completeFrom = history === undefined ? this.startCommit : history.completeFrom;
+    if (base < completeFrom) return true;
+    return (history ? history.entries : []).some((entry) => entry.commit > base && entry.client !== client);
+  }
+
+  /**
    * A client's splice, made with the array as of `base`, moved past every splice committed to
    * the array since then by others. Refused if what happened since is not known.
    */
@@ -151,6 +163,13 @@ export function resolveTemps(encoded, created) {
   return result;
 }
 
+/** A value's JSON, with the keys of its objects in order: for comparing two encoded values. */
+function stable(value) {
+  return JSON.stringify(value, (key, item) => (item !== null && typeof(item) === "object" && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map((name) => [name, item[name]]))
+    : item));
+}
+
 /** Why a write failed, as the protocol's reason. */
 function reasonOf(error) {
   if (error instanceof Refusal) return error.reason;
@@ -189,7 +208,11 @@ export function applyTransaction(connection, message) {
   const base = typeof(message.base) === "number" ? message.base : 0;
   const created = new Map(); // temporary identity → object
   const written = new Map(); // identity → Map(field → encoded value as written, or ABSENT)
-  const arrays = new Set(); // identities of the arrays the transaction spliced
+  const arrays = new Set(); // identities of the arrays the transaction spliced by position
+  const changedArrays = new Set(); // identities of every array it changed
+  const gatedArrays = new Set(); // the arrays whose gate was checked
+  const seenRefusals = typeof(message.refusals) === "number" ? message.refusals : 0; // how many of its refusals the client knew of
+  let gatedAt = null; // the first write whose gated check failed (G1)
   let at = null;
 
   const resolveTemp = (temp) => {
@@ -211,6 +234,26 @@ export function applyTransaction(connection, message) {
   const note = (id, field, value) => {
     if (!written.has(id)) written.set(id, new Map());
     written.get(id).set(field, value);
+  };
+  // The gated check (G1): the field holds the value its writer saw, compared as encoded values.
+  // The values are compared whatever follows, so that the refusal names the first that failed.
+  const wasOf = (encoded) => {
+    if (encoded === null || typeof(encoded) !== "object") return encoded;
+    if (Array.isArray(encoded)) return encoded.map(wasOf);
+    const keys = Object.keys(encoded);
+    if (keys.length === 1 && keys[0] === "$temp") {
+      const made = created.has(encoded.$temp) ? null : fountain.tempIdentity(client, String(encoded.$temp));
+      return { $ref: made === null ? " " : made };
+    }
+    const result = {};
+    for (const key of keys) result[key] = wasOf(encoded[key]);
+    return result;
+  };
+  const gate = (target, write, key) => {
+    if (gatedAt !== null || write.was === null || typeof(write.was) !== "object" || !Object.prototype.hasOwnProperty.call(write.was, key)) return;
+    const value = target[unescapeKey(key)];
+    const current = value === undefined ? ABSENT : model.encodeValue(value, { identify: (object) => model.identityOf(object) ?? " " });
+    if (stable(current) !== stable(wasOf(write.was[key]))) gatedAt = at;
   };
 
   connection.currentTx = { tx, client, created, written, answered: false };
@@ -263,6 +306,7 @@ export function applyTransaction(connection, message) {
         if (write.set) {
           for (const [key, value] of Object.entries(write.set)) {
             at = { id, field: unescapeKey(key) };
+            gate(target, write, key);
             target[unescapeKey(key)] = decode(value);
             note(id, key, value);
           }
@@ -270,14 +314,21 @@ export function applyTransaction(connection, message) {
         if (write.delete) {
           for (const key of write.delete) {
             at = { id, field: unescapeKey(key) };
+            gate(target, write, key);
             delete target[unescapeKey(key)];
             note(id, key, ABSENT);
           }
         }
         if (write.insert || write.remove || write.splice) {
           if (!Array.isArray(target)) throw new Refusal("value", at, "An array change to an object that is not an array.");
+          changedArrays.add(id);
+          // A gated array: refused if anyone else has changed it since the transaction's base (G1).
+          if (write.gated === true && !gatedArrays.has(id)) {
+            gatedArrays.add(id);
+            if (gatedAt === null && fountain.spliceHistory.changedByOthers(id, well.db.lastChanged(id), client, base)) gatedAt = at;
+          }
           if (write.splice) {
-            if (fountain.refusedArrays(client).has(id)) throw new Refusal("missing", at, "An earlier transaction that changed this array was refused.");
+            if (fountain.refusedSince(client, id, seenRefusals)) throw new Refusal("missing", at, "An earlier transaction that changed this array was refused.");
             arrays.add(id);
             const items = (write.splice.insert || []).map(decode);
             const moved = fountain.spliceHistory.transform(id, well.db.lastChanged(id), client, base, { at: write.splice.at, remove: write.splice.remove, insert: items.length });
@@ -299,15 +350,19 @@ export function applyTransaction(connection, message) {
           }
         }
       }
+      if (gatedAt !== null) {
+        at = gatedAt;
+        throw new Refusal("gated", gatedAt, "A field no longer holds the value its writer saw (whitepaper 3.10).");
+      }
     });
     fountain.recordApplying(tx, client, created);
     });
   } catch (error) {
     connection.currentTx = null;
     const reason = reasonOf(error);
-    for (const id of arrays) fountain.refusedArrays(client).add(id);
+    fountain.noteRefused(client, arrays);
     fountain.recordApplied(tx, client, null, {}, null, { reason, at });
-    connection.send({ type: "refused", tx, reason, at, current: currentValues(connection, written, arrays) });
+    connection.send({ type: "refused", tx, reason, at, current: currentValues(connection, written, changedArrays) });
     return;
   }
 

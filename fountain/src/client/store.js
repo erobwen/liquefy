@@ -89,6 +89,69 @@ function resolveTemps(encoded, created) {
   return result;
 }
 
+/** The key of an array's own changes, where a field's name is the key of a field's. */
+const ARRAY = Symbol("array");
+
+/** The writes of a transaction, or of several put together: by object, its fields and its array changes. */
+function newBuffer() {
+  return { order: [], entries: new Map() };
+}
+
+function bufferEntry(buffer, object) {
+  let entry = buffer.entries.get(object);
+  if (entry === undefined) {
+    entry = { set: new Map(), deleted: new Set(), before: new Map(), ops: [], elementsBefore: null };
+    buffer.entries.set(object, entry);
+    buffer.order.push(object);
+  }
+  return entry;
+}
+
+/** Puts a field's write in a buffer. `earlier`: it was made before what the buffer has, which stands. */
+function putField(buffer, object, field, source, earlier = false) {
+  const entry = bufferEntry(buffer, object);
+  const has = entry.set.has(field) || entry.deleted.has(field);
+  if (earlier || !entry.before.has(field)) entry.before.set(field, source.before.get(field));
+  if (has && earlier) return;
+  if (source.set.has(field)) {
+    entry.set.set(field, source.set.get(field));
+    entry.deleted.delete(field);
+  } else {
+    entry.deleted.add(field);
+    entry.set.delete(field);
+  }
+}
+
+/** Puts an array's changes in a buffer, after those it has, or before them. */
+function putOps(buffer, object, source, earlier = false) {
+  const entry = bufferEntry(buffer, object);
+  if (earlier) {
+    entry.ops = [...source.ops, ...entry.ops];
+    entry.elementsBefore = source.elementsBefore;
+  } else {
+    entry.ops.push(...source.ops);
+    if (entry.elementsBefore === null) entry.elementsBefore = source.elementsBefore;
+  }
+}
+
+/** Takes a field's write, or an array's changes, out of a buffer. */
+function takeKey(buffer, object, key) {
+  const entry = buffer.entries.get(object);
+  if (entry === undefined) return;
+  if (key === ARRAY) {
+    entry.ops = [];
+    entry.elementsBefore = null;
+  } else {
+    entry.set.delete(key);
+    entry.deleted.delete(key);
+    entry.before.delete(key);
+  }
+  if (entry.set.size === 0 && entry.deleted.size === 0 && entry.ops.length === 0) {
+    buffer.entries.delete(object);
+    buffer.order.splice(buffer.order.indexOf(object), 1);
+  }
+}
+
 export function createClientStore(options) {
   return new ClientStore(options);
 }
@@ -151,7 +214,13 @@ export class ClientStore {
     this.memberships = new Map(); // identity → how many subscriptions hold it, kept as members join and leave
     this.unsettled = new Set(); // identities whose count, or whose being held, changed since membership was last settled
     this.awaiting = new Set(); // identities of members announced, whose records are still to come (whitepaper 8.18)
-    this.pending = []; // { message, fields: Map(object → Set(field)), arrays: Set(array), created: [object] }
+    // { message, buffer, fields: Map(object → Set(field)), arrays: Set(array), created: [object] }.
+    // `unsent`: not sent, and not to be until the application says: the draft of a
+    // subscription that sends explicitly (`sub`), or what a gated refusal left (`kept`).
+    this.pending = [];
+    this.marks = new Map(); // object → Set(field, or ARRAY): what is out of sync (whitepaper 3.10)
+    this.changedSaved = null; // while a message is applied: the saved values it changed
+    this.refusalCount = 0; // how many of its transactions the client has been told were refused
     this.savedFields = new Map(); // object → Map(field → saved value), for fields with pending writes
     this.savedArrays = new Map(); // array → saved elements, for arrays with pending changes
     this.rebuilding = null; // while a message is applied: the arrays to rebuild at its end
@@ -200,8 +269,10 @@ export class ClientStore {
       lastCommit: this.lastCommit,
       nextTx: this.nextTx,
       nextSub: this.nextSub,
-      subscriptions: [...this.subscriptions.values()].map(({ sub, selector, start, lock }) => (lock === null ? { sub, selector, start } : { sub, selector, start, lock })),
-      pending: this.pending.map((pending) => this.withoutVolatile(pending.message)).filter((message) => message.writes.length > 0 || message.create.length > 0),
+      refusals: this.refusalCount,
+      subscriptions: [...this.subscriptions.values()].map((subscription) => this.subscriptionForm(subscription)),
+      // What is not sent, a draft or what a gated refusal left, is not kept across a reload.
+      pending: this.pending.filter((pending) => !pending.unsent).map((pending) => this.withoutVolatile(pending.message)).filter((message) => message.writes.length > 0 || message.create.length > 0),
       local,
     }));
   }
@@ -231,8 +302,9 @@ export class ClientStore {
     this.lastCommit = state.lastCommit || 0;
     this.nextTx = state.nextTx || 1;
     this.nextSub = state.nextSub || 1;
-    for (const { sub, selector, start, lock = null } of state.subscriptions || []) {
-      this.subscriptions.set(sub, this.newSubscription({ sub, selector, start, action: null, recovered: true, lock }));
+    this.refusalCount = state.refusals || 0;
+    for (const { sub, selector, start, lock = null, options = null } of state.subscriptions || []) {
+      this.subscriptions.set(sub, this.newSubscription({ sub, selector, start, action: null, recovered: true, lock, gated: Boolean(options && options.gated), explicit: Boolean(options && options.send === "explicit") }));
     }
     for (const message of state.pending || []) {
       this.pending.push({ message: this.withoutVolatile(message), fields: new Map(), arrays: new Set(), created: [], recovered: true });
@@ -292,7 +364,7 @@ export class ClientStore {
     if (this.subscriptions.size > 0 || this.held.size > 0) {
       hello.resume = {
         commit: this.lastCommit,
-        subscriptions: [...this.subscriptions].map(([sub, { selector, start, lock }]) => (lock === null ? { sub, selector, start } : { sub, selector, start, lock })),
+        subscriptions: [...this.subscriptions.values()].map((subscription) => this.subscriptionForm(subscription)),
         held: [...this.held].filter((id) => !isVolatileId(id)),
         stubs: [...this.objects.keys()].filter((id) => !this.held.has(id) && !isVolatileId(id)),
       };
@@ -317,11 +389,16 @@ export class ClientStore {
     }
     const lock = options !== null && options.lock !== undefined && options.lock !== null ? options.lock : null;
     if (lock !== null && lock !== "write") throw new Error("A subscription's lock is \"write\".");
+    // `{ gated: true }`, and `send: "explicit"` for a draft (whitepaper 3.10). A draft is gated.
+    const send = options !== null && options.send !== undefined ? options.send : "immediate";
+    if (send !== "immediate" && send !== "explicit") throw new Error("A subscription sends \"immediate\" or \"explicit\".");
+    const explicit = send === "explicit";
+    const gated = explicit || (options !== null && options.gated === true);
     const id = this.model.identityOf(start);
     if (id === undefined) throw new Error("A subscription starts from an object the server has named.");
     // The same subscription, taken up across a reload, is the one asked for (code-versions.md V4).
     for (const recovered of this.subscriptions.values()) {
-      if (!recovered.recovered || recovered.adopted || recovered.selector !== selector || recovered.start !== id || recovered.lock !== lock) continue;
+      if (!recovered.recovered || recovered.adopted || recovered.selector !== selector || recovered.start !== id || recovered.lock !== lock || recovered.gated !== gated || recovered.explicit !== explicit) continue;
       recovered.adopted = true;
       recovered.action = action;
       if (recovered.answered && !recovered.selecting && recovered.waiting === 0 && action !== null && !recovered.acted) {
@@ -331,11 +408,19 @@ export class ClientStore {
       return recovered;
     }
     const sub = this.nextSub++;
-    const subscription = this.newSubscription({ sub, selector, start: id, action, lock });
+    const subscription = this.newSubscription({ sub, selector, start: id, action, lock, gated, explicit });
     this.subscriptions.set(sub, subscription);
     this.markLoading(start);
-    if (this.open) this.send(lock === null ? { type: "subscribe", sub, selector, start: id } : { type: "subscribe", sub, selector, start: id, lock });
+    if (this.open) this.send({ type: "subscribe", ...this.subscriptionForm(subscription) });
     return subscription;
+  }
+
+  /** A subscription as the server is told of it, and as it is kept across a reload. */
+  subscriptionForm({ sub, selector, start, lock, gated, explicit }) {
+    const form = { sub, selector, start };
+    if (lock !== null) form.lock = lock;
+    if (gated) form.options = explicit ? { gated: true, send: "explicit" } : { gated: true };
+    return form;
   }
 
   /**
@@ -362,15 +447,22 @@ export class ClientStore {
    * follow. `progress.whole` says whether every member has arrived, `progress.arrived` and
    * `progress.total` how many of how many; the action runs when it is whole.
    */
-  newSubscription({ sub, selector, start, action, recovered = false, lock = null }) {
+  newSubscription({ sub, selector, start, action, recovered = false, lock = null, gated = false, explicit = false }) {
     const subscription = {
       sub, selector, start, members: new Set(), action, answered: false,
       lock, // "write" for a locked subscription: what it asks for
+      gated, // its writes succeed only against what their writer saw (whitepaper 3.10)
+      explicit, // its writes are a draft, sent when the application says
+      send: () => this.sendDraft(subscription),
+      pull: () => this.pull(subscription),
+      force: () => this.force(subscription),
       waiting: 0, // members announced whose records have not arrived
       selecting: false, // the server is still computing the selection: more members are to come
       // `locked`: whether the lock is had, observable; `refused`: why the server would not have
       // the subscription ("locked": another client has something of it locked), or null.
-      progress: this.world.observable({ whole: false, arrived: 0, total: 0, locked: false, refused: null }),
+      // `outOfSync`: how many of its fields and arrays are out of sync; `unsent`: whether it has a
+      // draft that is not sent.
+      progress: this.world.observable({ whole: false, arrived: 0, total: 0, locked: false, refused: null, outOfSync: 0, unsent: false }),
       release: () => this.unsubscribe(sub),
     };
     if (recovered) subscription.recovered = true;
@@ -501,52 +593,140 @@ export class ClientStore {
     return true;
   }
 
-  /** At the end of a transaction that changed shared objects: one message (protocol section 7.1). */
+  /**
+   * At the end of a transaction that changed shared objects: one message (protocol section 7.1).
+   * What it wrote to an object of a subscription that sends explicitly joins that subscription's
+   * draft instead, and what it wrote to a field that is out of sync stays with what is kept of
+   * that field, unsent (whitepaper 3.10).
+   */
   transactionEnded() {
     if (this.buffer === null) return;
     const buffer = this.buffer;
     this.buffer = null;
-    // What becomes shared: local objects that shared ones came to refer to.
-    const created = [];
+    const immediate = newBuffer();
+    const unsent = new Set();
+    const anyUnsent = this.pending.some((pending) => pending.unsent) || [...this.subscriptions.values()].some((subscription) => subscription.explicit);
     for (const object of buffer.order) {
-      const entry = buffer.entries.get(object);
-      for (const value of entry.set.values()) for (const referred of this.referencesIn(value)) this.share(referred, created);
-      for (const op of entry.ops) for (const added of op.added) for (const referred of this.referencesIn(added)) this.share(referred, created);
+      const source = buffer.entries.get(object);
+      let home; // where this object's writes go when nothing unsent has them: a draft, or null for at once
+      const to = (key) => {
+        if (!anyUnsent) return immediate;
+        let entry = this.unsentWith(object, key);
+        if (entry === null) {
+          if (home === undefined) {
+            home = this.unsentCreating(object);
+            const explicit = home === null && this.model.identityOf(object) !== undefined ? this.explicitOf(this.idOf(object)) : null;
+            if (explicit !== null) home = this.draftOf(explicit);
+          }
+          entry = home;
+        }
+        if (entry === null) return immediate;
+        unsent.add(entry);
+        return entry.buffer;
+      };
+      for (const field of [...source.set.keys(), ...source.deleted]) putField(to(field), object, field, source);
+      if (source.ops.length > 0) putOps(to(ARRAY), object, source);
     }
-    const message = { type: "transaction", tx: this.client + "." + this.nextTx++, base: this.lastCommit, create: created.map((object) => this.createRecord(object)), writes: [] };
-    const pending = { message, fields: new Map(), arrays: new Set(), created };
-    for (const object of buffer.order) {
-      const entry = buffer.entries.get(object);
-      const id = this.idOf(object);
-      if (entry.set.size > 0) {
-        const set = {};
-        for (const [field, value] of entry.set) set[escapeKey(field)] = this.encode(value);
-        message.writes.push({ id, set });
+    for (const entry of unsent) this.compose(entry);
+    if (immediate.order.length > 0) {
+      const entry = this.newEntry(immediate);
+      entry.message.tx = this.client + "." + this.nextTx++;
+      this.pending.push(entry);
+      this.compose(entry);
+      if (entry.message.writes.length === 0 && entry.message.create.length === 0) this.pending.pop();
+      else if (this.open) this.send(entry.message);
+    }
+    if (unsent.size > 0) this.settleGated();
+  }
+
+  newEntry(buffer = newBuffer()) {
+    return { message: { type: "transaction", tx: null, base: this.lastCommit, create: [], writes: [] }, buffer, fields: new Map(), arrays: new Set(), created: [], unsent: false, kept: false, sub: null, bases: null };
+  }
+
+  /**
+   * Makes a pending entry's message from its writes, and counts its fields and arrays as
+   * pending. Local objects that its writes refer to become shared. A gated write carries the
+   * value it replaced (`was`, protocol G1): what the field held before the transaction, or, for
+   * a draft that is sent and for what is forced, the value the server is known to have.
+   */
+  compose(entry) {
+    const { buffer, message } = entry;
+    for (const object of [...buffer.order]) {
+      if (!this.isShared(object)) {
+        // Made by a transaction that was refused, and local again: nothing is sent of it.
+        buffer.entries.delete(object);
+        buffer.order.splice(buffer.order.indexOf(object), 1);
+        continue;
       }
-      if (entry.deleted.size > 0) message.writes.push({ id, delete: [...entry.deleted].map(escapeKey) });
-      for (const field of [...entry.set.keys(), ...entry.deleted]) this.notePending(object, field, entry.before.get(field), pending);
-      if (entry.ops.length > 0) {
-        this.notePendingArray(object, entry.elementsBefore, pending);
-        const copy = [...entry.elementsBefore];
-        const anchored = this.isAnchored([entry.elementsBefore, this.world.withoutRecording(() => [...object]), ...entry.ops.map((op) => op.added)]);
-        for (const op of entry.ops) {
+      const source = buffer.entries.get(object);
+      for (const value of source.set.values()) for (const referred of this.referencesIn(value)) this.share(referred, entry.created);
+      for (const op of source.ops) for (const added of op.added) for (const referred of this.referencesIn(added)) this.share(referred, entry.created);
+    }
+    message.create = entry.created.map((object) => this.createRecord(object));
+    message.writes = [];
+    if (!entry.unsent && this.refusalCount > 0) message.refusals = this.refusalCount;
+    const fromSaved = entry.bases === "saved";
+    for (const object of buffer.order) {
+      const source = buffer.entries.get(object);
+      const id = this.idOf(object);
+      const gated = !entry.unsent && this.model.identityOf(object) !== undefined && (fromSaved || this.gatedOf(id));
+      const wasOf = (fields) => {
+        const was = {};
+        for (const field of fields) was[escapeKey(field)] = this.encodeWas(fromSaved ? this.baseValue(object, field, entry) : source.before.get(field));
+        return was;
+      };
+      if (source.set.size > 0) {
+        const set = {};
+        for (const [field, value] of source.set) set[escapeKey(field)] = this.encode(value);
+        message.writes.push(gated ? { id, set, was: wasOf(source.set.keys()) } : { id, set });
+      }
+      if (source.deleted.size > 0) message.writes.push(gated ? { id, delete: [...source.deleted].map(escapeKey), was: wasOf(source.deleted) } : { id, delete: [...source.deleted].map(escapeKey) });
+      for (const field of [...source.set.keys(), ...source.deleted]) this.notePending(object, field, source.before.get(field), entry);
+      if (source.ops.length > 0) {
+        this.notePendingArray(object, source.elementsBefore, entry);
+        const copy = [...source.elementsBefore];
+        const anchored = this.isAnchored([source.elementsBefore, this.world.withoutRecording(() => [...object]), ...source.ops.map((op) => op.added)]);
+        const push = (write) => message.writes.push(gated ? { ...write, gated: true } : write);
+        for (const op of source.ops) {
           copy.splice(op.index, op.removed.length, ...op.added);
           if (!anchored) {
-            message.writes.push({ id, splice: { at: op.index, remove: op.removed.length, insert: op.added.map((item) => this.encode(item)) } });
+            push({ id, splice: { at: op.index, remove: op.removed.length, insert: op.added.map((item) => this.encode(item)) } });
             continue;
           }
-          for (const removed of op.removed) message.writes.push({ id, remove: { element: this.idOf(removed), at: op.index } });
+          for (const removed of op.removed) push({ id, remove: { element: this.idOf(removed), at: op.index } });
           if (op.added.length > 0) {
             const after = op.index > 0 ? this.idOf(copy[op.index - 1]) : null;
             const nextItem = copy[op.index + op.added.length];
-            message.writes.push({ id, insert: { after, before: nextItem === undefined ? null : this.idOf(nextItem), at: op.index, elements: op.added.map((item) => this.encode(item)) } });
+            push({ id, insert: { after, before: nextItem === undefined ? null : this.idOf(nextItem), at: op.index, elements: op.added.map((item) => this.encode(item)) } });
           }
         }
       }
     }
-    if (message.writes.length === 0 && message.create.length === 0) return;
-    this.pending.push(pending);
-    if (this.open) this.send(message);
+  }
+
+  /** A value as a write says what it replaced: an absent field is said so, and what cannot be named matches nothing. */
+  encodeWas(value) {
+    if (value === undefined) return { $absent: true };
+    try {
+      return this.world.withoutRecording(() => this.encode(value));
+    } catch (error) {
+      return { $unknown: true };
+    }
+  }
+
+  same(one, other) {
+    return JSON.stringify(this.encodeWas(one)) === JSON.stringify(this.encodeWas(other));
+  }
+
+  /** What the server has in a field once everything sent is applied: what the last sent write gave it, or its saved value. */
+  baseValue(object, field, except = null) {
+    for (let index = this.pending.length - 1; index >= 0; index--) {
+      const pending = this.pending[index];
+      if (pending === except || pending.unsent) continue;
+      if (pending.fields.has(object) && pending.fields.get(object).has(field)) return this.world.withoutRecording(() => this.lastWritten(object, field, pending));
+    }
+    const saved = this.savedFields.get(object);
+    return saved !== undefined && saved.has(field) ? saved.get(field) : this.world.withoutRecording(() => object[field]);
   }
 
   /** A field has a pending write: its saved value is kept, and counted in its metadata (protocol section 13). */
@@ -559,10 +739,314 @@ export class ClientStore {
     if (!saved.has(field)) saved.set(field, before);
     this.applyingDo(() => {
       const record = this.world.meta(object, field);
-      record.saving = (record.saving || 0) + 1;
       record.saved = saved.get(field);
       delete record.error;
+      this.settleField(object, field);
     });
+  }
+
+  /**
+   * A field's metadata, from what is pending for it: `saving`, how many sent transactions wrote
+   * it; `draft`, whether a write to it is not sent; and nothing, with its saved value dropped,
+   * when nothing is pending.
+   */
+  settleField(object, field) {
+    let total = 0;
+    let sent = 0;
+    for (const pending of this.pending) {
+      if (!pending.fields.has(object) || !pending.fields.get(object).has(field)) continue;
+      total++;
+      if (!pending.unsent) sent++;
+    }
+    const record = this.world.meta(object, field);
+    if (total === 0) {
+      delete record.saving;
+      delete record.saved;
+      delete record.draft;
+      this.unmark(object, field);
+      const saved = this.savedFields.get(object);
+      if (saved) {
+        saved.delete(field);
+        if (saved.size === 0) this.savedFields.delete(object);
+      }
+      return;
+    }
+    if (sent > 0) record.saving = sent;
+    else delete record.saving;
+    if (total > sent) record.draft = true;
+    else delete record.draft;
+  }
+
+  /*------------------------------------------------------------------
+   *  Gated synchronization (whitepaper section 3.10, protocol section 7.5)
+   *-----------------------------------------------------------------*/
+
+  /** Whether an object is in a gated subscription. */
+  gatedOf(id) {
+    for (const subscription of this.subscriptions.values()) if (subscription.gated && subscription.members.has(id)) return true;
+    return false;
+  }
+
+  /** The subscription that sends explicitly and holds an object, or null. */
+  explicitOf(id) {
+    for (const subscription of this.subscriptions.values()) if (subscription.explicit && subscription.members.has(id)) return subscription;
+    return null;
+  }
+
+  /** The unsent entry that has a write to a field, or changes of an array (`ARRAY`). */
+  unsentWith(object, key) {
+    for (const pending of this.pending) {
+      if (!pending.unsent) continue;
+      if (key === ARRAY ? pending.arrays.has(object) : pending.fields.has(object) && pending.fields.get(object).has(key)) return pending;
+    }
+    return null;
+  }
+
+  /** The unsent entry that made an object shared. */
+  unsentCreating(object) {
+    if (!this.tempOf.has(object)) return null;
+    for (const pending of this.pending) if (pending.unsent && pending.created.includes(object)) return pending;
+    return null;
+  }
+
+  /** The draft of a subscription that sends explicitly: made when there is none, in the given place among what is pending. */
+  draftOf(subscription, at = this.pending.length) {
+    let draft = this.pending.find((pending) => pending.unsent && !pending.kept && pending.sub === subscription.sub);
+    if (draft === undefined) {
+      draft = this.newEntry();
+      draft.unsent = true;
+      draft.sub = subscription.sub;
+      this.pending.splice(at, 0, draft);
+    }
+    return draft;
+  }
+
+  /** What gated refusals left, of subscriptions that send at once: writes kept as local values, unsent. */
+  keptEntry(at = this.pending.length) {
+    let kept = this.pending.find((pending) => pending.kept);
+    if (kept === undefined) {
+      kept = this.newEntry();
+      kept.unsent = true;
+      kept.kept = true;
+      this.pending.splice(at, 0, kept);
+    }
+    return kept;
+  }
+
+  mark(object, key) {
+    let keys = this.marks.get(object);
+    if (keys === undefined) this.marks.set(object, keys = new Set());
+    if (keys.has(key)) return;
+    keys.add(key);
+    this.applyingDo(() => {
+      if (key !== ARRAY) this.world.meta(object, key).outOfSync = true;
+      const sync = this.syncOf(object);
+      if (sync && sync.outOfSync !== true) sync.outOfSync = true;
+    });
+  }
+
+  unmark(object, key) {
+    const keys = this.marks.get(object);
+    if (keys === undefined || !keys.delete(key)) return;
+    this.applyingDo(() => {
+      if (key !== ARRAY) delete this.world.meta(object, key).outOfSync;
+      if (keys.size > 0) return;
+      this.marks.delete(object);
+      const sync = this.syncOf(object);
+      if (sync && sync.outOfSync !== false) sync.outOfSync = false;
+    });
+  }
+
+  /**
+   * An unsent entry's message again, after writes were taken out of it: what it made shared is
+   * local again, and shared anew by what still refers to it. An entry with nothing left is gone.
+   */
+  recompose(entry) {
+    for (const object of entry.created) {
+      const temp = this.tempOf.get(object);
+      this.tempOf.delete(object);
+      this.temps.delete(temp);
+    }
+    entry.created = [];
+    entry.fields = new Map();
+    entry.arrays = new Set();
+    if (entry.buffer.order.length > 0) this.compose(entry);
+    if (entry.buffer.order.length === 0) {
+      const index = this.pending.indexOf(entry);
+      if (index !== -1) this.pending.splice(index, 1);
+    }
+  }
+
+  /**
+   * Takes a field's write, or an array's changes, out of an unsent entry. `restore`: the field
+   * returns to what the server has, or will have when what is sent is applied.
+   */
+  dropPiece(entry, object, key, restore) {
+    takeKey(entry.buffer, object, key);
+    this.recompose(entry);
+    this.unmark(object, key);
+    if (key === ARRAY) {
+      if (this.pending.some((pending) => pending.arrays.has(object))) {
+        this.rebuildArray(object);
+        return;
+      }
+      const saved = this.savedArrays.get(object);
+      this.savedArrays.delete(object);
+      if (restore && saved !== undefined) object.splice(0, object.length, ...saved);
+      return;
+    }
+    if (restore) {
+      const value = this.baseValue(object, key);
+      if (value === undefined) delete object[key];
+      else object[key] = value;
+    }
+    this.settleField(object, key);
+  }
+
+  /** What is out of sync, of an object, of one of its fields, or of everything a subscription holds: [object, key] pairs. */
+  marksOf(target, field = null) {
+    const found = [];
+    if (target !== null && typeof(target) === "object" && target.members instanceof Set && this.subscriptions.get(target.sub) === target) {
+      for (const [object, keys] of this.marks) if (target.members.has(this.idOf(object))) for (const key of keys) found.push([object, key]);
+      return found;
+    }
+    const keys = this.marks.get(target);
+    if (keys === undefined) return found;
+    if (field === null) for (const key of keys) found.push([target, key]);
+    else if (keys.has(field)) found.push([target, field]);
+    return found;
+  }
+
+  /** What is out of sync: `{ object, field }` for each field, with `field` null for an array. Of a subscription, or of everything. */
+  outOfSync(subscription = null) {
+    const found = [];
+    for (const [object, keys] of this.marks) {
+      if (subscription !== null && !subscription.members.has(this.idOf(object))) continue;
+      for (const key of keys) found.push({ object, field: key === ARRAY ? null : key });
+    }
+    return found;
+  }
+
+  /**
+   * Pull (G3): the local value is given up for the server's. Of a field, `pull(object, field)`;
+   * of everything out of sync in an object or an array, `pull(object)`; or in a subscription,
+   * `pull(subscription)`. Returns how many were resolved.
+   */
+  pull(target, field = null) {
+    return this.resolve(target, field, true);
+  }
+
+  /**
+   * Force (G3): the local value is to be written over the server's, knowingly. Where writes are
+   * sent at once it is sent now, in a new transaction that says the server's current value is the
+   * one it replaces; in a draft it is no longer out of sync, and goes with the draft.
+   */
+  force(target, field = null) {
+    return this.resolve(target, field, false);
+  }
+
+  resolve(target, field, pull) {
+    const keys = this.marksOf(target, field);
+    if (keys.length === 0) return 0;
+    this.applyingDo(() => this.world.transaction(() => {
+      const forced = newBuffer();
+      const changed = new Set();
+      for (const [object, key] of keys) {
+        const entry = this.unsentWith(object, key);
+        if (entry === null) {
+          this.unmark(object, key);
+          continue;
+        }
+        if (pull) {
+          this.dropPiece(entry, object, key, true);
+          continue;
+        }
+        this.unmark(object, key);
+        const source = entry.buffer.entries.get(object);
+        if (key === ARRAY) {
+          // The array as it is here replaces the array as the server has it.
+          const saved = [...(this.savedArrays.get(object) || [])];
+          source.ops = [{ index: 0, removed: saved, added: this.world.withoutRecording(() => [...object]) }];
+          source.elementsBefore = saved;
+        }
+        if (entry.kept) {
+          if (key === ARRAY) putOps(forced, object, source);
+          else putField(forced, object, key, source);
+          takeKey(entry.buffer, object, key);
+        }
+        changed.add(entry);
+      }
+      for (const entry of changed) this.recompose(entry);
+      if (forced.order.length > 0) {
+        const entry = this.newEntry(forced);
+        entry.bases = "saved";
+        entry.message.tx = this.client + "." + this.nextTx++;
+        this.pending.push(entry);
+        this.compose(entry);
+        if (this.open) this.send(entry.message);
+      }
+    }));
+    this.settleGated();
+    return keys.length;
+  }
+
+  /**
+   * Sends a subscription's draft, as one transaction that says of each field which value it
+   * replaces: the server's, as this client knows it. Nothing is sent, and false returned, while
+   * something in the draft is out of sync: that is pulled or forced first.
+   */
+  sendDraft(subscription) {
+    const draft = this.pending.find((pending) => pending.unsent && !pending.kept && pending.sub === subscription.sub);
+    if (draft === undefined) return true;
+    for (const [object, fields] of draft.fields) for (const field of fields) if (this.marks.has(object) && this.marks.get(object).has(field)) return false;
+    for (const array of draft.arrays) if (this.marks.has(array)) return false;
+    this.pending.splice(this.pending.indexOf(draft), 1);
+    this.pending.push(draft);
+    draft.unsent = false;
+    draft.bases = "saved";
+    draft.message.tx = this.client + "." + this.nextTx++;
+    draft.message.base = this.lastCommit;
+    this.applyingDo(() => {
+      this.compose(draft);
+      for (const [object, fields] of draft.fields) for (const field of fields) this.settleField(object, field);
+    });
+    if (this.open) this.send(draft.message);
+    this.settleGated();
+    return true;
+  }
+
+  /** Each subscription's progress says how much of it is out of sync, and whether it has a draft unsent. */
+  settleGated() {
+    for (const subscription of this.subscriptions.values()) {
+      if (!subscription.gated) continue;
+      let count = 0;
+      for (const [object, keys] of this.marks) if (subscription.members.has(this.idOf(object))) count += keys.size;
+      const unsent = this.pending.some((pending) => pending.unsent && !pending.kept && pending.sub === subscription.sub);
+      if (subscription.progress.outOfSync !== count) subscription.progress.outOfSync = count;
+      if (subscription.progress.unsent !== unsent) subscription.progress.unsent = unsent;
+    }
+  }
+
+  /**
+   * The incoming hold (G2): the server changed what this client has written and not sent. The
+   * local value stands, and is out of sync; if the server's value has become the same, there is
+   * nothing left to send. An array's unsent changes are applied again on what the server has.
+   */
+  settleHeld(changed) {
+    for (const [object, key] of changed) {
+      const entry = this.unsentWith(object, key);
+      if (entry === null) continue;
+      if (key === ARRAY) {
+        this.mark(object, ARRAY);
+        continue;
+      }
+      // What a sent transaction wrote there is answered first.
+      if (this.pending.some((pending) => !pending.unsent && pending.fields.has(object) && pending.fields.get(object).has(key))) continue;
+      const local = this.world.withoutRecording(() => object[key]);
+      if (this.same(local, this.savedFields.get(object).get(key))) this.dropPiece(entry, object, key, false);
+      else this.mark(object, key);
+    }
+    this.settleGated();
   }
 
   notePendingArray(array, before, pending) {
@@ -597,12 +1081,16 @@ export class ClientStore {
         // Arrays with pending writes are rebuilt once, when the whole message has been applied
         // and its confirmations counted: a commit that inserted 200 elements is 200 changes.
         this.rebuilding = new Set();
+        this.changedSaved = [];
         try {
           this.handle(message);
         } finally {
           const arrays = this.rebuilding;
           this.rebuilding = null;
           for (const array of arrays) if (this.savedArrays.has(array)) this.rebuildArray(array);
+          const changed = this.changedSaved;
+          this.changedSaved = null;
+          if (changed.length > 0) this.settleHeld(changed);
         }
         this.settleProgress();
       });
@@ -705,7 +1193,7 @@ export class ClientStore {
         }
         // Pending transactions are sent again, in order; the server takes up the resumed
         // subscriptions first, since they came with hello (protocol section 11.1).
-        for (const pending of this.pending) this.send(pending.message);
+        for (const pending of this.pending) if (!pending.unsent) this.send(pending.message);
         for (const sub of this.releasedMeanwhile) this.send({ type: "unsubscribe", sub });
         this.releasedMeanwhile.clear();
         return;
@@ -829,6 +1317,7 @@ export class ClientStore {
   forgetVolatileWrites() {
     const isVolatile = (object) => object instanceof this.Presence || isVolatileId(this.model.identityOf(object));
     for (const pending of [...this.pending]) {
+      if (pending.unsent) continue;
       const message = pending.message;
       const dropped = new Set();
       for (const object of pending.created) if (isVolatile(object)) dropped.add(this.tempOf.get(object));
@@ -886,7 +1375,7 @@ export class ClientStore {
     const object = this.model.adopt(target);
     this.model.setIdentity(object, id);
     this.objects.set(id, object);
-    this.world.meta(object).sync = this.world.observable({ loaded: "unloaded", subscriptions: 0, gated: false, locked: false, left: false });
+    this.world.meta(object).sync = this.world.observable({ loaded: "unloaded", subscriptions: 0, gated: false, locked: false, left: false, outOfSync: false });
     return object;
   }
 
@@ -916,6 +1405,7 @@ export class ClientStore {
       if (this.savedArrays.has(object)) {
         this.savedArrays.set(object, elements);
         this.rebuildArray(object);
+        this.noteSaved(object, ARRAY);
       } else {
         object.splice(0, object.length, ...elements);
       }
@@ -928,12 +1418,16 @@ export class ClientStore {
       }
       for (const key of Object.keys(object)) {
         if (fields.has(key)) continue;
-        if (saved && saved.has(key)) this.setSaved(object, key, undefined);
-        else delete object[key];
+        if (saved && saved.has(key)) {
+          this.setSaved(object, key, undefined);
+          this.noteSaved(object, key);
+        } else delete object[key];
       }
       for (const [key, value] of fields) {
-        if (saved && saved.has(key)) this.setSaved(object, key, value);
-        else object[key] = value;
+        if (saved && saved.has(key)) {
+          this.setSaved(object, key, value);
+          this.noteSaved(object, key);
+        } else object[key] = value;
       }
     }
     this.held.add(id);
@@ -956,6 +1450,11 @@ export class ClientStore {
     this.world.meta(object, field).saved = value;
   }
 
+  /** The server changed the saved value of a field with pending writes, or an array with pending changes. */
+  noteSaved(object, key) {
+    if (this.changedSaved !== null) this.changedSaved.push([object, key]);
+  }
+
   /** Applies a commit's changes, to saved values where the client has pending writes (protocol section 8.2). */
   applyChanges(changes) {
     for (const change of changes) {
@@ -970,20 +1469,27 @@ export class ClientStore {
         if (change.insert) list.splice(change.insert.at, 0, ...change.insert.elements.map((item) => this.decode(item)));
         else if (change.remove) list.splice(change.remove.at, change.remove.count);
         else list.splice(change.splice.at, change.splice.remove, ...change.splice.elements.map((item) => this.decode(item)));
-        if (saved !== undefined) this.rebuildArray(object);
+        if (saved !== undefined) {
+          this.rebuildArray(object);
+          this.noteSaved(object, ARRAY);
+        }
         continue;
       }
       const saved = this.savedFields.get(object);
       for (const key of change.delete || []) {
         const field = unescapeKey(key);
-        if (saved && saved.has(field)) this.setSaved(object, field, undefined);
-        else delete object[field];
+        if (saved && saved.has(field)) {
+          this.setSaved(object, field, undefined);
+          this.noteSaved(object, field);
+        } else delete object[field];
       }
       for (const [key, value] of Object.entries(change.set || {})) {
         const field = unescapeKey(key);
         const decoded = this.decode(value);
-        if (saved && saved.has(field)) this.setSaved(object, field, decoded);
-        else object[field] = decoded;
+        if (saved && saved.has(field)) {
+          this.setSaved(object, field, decoded);
+          this.noteSaved(object, field);
+        } else object[field] = decoded;
       }
     }
   }
@@ -1057,6 +1563,7 @@ export class ClientStore {
     if (this.resuming.size > 0) return;
     const ids = this.unsettled;
     this.unsettled = new Set();
+    const anyGated = [...this.subscriptions.values()].some((subscription) => subscription.gated);
     for (const id of ids) {
       if (isVolatileId(id)) continue;
       const object = this.objects.get(id);
@@ -1064,6 +1571,8 @@ export class ClientStore {
       const count = this.memberships.get(id) || 0;
       const sync = this.syncOf(object);
       if (sync && sync.subscriptions !== count) sync.subscriptions = count;
+      const gated = anyGated && this.gatedOf(id);
+      if (sync && sync.gated !== gated) sync.gated = gated;
       if (count === 0 && this.held.has(id)) this.leaveHeld(id, object);
       else if (count === 0 && this.awaiting.has(id)) {
         // Announced, and left before its record came: no longer loading.
@@ -1207,7 +1716,7 @@ export class ClientStore {
       this.held.add(id);
       this.unsettled.add(id);
       if (object instanceof this.Presence && !this.presence.includes(object)) this.presence.push(object);
-      if (this.syncOf(object) === undefined) this.world.meta(object).sync = this.world.observable({ loaded: "loaded", subscriptions: 0, gated: false, locked: false, left: false });
+      if (this.syncOf(object) === undefined) this.world.meta(object).sync = this.world.observable({ loaded: "loaded", subscriptions: 0, gated: false, locked: false, left: false, outOfSync: false });
     }
     if (Object.keys(created).length > 0) for (const other of this.pending) other.message = resolveTemps(other.message, created);
   }
@@ -1223,23 +1732,7 @@ export class ClientStore {
 
   /** The fields and arrays of an answered transaction: counted down, and their saved values dropped when nothing is pending. */
   settlePending(pending) {
-    for (const [object, fields] of pending.fields) {
-      for (const field of fields) {
-        const count = this.pendingCount(object, field);
-        const record = this.world.meta(object, field);
-        if (count === 0) {
-          delete record.saving;
-          delete record.saved;
-          const saved = this.savedFields.get(object);
-          if (saved) {
-            saved.delete(field);
-            if (saved.size === 0) this.savedFields.delete(object);
-          }
-        } else {
-          record.saving = count;
-        }
-      }
-    }
+    for (const [object, fields] of pending.fields) for (const field of fields) this.settleField(object, field);
     for (const array of pending.arrays) {
       if (this.pending.some((other) => other.arrays.has(array))) {
         this.rebuildArray(array);
@@ -1253,8 +1746,9 @@ export class ClientStore {
 
   /** A refusal: the transaction's writes are taken back (protocol section 7.4). */
   refusedTransaction(message) {
-    const index = this.pending.findIndex((pending) => pending.message.tx === message.tx);
+    const index = this.pending.findIndex((pending) => !pending.unsent && pending.message.tx === message.tx);
     if (index === -1) return;
+    this.refusalCount++;
     const pending = this.pending[index];
     for (const entry of message.current || []) {
       const object = this.objects.get(entry.id);
@@ -1269,6 +1763,7 @@ export class ClientStore {
       if (entry.$elements && this.savedArrays.has(object)) this.savedArrays.set(object, entry.$elements.map((item) => this.decode(item)));
     }
     this.pending.splice(index, 1);
+    if (message.reason === "gated" && pending.buffer !== undefined) return this.keepRefused(pending, message, index);
     // Each field returns to what a later pending transaction wrote, or to its saved value.
     for (const [object, fields] of pending.fields) {
       for (const field of fields) {
@@ -1290,6 +1785,54 @@ export class ClientStore {
       if (object !== undefined) this.world.meta(object, message.at.field).error = message.reason;
     }
     this.refusals.push({ tx: message.tx, reason: message.reason, at: message.at });
+  }
+
+  /**
+   * A gated refusal (protocol section 7.4): the transaction is no longer pending, and its
+   * writes stay as local values, unsent: in the draft of the subscription that sent it, or in
+   * what is kept of subscriptions that send at once. Every field whose local value differs from
+   * the server's is out of sync, and so is every array it changed, until the application pulls
+   * or forces it.
+   */
+  keepRefused(pending, message, index) {
+    for (const object of pending.created) {
+      const temp = this.tempOf.get(object);
+      this.tempOf.delete(object);
+      this.temps.delete(temp);
+    }
+    const homes = new Set();
+    const pieces = [];
+    for (const object of pending.buffer.order) {
+      if (!this.isShared(object)) continue; // made by it: local again
+      const source = pending.buffer.entries.get(object);
+      const home = (key) => {
+        let entry = this.unsentWith(object, key);
+        if (entry === null) {
+          const subscription = pending.sub === null ? undefined : this.subscriptions.get(pending.sub);
+          entry = subscription !== undefined ? this.draftOf(subscription, Math.min(index, this.pending.length)) : this.keptEntry(Math.min(index, this.pending.length));
+        }
+        homes.add(entry);
+        pieces.push([object, key]);
+        return entry.buffer;
+      };
+      for (const field of [...source.set.keys(), ...source.deleted]) putField(home(field), object, field, source, true);
+      if (source.ops.length > 0) putOps(home(ARRAY), object, source, true);
+    }
+    for (const entry of homes) this.recompose(entry);
+    this.settlePending(pending);
+    for (const [object, key] of pieces) {
+      const entry = this.unsentWith(object, key);
+      if (entry === null) continue;
+      if (key === ARRAY) {
+        this.mark(object, ARRAY);
+        continue;
+      }
+      const local = this.world.withoutRecording(() => object[key]);
+      if (this.same(local, this.baseValue(object, key))) this.dropPiece(entry, object, key, false);
+      else this.mark(object, key);
+    }
+    this.refusals.push({ tx: message.tx, reason: message.reason, at: message.at });
+    this.settleGated();
   }
 
   /*------------------------------------------------------------------

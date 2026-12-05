@@ -96,7 +96,7 @@ The default is live and simple; optimization is local and does not change the mo
 | The server alone decides what a selection contains. Clients do not run selectors. | 3.4 |
 | Selections are per session. They are not shared between users. | 4.4 |
 | Writes are one real-time stream, and the last write wins. No conflict detection or merging in the base model. | 3.9 |
-| Per subscription, synchronization can be gated: a write succeeds only against the values its writer saw, and server changes to locally edited fields are marked out of sync instead of applied. Resolving is the application's procedure, built on pull and force. Decided, and not built yet. | 3.10 |
+| Per subscription, synchronization can be gated: a write succeeds only against the values its writer saw, and server changes to locally edited fields are marked out of sync instead of applied. Resolving is the application's procedure, built on pull and force. | 3.10 |
 | Stricter rules, such as locks, are built by applications from authorization. | 3.9 |
 | A subscription can be locked: while a client holds it, no other client writes to what it selects. The lock is on all of the selection or refused, follows the selection, and is volatile. | 3.12 |
 | Users, sessions and authentication are part of Fountain from the start. | 4.1 |
@@ -858,7 +858,7 @@ Until the answer arrives, the object exists only on its client. Another client c
 
 ## 3.10 Gated synchronization
 
-*Status: decided, and not built. The client's `subscribe` takes no options yet, no write carries the value it replaced, and the server compares none. What follows is the specification.*
+*Status: built, 2026-12-05 (`gated.test.js`; [protocol](documents/protocol.md), sections 7.4 and 7.5), with these differences from what follows. A draft is not sent while something in it is out of sync: it is pulled or forced first, and forcing in a draft means that the field goes with the draft. After a refusal every array the transaction changed is out of sync, and an array is forced whole: the array as the client has it replaces the array as the server has it. Not built: an object that leaves a selection with local changes keeps none of them; a draft is not kept across a reload; no simulator writes gated yet.*
 
 Last-write-wins suits games, whiteboards, and editors where people see each other and adjust. It does not suit an information system in which several people work on the same record, and no one's work may be lost without their knowing: a case file, a patient's chart, a contract under negotiation.
 
@@ -956,7 +956,7 @@ The rule that follows: **the unit of last-write-wins must be smaller than the di
 
 ## 3.12 Locked subscriptions
 
-*Status: the write lock is built, 2026-12-05 (`locks.test.js`; [protocol](documents/protocol.md), section 6.4). The read-write lock is proposed, and waits for gated synchronization (section 3.10).*
+*Status: the write lock is built, 2026-12-05 (`locks.test.js`; [protocol](documents/protocol.md), section 6.4). The read-write lock is proposed; gated synchronization, which it is built on, exists (section 3.10).*
 
 A subscription is live (section 3.9: the last write wins) or gated (section 3.10: the application handles a change underneath it). A third kind keeps others out: a **locked subscription** is a mutex over everything it selects. While a client holds it, no other client writes to any object of its selection.
 
@@ -1684,7 +1684,7 @@ A worker client is not limited to making new data. It can sweep through the appl
 **Why it fits.** What a worker needs is what a client needs, and the protocol has it already:
 
 - **A consistent view.** A selection, kept up to date as commits arrive, in order (protocol C1). The worker never sees a half-written transaction.
-- **Writes with rules.** Transactions, all or nothing, with stale writes detected and conflicts resolved as for any client (sections 8.9 and 8.10).
+- **Writes with rules.** Transactions, all or nothing, with stale writes refused where the worker's subscription is gated (sections 3.10 and 8.10), and kept out altogether where it is locked (section 3.12).
 - **Rights.** The worker signs in as a user, preferably one made for it, with the rights the work needs and no more. A bug in the worker cannot read or change what that user may not.
 - **Live results for everyone.** No polling and no notification code: the results are shared objects.
 - **Recovery.** If the worker dies, its connection closes and its subscriptions end; the server goes on. What it wrote is kept, and a new worker can take up from what the result holds.
@@ -1823,7 +1823,7 @@ In order:
 5. Observation: recording what a computation reads, and matching it against commit change sets (section 3.6). Done, with what each session is to be sent after each commit: specified in [observation](documents/observation.md).
 6. Selections per session, with subscription counts: named selectors, first by rerunning the whole selector, then incrementally, tested against the first (sections 3.4, 3.5 and 3.7). Selections pass only through objects the user may read. Done: specified in [selections](documents/selections.md).
 7. The protocol and `subscribe`: authenticated connections, subscribing to a selection, receiving it, receiving changes, reconnecting. Read-only clients first. Done for read-only clients: what is implemented of [the protocol](documents/protocol.md) is in [its status](documents/protocol-status.md).
-8. Client stores: the stream of writes from clients, last write wins, each carrying its base commit, all or nothing per transaction, with temporary ids for new objects and save states in metadata (sections 3.8, 3.9, 8.9 and 8.10). Done, without the detection of stale writes (section 8.9) and without gated synchronization (section 3.10): the server's half in [the protocol's status](documents/protocol-status.md), and the client's in [the client store](documents/client-store.md).
+8. Client stores: the stream of writes from clients, last write wins, each carrying its base commit, all or nothing per transaction, with temporary ids for new objects and save states in metadata (sections 3.8, 3.9, 8.9 and 8.10). Done, without the detection of stale writes in subscriptions that are not gated (section 8.9); gated synchronization (section 3.10) and locked subscriptions (section 3.12) followed, 2026-12-05: the server's half in [the protocol's status](documents/protocol-status.md), and the client's in [the client store](documents/client-store.md).
 9. Presence objects (section 3.11). Done: specified in [presence](documents/presence.md).
 10. Code versions: clients state their version, old clients are told to reload, and a reload recovers subscriptions and unconfirmed writes (section 8.6). Done: specified in [code versions](documents/code-versions.md).
 
@@ -1850,8 +1850,8 @@ Test every index against one rebuilt from nothing.
 
 Found by reading the paper against the code, 2026-12-05. Each is still intended unless its section says otherwise.
 
-- **Gated synchronization** (section 3.10), with out-of-sync marking, pull, force and explicit sending.
-- **Detection of stale writes** (sections 8.9 and 3.11): a write over a value its writer had not seen is applied without a mark.
+- **Detection of stale writes where synchronization is not gated** (sections 8.9 and 3.11): a write over a value its writer had not seen is applied without a mark. A gated subscription refuses it (section 3.10).
+- **The read-write lock** (section 3.12), and of gated synchronization what its status line lists.
 - **A subscription that belongs to the computation that made it** (section 3.7): a subscription is released by its handle only, on the client and on the server.
 - **Reports in development** (sections 2.4, 3.7, 3.8 and 4.2): reading a field of an object that is not loaded gives `undefined` on a client without a report, and nothing reports a client repeater that writes to synchronized data or an authorization method that reads outside the selection.
 - **An object's store in its metadata** (sections 2.4 and 3.8): a client has one store for its Cascade world, and on the server every open database is asked whether an object is its own.
@@ -1891,4 +1891,4 @@ Users and sessions are part of the system from the start. Authorization is writt
 
 Garbage collection, which was the hardest part of the original proposal, is built, and so are the layers above it: persistent objects and indexes in Deepwell, and users, selections, the protocol, client stores, live queries and worker clients in Fountain, each from a specification with invariants that tests and simulators check. Two applications run on them.
 
-What is described here and not yet built is listed in section 10. The largest part is control over concurrent writes beyond the last one winning: gated synchronization, and the detection of stale writes.
+What is described here and not yet built is listed in section 10. Control over concurrent writes beyond the last one winning, which was the largest part, is built since: gated synchronization, and subscriptions that lock what they select.

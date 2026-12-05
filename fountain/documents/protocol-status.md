@@ -38,6 +38,8 @@ The server takes any transport that delivers JSON messages in order. With `{ tex
 
 Writes have a simulator of their own: three clients of two users write what they see, setting fields, splicing a positional array, making objects and inserting, moving and removing them in an anchored one, and giving and taking away rights, while the server writes too; connections are cut with messages in flight, and the server restarts. Messages are delivered only partly between some steps, so that transactions cross commits and each other. At every quiet point, with nothing in flight, every transaction is answered (P4) and each client's records equal the server's (P1, A1, A2). At the end, every transaction has been answered exactly once, whatever was resent, and Aquifer's invariants hold. A run makes some ninety transactions, of which a few are refused, with some twenty cuts and seven restarts.
 
+**Gated subscriptions** (sections 6.1, 7.4 and 7.5, whitepaper 3.10): `was` on writes to fields and `gated` on changes of arrays, the refusal `gated` with the current values, `outOfSync`, `pull`, `force`, and drafts with explicit sending. A transaction carries `refusals`, how many of its client's refusals the client knew of, so that an array whose positional splice was refused can be spliced again by a client that knows. Verified by `gated.test.js`; no simulator writes gated. Not done: a gated object that leaves with local changes keeps none, and a draft does not survive a reload.
+
 **Locked subscriptions** (section 6.4, whitepaper 3.12): the write lock, with `locks` and `unlocked`, the refusals `locked` and `lock`, and the lock taken again on reconnecting. Verified by `locks.test.js` alone: no simulator takes a lock yet, and none cuts a connection that holds one while others write.
 
 ---
@@ -63,7 +65,6 @@ Writes have a simulator of their own: three clients of two users write what they
 # Not done
 
 - **`limit`**, as a reason for refusing a transaction.
-- **Gated subscriptions** (sections 6.1 and 7.5).
 - **Throttling presence** (VO6).
 - **`reclaimed` during a connection.** Reclaims are reported only on resuming.
 - **`create` in calls:** a call's arguments are values and references to what the client knows of.

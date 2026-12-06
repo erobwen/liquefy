@@ -130,10 +130,16 @@ export function createDataModel(world) {
     info.id = id;
   }
 
-  /** Takes an object's identity away, when its record has been reclaimed (data model O3). */
+  /**
+   * Takes an object's identity away, when its record has been reclaimed (data model O3). The
+   * identity it had is remembered, so that a weak reference made before the object was stored,
+   * which never learned it, still knows that its target is gone (V4).
+   */
   function clearIdentity(object) {
     const info = infoOf(object);
-    if (info) info.id = undefined;
+    if (!info) return;
+    if (info.id !== undefined) info.formerId = info.id;
+    info.id = undefined;
   }
 
   /** Cascade's id for the object, unique within the world: its local id (data model section 1). */
@@ -164,7 +170,8 @@ export function createDataModel(world) {
     get id() {
       if (this.knownId === undefined && this.localTarget) {
         const target = this.localTarget.deref();
-        if (target !== undefined) this.knownId = identityOf(target);
+        // The target's identity, or the one it had before it was reclaimed.
+        if (target !== undefined) this.knownId = identityOf(target) ?? (infoOf(target) ? infoOf(target).formerId : undefined);
       }
       return this.knownId;
     }

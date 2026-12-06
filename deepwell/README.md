@@ -69,7 +69,10 @@ An object can own something outside the store. A class with a static
 objects that the collector reclaims; what is left to release survives a crash.
 `@liquefy/deepwell/files` has `Directory`, on that: an object that owns a
 directory under a root of the store's, deleted when the object is reclaimed
-([design](documents/design.md), section 9.5).
+([design](documents/design.md), section 9.5). A directory has a fresh name, never
+given twice, or a chosen one (`files.claim(parent, "to-gif")`), which has one
+object that all its owners share, and is found again, with what is in it, by a
+claim made before its directory is deleted.
 
 **Indexes** (`src/indexes.js`, specified in [documents/indexes.md](documents/indexes.md)):
 a class that extends `Index` and defines `keyOf(member)` is a B-tree of

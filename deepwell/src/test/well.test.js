@@ -113,6 +113,22 @@ describe("objects over records: writing and reading back", function () {
     assert.ok([...again.root.tags].includes(target));
     assert.strictEqual(again.root.loose.deref(), target);
   });
+
+  it("says a target is gone once it is reclaimed, also through a weak reference made before it was stored (V4)", function () {
+    const well = openWell();
+    const target = new Chapter();
+    const early = weak(target); // made while the target is local: it knows no identity yet
+    transaction(() => {
+      well.root.target = target;
+      well.root.holder = synchronized({ loose: early }); // written once: nothing encodes the reference again
+    });
+    // Nothing reads it before the target is reclaimed, which would make it learn the identity.
+    transaction(() => { delete well.root.target; });
+    well.workUntilIdle();
+    assert.equal(model.identityOf(target), undefined, "reclaimed, and still in memory");
+    assert.strictEqual(early.deref(), undefined);
+    assert.strictEqual(well.root.holder.loose.deref(), undefined);
+  });
 });
 
 describe("persistence by reachability (data model O2)", function () {

@@ -45,10 +45,12 @@ There is no `delete(id)`, and an application must not build one. Whether somethi
 ```javascript
 picture.work = files.directory(picture.name);         // a directory of its own, at a path chosen for it
 picture.preview = files.inside(picture.work, "preview");   // one inside it, with its own life
+conversion.output = files.claim(picture.work, "to-gif");   // one at a name you choose, shared by all who claim it
 picture.preview = null;                                // the preview's files will go; the rest stays
 ```
 
-- Never choose a path yourself, and never build one from a name. The store gives every directory a path that is never given twice.
+- Never build a path yourself. Take a **fresh** one (`directory`, `inside`) for what is one owner's own, or **claim** a chosen name (`claim`) for what the name decides, such as a conversion to a format.
+- Claim a name only if anyone who arrives at it wants exactly what is in it. A directory claimed again may hold what an earlier owner left, also unfinished: write a file last, or keep in an object whether it is finished, and check before you use it.
 - Never remove such a directory yourself. Nothing else may write under the store's file root.
 - A directory inside another keeps the outer one alive. The outer one is deleted last, or with it.
 

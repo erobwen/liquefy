@@ -2,7 +2,7 @@
   "name": "liquefy",
   "private": true,
   "version": "1.0.0",
-  "description": "The liquefy monorepo: Cascade, a reactive front end framework built on temporal signals - and Flow, the generation before it.",
+  "description": "Liquefy: full stack reactivity for JavaScript - Aquifer, Deepwell, Fountain and Cascade - with Flow, Cascade's predecessor, kept for its history.",
   "author": "Robert Renbris",
   "license": "ISC",
   "workspaces": [
@@ -24,10 +24,15 @@
     "flow.ui/modern",
     "flow.application/demo",
     "flow.application/hello-world",
-    "frozen",
-    "frozen.visualizer"
+    "aquifer",
+    "aquifer.visualizer",
+    "deepwell",
+    "fountain",
+    "fountain.demo",
+    "fountain.pictures"
   ],
   "scripts": {
+    "start": "node scripts/serve-site.mjs",
     "test": "npm test --workspaces --if-present",
     "build": "npm run build -w @liquefy/causality -w @liquefy/cascade.reactive",
     "demo": "npm start -w @liquefy/cascade-demo",
@@ -35,7 +40,10 @@
     "flow:demo": "npm start -w @liquefy/flow-demo",
     "build:site": "node scripts/build-site.mjs",
     "release:check": "node scripts/publish-new-versions.mjs --dry-run",
-    "frozen:visualizer": "npm start -w @liquefy/frozen.visualizer"
+    "aquifer:visualizer": "npm start -w @liquefy/aquifer.visualizer",
+    "fountain:demo": "npm start -w @liquefy/fountain.demo",
+    "fountain:pictures": "npm start -w @liquefy/fountain.pictures",
+    "build:guide": "node scripts/build-guide.mjs"
   },
   "repository": {
     "type": "git",
@@ -53,5 +61,8 @@
     "temporal signals",
     "front end",
     "framework"
-  ]
+  ],
+  "devDependencies": {
+    "marked": "^18.4.0"
+  }
 }

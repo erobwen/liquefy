@@ -182,6 +182,7 @@ function createWorld(configuration) {
     postponeInvalidations,
     continueInvalidations,
     onTransactionEnd,
+    onEvent,
 
     // Debugging and testing
     
@@ -347,6 +348,29 @@ function createWorld(configuration) {
    **********************************/
 
   const transactionEndListeners = [];
+
+  /**********************************
+   *
+   *   Event listeners
+   *
+   *   onEvent(listener) calls listener(event) for every event of the world,
+   *   as onEventGlobal does, and returns a function that removes it. Unlike
+   *   onEventGlobal, it can be added to a world that exists already - one
+   *   shared with others, such as cascade.component's.
+   *
+   **********************************/
+
+  const eventListeners = [];
+
+  function onEvent(listener) {
+    if (typeof(listener) !== "function") throw new Error("onEvent() expects a function.");
+    eventListeners.push(listener);
+    emitEvents = true;
+    return () => {
+      const index = eventListeners.indexOf(listener);
+      if (index !== -1) eventListeners.splice(index, 1);
+    };
+  }
 
   function onTransactionEnd(listener) {
     if (typeof(listener) !== "function") throw new Error("onTransactionEnd() expects a function.");
@@ -1373,6 +1397,7 @@ function createWorld(configuration) {
     // Writes. `this` is the handler.
     result.push = function() {
       const items = argumentsToArray(arguments);
+      checkArrayMethod(this, "push", items);
       const length = mutateArray(this, { kind: "push", items });
       if (emitEvents) emitSpliceEvent(this, length - items.length, null, items);
       return length;
@@ -1380,12 +1405,14 @@ function createWorld(configuration) {
 
     result.unshift = function() {
       const items = argumentsToArray(arguments);
+      checkArrayMethod(this, "unshift", items);
       const length = mutateArray(this, { kind: "unshift", items });
       if (emitEvents) emitSpliceEvent(this, 0, null, items);
       return length;
     };
 
     result.pop = function() {
+      checkArrayMethod(this, "pop", []);
       observeArray(this, "fromEnd", 1);
       const index = contentAtWritePosition(this).length - 1;
       const removed = mutateArray(this, { kind: "pop" });
@@ -1394,6 +1421,7 @@ function createWorld(configuration) {
     };
 
     result.shift = function() {
+      checkArrayMethod(this, "shift", []);
       observeArray(this, "index", 0);
       const length = contentAtWritePosition(this).length;
       const removed = mutateArray(this, { kind: "shift" });
@@ -1426,6 +1454,7 @@ function createWorld(configuration) {
           if (rawCount > length - start) readsLength = true;
         }
       }
+      checkArrayMethod(this, "splice", args.slice(2));
       if (readsLength) observeArray(this, "length");
       for (let i = start; i < start + count; i++) observeArray(this, "index", i);
       const removed = mutateArray(this, { kind: "splice", args });
@@ -1436,12 +1465,24 @@ function createWorld(configuration) {
     ['reverse', 'sort', 'fill', 'copyWithin'].forEach((functionName) => {
       result[functionName] = function() {
         const args = argumentsToArray(arguments);
+        checkArrayMethod(this, functionName, functionName === "fill" ? args.slice(0, 1) : []);
         const before = emitEvents ? contentAtWritePosition(this).slice() : null;
         mutateArray(this, { kind: functionName, args });
         if (emitEvents) emitSpliceEvent(this, 0, before, contentAtWritePosition(this).slice());
         return this.proxy;
       };
     });
+
+    // A per-object check before an array method changes the array (see
+    // innerMeta(object).checkWrite in the README): once for the method, then once
+    // for each element it adds. The key is undefined, since the method
+    // decides where its elements land.
+    function checkArrayMethod(handler, method, items) {
+      const check = handler.meta.checkWrite;
+      if (!check) return;
+      check(undefined, undefined, method);
+      for (const item of items) check(undefined, item, "add");
+    }
 
     // Each a transaction of its own when called at rest - see inOwnTransaction().
     ['push', 'unshift', 'pop', 'shift', 'splice', 'reverse', 'sort', 'fill', 'copyWithin'].forEach((functionName) => {
@@ -1545,6 +1586,7 @@ function createWorld(configuration) {
     if (onWriteGlobal && !onWriteGlobal(this, target, key)) {
       return;
     }
+    if (this.meta.checkWrite) this.meta.checkWrite(key, value, "set");
 
     if (key === "length") {
       const length = Number(value);
@@ -1596,6 +1638,7 @@ function createWorld(configuration) {
 
     if (key === "length") return false;
     if (isArrayIndex(key)) {
+      if (this.meta.checkWrite) this.meta.checkWrite(key, undefined, "delete");
       const index = Number(key);
       const visible = contentAtWritePosition(this);
       if (writerOf(this) === null && !(index in visible)) return true;
@@ -3170,6 +3213,7 @@ function createWorld(configuration) {
     if (onWriteGlobal && !onWriteGlobal(this, target, key)) {
       return;
     }
+    if (this.meta.checkWrite) this.meta.checkWrite(key, value, "set");
 
     // Respect real setters (and reject writes to getter-only properties),
     // mirroring the getter lookup in getHandlerObject.
@@ -3386,6 +3430,7 @@ function createWorld(configuration) {
     if (onWriteGlobal && !onWriteGlobal(this, target, key)) {
       return;
     }
+    if (this.meta.checkWrite) this.meta.checkWrite(key, undefined, "delete");
 
     const time = writeTimeOf(this);
     const writer = writerOf(this);
@@ -3471,6 +3516,7 @@ function createWorld(configuration) {
     if (onWriteGlobal && !onWriteGlobal(this, target, key)) {
       return;
     }
+    if (this.meta.checkWrite) this.meta.checkWrite(key, "value" in descriptor ? descriptor.value : (descriptor.get || descriptor.set), "set");
 
     // A data property's value is written like any other value - what
     // reads see (its writable/enumerable/configurable flags aren't kept).
@@ -3836,6 +3882,7 @@ function createWorld(configuration) {
     if (onEventGlobal) {
       onEventGlobal(event);
     }
+    for (const listener of eventListeners.slice()) listener(event);
 
     if (sendEventsToObjects && typeof(handler.target.onChange) === 'function') { // Consider. Put on queue and fire on end of reaction? onReactionEnd onTransactionEnd
       handler.proxy.onChange(event);
@@ -6366,6 +6413,17 @@ export function getWorld(configuration) {
     worlds[signature] = createWorld(configuration);
   }
   return worlds[signature];
+}
+
+/**
+ * A new world that nobody else can get, and that getWorld() does not keep:
+ * it is gone, with everything in it, when nothing refers to it any longer.
+ * For a world that lives shorter than the program - one made for each of
+ * many stores, say, or for each test. getWorld() keeps every world it has
+ * made, by its configuration, for as long as the program runs.
+ */
+export function newWorld(configuration) {
+  return createWorld({...defaultConfiguration, ...(configuration || {})});
 }
 
 export default getWorld;

@@ -1,0 +1,107 @@
+/* The guide's pages (build-guide.mjs), in the landing page's colors. */
+:root {
+  --navy: #1f2d3b;
+  --navy-deep: #16212c;
+  --card: #22313f;
+  --card-border: #3a5068;
+  --text: #e6eef6;
+  --text-soft: #b4c5d6;
+  --cascade: #95d8f8;
+  --fountain: #7ee0f0;
+  --deepwell: #5fd4c4;
+  --aquifer: #8b93ff;
+  --coral: #ff9595;
+}
+* { box-sizing: border-box; }
+html { background: var(--navy-deep); scroll-padding-top: 16px; }
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 17px;
+  line-height: 1.65;
+  color: var(--text);
+  background: linear-gradient(180deg, var(--navy) 0, var(--navy-deep) 480px) no-repeat;
+  background-color: var(--navy-deep);
+}
+a { color: var(--cascade); text-underline-offset: 2px; }
+a:hover { color: #c3ebfc; }
+:focus-visible { outline: 3px solid var(--coral); outline-offset: 2px; border-radius: 3px; }
+.skip { position: absolute; left: -9999px; top: 8px; padding: 8px 14px; background: var(--cascade); color: var(--navy-deep); border-radius: 6px; font-weight: 600; z-index: 2; }
+.skip:focus { left: 8px; }
+
+/* The bar */
+.bar { display: flex; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--card-border); }
+.bar .home { display: block; line-height: 0; }
+.bar .home img { height: 34px; width: auto; }
+.bar .label { font-size: 13px; font-weight: 600; letter-spacing: 0.3em; text-transform: uppercase; color: var(--text-soft); padding-left: 16px; border-left: 1px solid var(--card-border); }
+
+/* The layout: the menu beside the document, or above it on a narrow screen */
+.layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 40px; max-width: 1240px; margin: 0 auto; padding: 0 24px; }
+.sidebar { padding: 24px 0; }
+.menu { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; }
+.menu > summary { display: none; }
+.menu ul { list-style: none; margin: 0; padding: 0; }
+.menu .section { margin-bottom: 18px; }
+.menu .section-name { display: block; font-size: 13px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--color, var(--text)); margin-bottom: 4px; }
+.menu .group { margin: 10px 0 2px 10px; font-size: 13px; color: var(--text-soft); font-style: italic; }
+.menu a { display: block; padding: 3px 10px; border-left: 2px solid transparent; color: var(--text-soft); text-decoration: none; font-size: 15px; line-height: 1.4; }
+.menu a:hover { color: var(--text); border-left-color: var(--card-border); }
+.menu a[aria-current="page"] { color: var(--text); font-weight: 600; border-left-color: var(--color, var(--cascade)); background: rgba(255, 255, 255, 0.04); }
+
+main { padding: 24px 0 48px; min-width: 0; }
+.document { max-width: 820px; }
+
+/* On this page */
+.toc { max-width: 820px; margin: 20px 0 8px; }
+.toc details { background: var(--card); border: 1px solid var(--card-border); border-radius: 10px; padding: 10px 18px; }
+.toc summary { cursor: pointer; font-weight: 600; color: var(--text-soft); }
+.toc ul { margin: 8px 0 4px; padding-left: 20px; columns: 2 260px; column-gap: 32px; font-size: 15px; }
+.toc li { margin: 3px 0; break-inside: avoid; }
+
+/* The document */
+.document h1 { font-size: 38px; line-height: 1.2; margin: 18px 0 12px; }
+.document h2 { font-size: 27px; line-height: 1.25; margin: 48px 0 12px; padding-top: 18px; border-top: 1px solid var(--card-border); }
+.document h3 { font-size: 21px; margin: 32px 0 8px; }
+.document h4, .document h5, .document h6 { font-size: 18px; margin: 24px 0 6px; }
+.document h1 + p > em:only-child, .document h1 + p em:first-child { color: var(--text-soft); }
+.document .anchor { float: left; margin-left: -1em; width: 1em; color: var(--card-border); text-decoration: none; opacity: 0; }
+.document :is(h1, h2, h3, h4, h5, h6):hover .anchor { opacity: 1; }
+.document p, .document li { color: #d6e2ee; }
+.document strong { color: var(--text); }
+.document li { margin: 4px 0; }
+.document hr { border: none; border-top: 1px solid var(--card-border); margin: 36px 0; }
+.document hr:has(+ h2) { display: none; } /* a section's heading has a rule of its own */
+.document blockquote { margin: 16px 0; padding: 4px 18px; border-left: 3px solid var(--deepwell); background: rgba(95, 212, 196, 0.06); border-radius: 0 8px 8px 0; }
+.document img { max-width: 100%; }
+
+code, pre { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-variant-ligatures: none; }
+:not(pre) > code { font-size: 0.88em; background: rgba(255, 255, 255, 0.08); padding: 1px 5px; border-radius: 4px; }
+pre { margin: 16px 0; padding: 16px 20px; overflow-x: auto; border-radius: 10px; background: #101a24; border: 1px solid var(--card-border); font-size: 14.5px; line-height: 1.5; }
+
+.table { overflow-x: auto; margin: 16px 0; }
+table { border-collapse: collapse; font-size: 15px; min-width: 60%; }
+th, td { padding: 8px 12px; border: 1px solid var(--card-border); text-align: left; vertical-align: top; }
+th { background: var(--card); color: var(--text); }
+td { color: #d6e2ee; }
+
+footer { max-width: 820px; margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--card-border); font-size: 14px; color: var(--text-soft); }
+
+/* Code, in the palette */
+.hljs-comment, .hljs-quote { color: #8fa3b8; font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-literal { color: var(--coral); }
+.hljs-string, .hljs-regexp, .hljs-addition { color: var(--deepwell); }
+.hljs-number, .hljs-symbol, .hljs-bullet { color: #ffc98b; }
+.hljs-title, .hljs-title.function_, .hljs-title.class_, .hljs-section { color: var(--cascade); }
+.hljs-attr, .hljs-attribute, .hljs-property, .hljs-variable, .hljs-params { color: #c9d6ff; }
+.hljs-meta, .hljs-deletion { color: var(--aquifer); }
+
+@media (max-width: 860px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0 16px; }
+  .sidebar { padding: 12px 0 0; }
+  .menu { position: static; max-height: none; background: var(--card); border: 1px solid var(--card-border); border-radius: 10px; padding: 8px 14px; }
+  .menu > summary { display: list-item; cursor: pointer; font-weight: 600; padding: 4px 0; }
+  .menu[open] > ul { margin-top: 10px; }
+  .document h1 { font-size: 30px; }
+  .document h2 { font-size: 23px; }
+  .document .anchor { display: none; }
+}

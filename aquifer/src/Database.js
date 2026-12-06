@@ -1,0 +1,502 @@
+/**
+ * A persistent object store with change-driven garbage collection.
+ *
+ * Objects are records of fields, identified by string ids. ROOT always exists. An object stays
+ * alive as long as it is reachable from ROOT through strong references (`ref(id)`); weak
+ * references (`weak(id)`) do not keep anything alive.
+ *
+ *   const db = new Database();
+ *   db.transaction((tx) => {
+ *     const doc = tx.create({ title: "Hello" });
+ *     tx.set(ROOT, "doc", ref(doc));
+ *   });
+ *   db.collector.run(10);   // incremental GC work, interleaved with transactions
+ *
+ * Application code is expected to only hold ids of objects it reached from ROOT in the same
+ * transaction, or ids it has pinned: a pinned object is a volatile root, kept alive though
+ * nothing refers to it, until it is unpinned or the database is opened again
+ * (documents/persistent-garbage-collection.md §9.4).
+ *
+ * For the layer above (documents/backlog.md, "The interface upward"):
+ *
+ *   tx.pin(id), tx.unpin(id), tx.isPinned(id)   volatile roots
+ *   isHeld(id), db.released(id)                  lazy pins: what the layer above holds is pinned
+ *                                                only when it would otherwise be reclaimed
+ *   tx.commit, db.lastCommit, db.commit()        the commit number of a transaction
+ *   tx.lastChanged(id), db.lastChanged(id)       the commit that last changed an object
+ *   onReclaimed(ids)                             called after a collector step has committed
+ *   tombstone(id, fields), db.tombstones(),      what to keep of a reclaimed object, written
+ *   db.clearTombstone(id)                        in the transaction that deletes it
+ *   db.collector.backlog()                       how much collector work is pending
+ *   db.identity, db.backup(path)                 which database this is; a copy, which is
+ *                                                another database once it is opened
+ */
+
+import { MemoryStore } from "./store/MemoryStore.js";
+import { applyBarrier } from "./gc/barrier.js";
+import { Collector } from "./gc/Collector.js";
+import { GcState, ROOT, ROOT_REGION, keys, clusterRecord } from "./gc/GcState.js";
+import { strongReferences, ref } from "./model.js";
+
+/**
+ * The field of ROOT that holds the pins (volatile roots). It is Aquifer's: get() leaves it out,
+ * set() and delete() refuse it, and replace() keeps it. The layer above escapes its own field
+ * names that begin with "$", so it never meets this one.
+ */
+export const PINS_FIELD = "$pins";
+const PIN_FANOUT = 64;
+
+/**
+ * Where an id's pin goes: a group of the pins object, and a bucket of that group, by FNV-1a.
+ * Two levels of 64, so that a bucket stays small however many objects are pinned: a pin rewrites
+ * its bucket, and with one level of 64 buckets, each held a sixty-fourth of everything pinned.
+ */
+function newIdentity() {
+  const bytes = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function pinPlace(id) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 0x01000193);
+  hash >>>= 0;
+  return { group: "g" + (hash % PIN_FANOUT), bucket: "b" + (Math.floor(hash / PIN_FANOUT) % PIN_FANOUT) };
+}
+
+/** Whether an id's pin is stored, read through a store transaction: the record, not bookkeeping. */
+function storedPin(storeTransaction, id) {
+  const read = (objectId) => storeTransaction.get(keys.objectKey(objectId)) || {};
+  const pins = read(ROOT)[PINS_FIELD];
+  if (pins === undefined) return false;
+  const { group, bucket } = pinPlace(id);
+  const groupRef = read(pins.$ref)[group];
+  const bucketRef = groupRef && read(groupRef.$ref)[bucket];
+  return bucketRef !== undefined && read(bucketRef.$ref)[id] !== undefined;
+}
+
+export class Database {
+  constructor({ store = new MemoryStore(), onReclaim, onReclaimed, tombstone, isHeld = null, options = {} } = {}) {
+    // A tombstone hook is given to the collector with its options: it is asked as a record is deleted.
+    if (typeof(tombstone) === "function") options = { ...options, tombstone };
+    this.options = options;
+    this.store = store;
+    store.transaction((tx) => {
+      // The database's identity: made with it, and made anew when a backup of it is opened, so
+      // that what remembers commit numbers and ids of one database can tell it from another, or
+      // from an earlier copy of itself, which would hand them out again (see backup()).
+      if (tx.get("meta/database") === undefined || tx.get("meta/backup")) {
+        tx.put("meta/database", newIdentity());
+        if (tx.get("meta/backup")) tx.delete("meta/backup");
+      }
+      if (tx.has(keys.objectKey(ROOT))) {
+        // A store made before cohorts had keys for the scheduler is given them, once (K1).
+        if (!tx.get("meta/cohortKeys")) {
+          for (const [, cohort] of tx.range("c/")) new GcState(tx, options).saveCohort(cohort);
+          tx.put("meta/cohortKeys", true);
+        }
+        // A store made before the edge index had its second order is given it, once (Y2).
+        if (tx.get("meta/edgeIndex") && !tx.get("meta/reverseEdgeIndex")) {
+          for (const [key, count] of tx.range("y/")) {
+            const [, region, source, target] = key.split("/");
+            tx.put(keys.reverseKey(region, target, source), count);
+          }
+          tx.put("meta/reverseEdgeIndex", true);
+        }
+        return;
+      }
+      tx.put(keys.objectKey(ROOT), {});
+      tx.put(keys.metaKey(ROOT), { region: ROOT_REGION, treeParent: null, cohort: null, shared: false, deferred: null });
+      tx.put(keys.regionKey(ROOT_REGION), { ...clusterRecord(ROOT_REGION, 0, null), objects: 1, weight: 1 });
+      tx.put(keys.topKey(ROOT_REGION), true);
+      // Says that this store has the edge index, for tools that check it (the oracle).
+      if (new GcState(tx, options).options.edgeIndex) {
+        tx.put("meta/edgeIndex", true);
+        tx.put("meta/reverseEdgeIndex", true);
+      }
+      tx.put(keys.regionMemberKey(ROOT_REGION, ROOT), true);
+      tx.put("meta/cohortKeys", true);
+    });
+    // Lazy pins (design §9.4, invariant H2): the ids pinned because they were held when they would
+    // have been reclaimed, and those of them whose hold has ended, to be unpinned.
+    this.isHeld = isHeld;
+    this.lazyPins = new Set();
+    this.pendingUnpins = new Set();
+    this.collector = new Collector(store, {
+      onReclaim, onReclaimed, options,
+      isHeld,
+      isPinnedIn: storedPin,
+      pinHeld: (ids) => this.transaction((tx) => {
+        for (const id of ids) {
+          if (!tx.exists(id)) continue;
+          this.pendingUnpins.delete(id);
+          // A pin the application made stays the application's: the release does not end it.
+          if (tx.isPinned(id)) continue;
+          tx.pin(id);
+          this.lazyPins.add(id);
+        }
+      }),
+    });
+    /** The commit number of the last application transaction run through this object. */
+    this.lastCommit = this.commit();
+    /** This database's identity, a string: another for every database, and for every backup of it opened. */
+    this.identity = store.get("meta/database");
+    this.clearPins();
+  }
+
+  /**
+   * Copies the database, as it is at its last commit, into the directory `path`, while it runs.
+   * The copy is marked as a backup: opened, it takes a new identity (`db.identity`), so that a
+   * database restored from it is not taken for the one it was copied from. That one has gone on
+   * to hand out commit numbers and ids that the copy will hand out again, to other objects.
+   *
+   * Only a store that can copy itself does it (LmdbStore). A copy made otherwise, of the files of
+   * a stopped database, keeps the identity of the database.
+   */
+  backup(path) {
+    if (typeof(this.store.backup) !== "function") throw new Error("This store cannot back up its database.");
+    return this.store.backup(path, { "meta/backup": true });
+  }
+
+  /**
+   * Pins are volatile: they last as long as the process that made them. Opening a database
+   * ends the pins of the process before, in one transaction; what nothing else holds is then
+   * collected as usual.
+   */
+  clearPins() {
+    const root = this.store.get(keys.objectKey(ROOT));
+    if (!root || root[PINS_FIELD] === undefined) return;
+    const pinsId = root[PINS_FIELD].$ref;
+    const pins = this.store.get(keys.objectKey(pinsId));
+    if (!pins || Object.keys(pins).length === 0) return;
+    this.transaction((tx) => tx.replace(pinsId, {}));
+  }
+
+  /**
+   * Runs `fn(tx)` as one atomic transaction, including the write barrier. The transaction's
+   * commit number is `tx.commit` afterwards, and `db.lastCommit`.
+   */
+  transaction(fn) {
+    let tx;
+    const result = this.store.transaction((storeTransaction) => {
+      tx = new ObjectTransaction(storeTransaction, this.options);
+      // Lazy pins whose holds have ended go with the next transaction.
+      if (this.pendingUnpins.size > 0) {
+        for (const id of this.pendingUnpins) {
+          if (tx.exists(id) && tx.isPinned(id)) tx.unpin(id);
+          this.lazyPins.delete(id);
+        }
+        this.pendingUnpins.clear();
+      }
+      const value = fn(tx);
+      tx.finish();
+      return value;
+    });
+    this.lastCommit = tx.commit;
+    return result;
+  }
+
+  /**
+   * The layer above no longer holds an object. If it was pinned because it was held (lazily), it
+   * is unpinned in the next transaction; `releaseNow()` makes that transaction at once.
+   */
+  released(id) {
+    if (this.lazyPins.has(id)) this.pendingUnpins.add(id);
+  }
+
+  /** Unpins what is no longer held, in a transaction of its own, unless there is nothing to unpin. */
+  releaseNow() {
+    if (this.pendingUnpins.size > 0) this.transaction(() => {});
+  }
+
+  /** The commit number of the last committed application transaction: the logical clock. */
+  commit() {
+    return this.store.get("meta/clock") ?? 0;
+  }
+
+  /** The commit that last changed an object, or undefined if it does not exist. */
+  lastChanged(id) {
+    if (!this.store.has(keys.objectKey(id))) return undefined;
+    return this.store.get(keys.versionKey(id)) ?? 0;
+  }
+
+  /** Reads an object's fields from committed state, or undefined if it does not exist. */
+  get(id) {
+    const record = this.store.get(keys.objectKey(id));
+    if (id === ROOT && record) delete record[PINS_FIELD];
+    return record;
+  }
+
+  /**
+   * Reads many objects in one call, from committed state: a Map from each id that exists to its
+   * fields. An id with no object is left out. The layer above asks for a whole round of a
+   * selection this way, so that a store that has to wait for a read waits once for all of them.
+   */
+  getMany(ids) {
+    const records = new Map();
+    for (const id of ids) {
+      if (records.has(id)) continue;
+      const record = this.get(id);
+      if (record !== undefined) records.set(id, record);
+    }
+    return records;
+  }
+
+  /**
+   * The tombstones not yet cleared, oldest identities first: `[{ id, value }]`, at most `limit`.
+   *
+   * A tombstone is what the `tombstone(id, fields)` hook returned when the collector deleted an
+   * object: it is written in the same transaction as the deletion, so that neither happens
+   * without the other, and stays until `clearTombstone(id)`. The layer above uses it to release
+   * what the object stood for outside the database, such as a file: it does the work, then
+   * clears the tombstone, and after a crash finds what is left to do.
+   */
+  tombstones(limit = Infinity) {
+    // Only as many keys as asked for are read: a release asks for one at a time, and reading every
+    // tombstone's key for each made releasing thousands of them quadratic.
+    const prefix = keys.tombstonePrefix;
+    return this.store.keysBetween(prefix, prefix + "￿", limit).map((key) => ({ id: key.slice(prefix.length), value: this.store.get(key) }));
+  }
+
+  /** Whether any tombstone is left. */
+  hasTombstones() {
+    return this.store.first(keys.tombstonePrefix) !== undefined;
+  }
+
+  /** Clears a tombstone: what it stood for has been released. */
+  clearTombstone(id) {
+    this.store.transaction((tx) => tx.delete(keys.tombstoneKey(id)));
+  }
+
+  /** Ids of all stored objects. */
+  objectIds() {
+    return this.store.keys("o/").map((key) => key.slice(2));
+  }
+}
+
+export class ObjectTransaction {
+  constructor(storeTransaction, options = {}) {
+    this.tx = storeTransaction;
+    this.options = options;
+    this.gc = new GcState(storeTransaction, options);
+    this.created = new Set();
+    this.referencesBefore = new Map(); // id → strong references at first modification
+    this.holds = new Map(); // id → hold lifetime
+    this.releases = new Set();
+    this.changed = new Set(); // ids of existing objects this transaction wrote
+    // The records this transaction wrote, as it last wrote them: a later write to the same
+    // object, and finish(), take the record from here, not from the store, where each read
+    // decodes it anew (a removal of a hundred pictures read 119 records 338 times, 2026-12-03).
+    this.records = new Map();
+    /** The commit number of this transaction, once it has finished. */
+    this.commit = undefined;
+    this.finished = false;
+  }
+
+  create(fields = {}) {
+    const id = this.gc.nextId("n");
+    this.write(id, fields);
+    this.created.add(id);
+    return id;
+  }
+
+  get(id) {
+    const record = this.read(id);
+    if (id === ROOT) delete record[PINS_FIELD];
+    return record;
+  }
+
+  /** The stored record, with nothing left out. */
+  read(id) {
+    const record = this.tx.get(keys.objectKey(id));
+    if (record === undefined) throw new Error(`No object ${id}`);
+    return record;
+  }
+
+  /** Whether the object exists. One that is being reclaimed counts as gone already. */
+  exists(id) {
+    return this.tx.has(keys.objectKey(id)) && !this.gc.isDead(id);
+  }
+
+  /** Writes an object's record, and remembers it for the rest of the transaction. */
+  write(id, record) {
+    this.tx.put(keys.objectKey(id), record);
+    this.records.set(id, record);
+  }
+
+  set(id, field, value) {
+    this.patch(id, { [field]: value });
+  }
+
+  delete(id, field) {
+    this.patch(id, { [field]: undefined });
+  }
+
+  /** Sets several fields of an object, and deletes those given as undefined, in one write. */
+  patch(id, fields) {
+    for (const field of Object.keys(fields)) refusePinsField(id, field);
+    const record = { ...this.touch(id) }; // a copy: what was written before may be the caller's
+    for (const [field, value] of Object.entries(fields)) {
+      if (value === undefined) delete record[field];
+      else record[field] = value;
+    }
+    this.write(id, record);
+  }
+
+  /**
+   * Holds an object that this transaction disconnects, so that it is not collected while the
+   * application keeps it for later: `{ transactions: n }` or `{ milliseconds: n }`.
+   *
+   * The hold ends when the object is linked in again (automatically, without marking anything),
+   * when it expires (then it is collected if nothing references it), or with release(id).
+   * If this transaction does not actually detach the object, because it is still referenced
+   * through its tree parent or another verified referrer, the hold has no effect
+   * (invariants.md, H1).
+   */
+  hold(id, lifetime) {
+    if (!lifetime || (lifetime.transactions === undefined) === (lifetime.milliseconds === undefined)) {
+      throw new Error("hold needs exactly one of { transactions } or { milliseconds }");
+    }
+    this.get(id);
+    this.holds.set(id, lifetime);
+  }
+
+  /** Ends the hold on an object now: it is collected soon unless it has been linked in again. */
+  release(id) {
+    this.releases.add(id);
+  }
+
+  /** Replaces all fields of an object. ROOT keeps its pins. */
+  replace(id, fields) {
+    const record = this.touch(id);
+    if (id === ROOT) {
+      if (Object.prototype.hasOwnProperty.call(fields, PINS_FIELD)) refusePinsField(id, PINS_FIELD);
+      if (record[PINS_FIELD] !== undefined) fields = { ...fields, [PINS_FIELD]: record[PINS_FIELD] };
+    }
+    this.write(id, fields);
+  }
+
+  /**
+   * Pins an object: makes it a volatile root, kept alive though nothing in the database refers
+   * to it, until it is unpinned or the database is opened again. Pinning a pinned object, and
+   * unpinning one that is not pinned, does nothing; the layer above counts its own holds.
+   *
+   * A pin is an ordinary strong reference, from a bucket object reachable from ROOT, so the
+   * collector's invariants cover pins unchanged.
+   */
+  pin(id) {
+    if (!this.exists(id)) throw new Error(`No object ${id} to pin`);
+    const bucket = this.pinBucketOf(id, true);
+    if (this.read(bucket)[id] === undefined) this.set(bucket, id, ref(id));
+  }
+
+  unpin(id) {
+    const bucket = this.pinBucketOf(id, false);
+    if (bucket !== undefined && this.read(bucket)[id] !== undefined) this.delete(bucket, id);
+  }
+
+  isPinned(id) {
+    const bucket = this.pinBucketOf(id, false);
+    return bucket !== undefined && this.read(bucket)[id] !== undefined;
+  }
+
+  /**
+   * The bucket object for an id's pin, made, with the pins object and its group, if `make` and
+   * missing. The identities of the pins object, its groups and their buckets are remembered for
+   * the transaction: a hundred pins read each of those records once, not a hundred times.
+   */
+  pinBucketOf(id, make) {
+    this.pinPlaces ??= new Map(); // a pins object, group or bucket, by path → its identity
+    let pins = this.pinPlaces.has("") ? ref(this.pinPlaces.get("")) : this.read(ROOT)[PINS_FIELD];
+    if (pins === undefined) {
+      if (!make) return undefined;
+      pins = ref(this.create({}));
+      const root = { ...this.touch(ROOT), [PINS_FIELD]: pins };
+      this.write(ROOT, root);
+    }
+    this.pinPlaces.set("", pins.$ref);
+    const { group, bucket } = pinPlace(id);
+    const child = (parent, name, path) => {
+      if (this.pinPlaces.has(path)) return this.pinPlaces.get(path);
+      let found = this.read(parent)[name];
+      if (found === undefined) {
+        if (!make) return undefined;
+        found = ref(this.create({}));
+        this.write(parent, { ...this.touch(parent), [name]: found });
+      }
+      this.pinPlaces.set(path, found.$ref);
+      return found.$ref;
+    };
+    const groupId = child(pins.$ref, group, group);
+    return groupId === undefined ? undefined : child(groupId, bucket, group + "/" + bucket);
+  }
+
+  /** The commit that last changed an object (0 if it has not changed since this was kept). */
+  lastChanged(id) {
+    this.read(id);
+    return this.tx.get(keys.versionKey(id)) ?? 0;
+  }
+
+  touch(id) {
+    const record = this.records.get(id) ?? this.read(id);
+    if (!this.created.has(id)) this.changed.add(id);
+    if (!this.created.has(id) && !this.referencesBefore.has(id)) {
+      this.referencesBefore.set(id, strongReferences(record));
+    }
+    return record;
+  }
+
+  /** Computes the net edge diff and runs the write barrier. */
+  finish() {
+    if (this.finished) throw new Error("Transaction already finished");
+    this.finished = true;
+
+    const added = [];
+    const removed = [];
+    const counts = [];
+
+    for (const id of [...this.created, ...this.referencesBefore.keys()]) {
+      const record = this.records.get(id) ?? this.read(id);
+      const before = this.referencesBefore.get(id) ?? new Map();
+      const after = strongReferences(record);
+      // Strong references must point at existing objects. Weak references may dangle (§4.4).
+      // Only the references this transaction added are looked up: one that was there before named
+      // an object that existed then, and nothing referred to from a live object is reclaimed, nor
+      // does the collector run inside a transaction. Looking up every reference of every changed
+      // record made adding one object to a long list cost a lookup for each of its elements.
+      for (const target of after.keys()) {
+        if (!before.has(target) && !this.exists(target)) throw new Error(`Object ${id} references missing object ${target}`);
+      }
+      for (const [target, count] of after) {
+        if (!before.has(target)) added.push({ source: id, target });
+        if (before.get(target) !== count) counts.push({ source: id, target, count });
+      }
+      for (const target of before.keys()) {
+        if (!after.has(target)) {
+          removed.push({ source: id, target });
+          counts.push({ source: id, target, count: 0 });
+        }
+      }
+    }
+
+    applyBarrier(
+      this.tx,
+      { created: this.created, added, removed, counts, holds: this.holds, releases: this.releases },
+      this.options,
+      this.gc,
+    );
+
+    // The barrier has ticked the clock: this is the transaction's commit number. Every object it
+    // changed, and every new object that was kept, records it (backlog, "The interface upward").
+    this.commit = this.gc.clock();
+    for (const id of [...this.created, ...this.changed]) {
+      if (this.tx.has(keys.objectKey(id))) this.tx.put(keys.versionKey(id), this.commit);
+    }
+  }
+}
+
+function refusePinsField(id, field) {
+  if (id === ROOT && field === PINS_FIELD) throw new Error(`ROOT's field ${PINS_FIELD} is Aquifer's: use pin() and unpin()`);
+}
+
+export { ROOT };

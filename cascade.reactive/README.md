@@ -59,6 +59,11 @@ It is possible to create several instances of cascade.reactive, called worlds, e
 
 Calling getWorld multiple times with the same unique name given in the configuration, will return the same world object. Only the options given the first time will be considered. For consequtive calls with the same world name, the options will be ignored.
 
+getWorld keeps every world it has made for as long as the program runs. For a world that lives shorter than the program, one for each of many stores or for each test, use newWorld, which gives a world of your own that is gone when nothing refers to it any longer:
+
+    import { newWorld } from "@liquefy/cascade.reactive";
+    let mine = newWorld({ name: "mine" }); // never the same world twice, and not kept
+
 
 # Quick Example
 
@@ -146,7 +151,7 @@ Each is empty until something is put in it, made the first time it is asked for,
 
 A record is made at the baseline, whoever asks for it first: one first asked for inside a repeater is not that repeater's, and stays when it reruns or is retracted.
 
-innerMeta(object) is cascade.reactive's own bookkeeping about the object, such as innerMeta(object).id, a system wide unique id for that particular object - useful for keys. Read it; only cascade.reactive writes it (save for rebuildTwin, below). Underneath, it is the one property an observable answers itself instead of passing on to its target. Its name is configurable (objectMetaProperty): by default `cascadeMetadataObject`, a long name that no application data is likely to use (until 4.0.0 it was `causality`, after the library this one grew from). Use innerMeta(object), and it does not matter.
+innerMeta(object) is cascade.reactive's own bookkeeping about the object, such as innerMeta(object).id, a system wide unique id for that particular object - useful for keys. Read it; only cascade.reactive writes it (save for checkWrite and rebuildTwin, below). Underneath, it is the one property an observable answers itself instead of passing on to its target. Its name is configurable (objectMetaProperty): by default `cascadeMetadataObject`, a long name that no application data is likely to use (until 4.0.0 it was `causality`, after the library this one grew from). Use innerMeta(object), and it does not matter.
 
 ## ensure (MobX autorun)
 
@@ -283,9 +288,33 @@ sourcesOf(observer) lists what a repeater (its own reads, not its child repeater
 
 kind is "property" (key is the property's name), "keys" (it enumerated the object), "elements" (it read an array's elements or length) or "prototype" (it read a method or getter on the prototype; key is null, since which one is not kept).
 
+## innerMeta(object).checkWrite
+
+A function set on one object's inner metadata, asked before every write to that object: `checkWrite(key, value, operation)`. It refuses a write by throwing; the write is then not made, no event is emitted, and nothing is invalidated.
+
+```js
+const settings = observable({});
+innerMeta(settings).checkWrite = (key, value) => {
+  if (typeof value === "function") throw new Error("No functions in settings.");
+};
+settings.tabs = 4;         // fine
+settings.load = () => {};  // throws, and settings.load stays undefined
+```
+
+`operation` says what kind of write it is:
+
+- `"set"`: an assignment, or `Object.defineProperty` (with the value, or with the getter or setter of an accessor).
+- `"delete"`: a delete, with an undefined value.
+- the name of an array method (`"push"`, `"unshift"`, `"pop"`, `"shift"`, `"splice"`, `"sort"`, `"reverse"`, `"fill"`, `"copyWithin"`), asked once before the method changes anything, with an undefined key and value;
+- `"add"`: then once for each element the method adds, with an undefined key, since the method decides where the element lands.
+
+A check that only cares about values looks at `"set"` and `"add"`; one that decides who may change the object at all, such as authorization, looks at every call.
+
+Unlike `onWriteGlobal`, which a world has once and which is told only the key, `checkWrite` belongs to one object and is given the value. Deepwell uses it for the write check of its synchronized objects.
+
 ## innerMeta(object).rebuildTwin
 
-The re building mechanism internally uses a forwarding mechanism that can be used directly - the one place where you write to innerMeta(). To use it, simply type innerMeta(myObject).rebuildTwin = otherObject. This will cause myObject have the identity of myObject, but the state of otherObject. Quite useful for some very special scenarios. innerMeta(myObject) itself is never forwarded: it stays myObject's own, id included. A getter, though, runs on the object it is forwarded to, so inside a getter `this` is otherObject, and innerMeta(this).id is otherObject's id - in a rebuild, the temporary twin's. Also, forwarding takes place before any onReadGlobal and onWriteGlobal event can be fired, those events will be fired, but for the object that the object was forwarding to.
+The re building mechanism internally uses a forwarding mechanism that can be used directly - with checkWrite, the only places where you write to innerMeta(). To use it, simply type innerMeta(myObject).rebuildTwin = otherObject. This will cause myObject have the identity of myObject, but the state of otherObject. Quite useful for some very special scenarios. innerMeta(myObject) itself is never forwarded: it stays myObject's own, id included. A getter, though, runs on the object it is forwarded to, so inside a getter `this` is otherObject, and innerMeta(this).id is otherObject's id - in a rebuild, the temporary twin's. Also, forwarding takes place before any onReadGlobal and onWriteGlobal event can be fired, those events will be fired, but for the object that the object was forwarding to.
 
 
 ## transaction
@@ -298,6 +327,16 @@ It is possible to do many changes at once, before cascade.reactive has a chance 
     })
 
 Warning: A transaction should typically only write data, as reading data inside a transaction might result in reading non-updated data since all repeaters are frozen inside the transaction.
+
+## onEvent
+
+onEvent(listener) calls the listener with every event of the world - each set, delete and array change - as an onEventGlobal callback does, and returns a function that removes it:
+
+    const stop = onEvent((event) => noticeChange(event));
+    ...
+    stop();
+
+Unlike onEventGlobal, which is part of a world's configuration, it can be added to a world that already exists, and that others share: cascade.component's world, say, so that what components read and what a store watches is one world.
 
 ## onTransactionEnd
 

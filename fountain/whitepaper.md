@@ -1,8 +1,8 @@
 # A Reactive Distributed Object Database
-## Architecture, Persistent Reachability, and Hierarchical Garbage Collection
+## Fountain: architecture, synchronization, and security
 
-**Status:** Architectural proposal and research draft  
-**Date:** November 2026
+**Status:** A design, most of which is built. All three layers exist: Aquifer (records and garbage collection), Deepwell (persistent objects, indexes) and Fountain (users, clients, the protocol, queries, worker clients), with two applications on them. Decisions are listed in section 1.3 and what is open in section 8; section 10 says what is built, what is described here and not built, and what is built and described elsewhere. Reviewed against the code 2026-12-05.  
+**Date:** November 2026, revised December 2026
 
 ---
 
@@ -12,17 +12,11 @@ This paper proposes a persistent, distributed JavaScript object database designe
 
 The central idea is to make persistent objects behave as much as possible like ordinary JavaScript objects, while providing transparent persistence, identity, synchronization, authorization, and garbage collection.
 
-A central server maintains the authoritative object graph. Clients subscribe to objects or reactive projections through WebSocket connections, receiving incremental updates as the underlying data changes. Object-level authorization is expressed through application-defined JavaScript methods, allowing security rules to be integrated naturally into the object model.
+A central server maintains the authoritative object graph. Clients subscribe to selections of objects through WebSocket connections, receiving incremental updates as the underlying data changes. Users are part of the database from the start. Object-level authorization is expressed through application-defined JavaScript methods that run the same on clients and on the server, and a session object, whose methods a client calls remotely, is the server's API and its security gateway.
 
-The architecture also supports shared, immutable snapshots for large numbers of passive consumers, reducing the computational and networking overhead of maintaining thousands of individual live subscriptions.
+What a client synchronizes is defined by data selectors: functions that, starting from one object, select the set of objects that belong together, such as everything in a document. A selection is maintained reactively as the graph changes. Code loads explicitly, through subscriptions that hold a selection while they are active, and every object carries observable metadata, such as whether it is loaded and whether its changes are saved. Writes form one real-time stream to the server, in which the last write wins, or, for a gated subscription, in which a write succeeds only against what its writer saw, and conflicts are marked rather than overwritten. Indexes are built from ordinary persistent objects and kept up to date by persistent repeaters: pure computations, such as an index key, whose dependencies are stored rather than held in memory, so that they are evaluated again when something they read changes, also after a restart. A query over such an index is live: its result is updated as objects arrive, change, and leave.
 
-What a client synchronizes is defined by data selectors: functions that, starting from one object, select the set of objects that belong together, such as everything in a document. A selection is maintained reactively as the graph changes. Code loads explicitly, through subscriptions that hold a selection while they are active, and every object carries observable metadata, such as whether it is loaded and whether its changes are saved. Writes form one real-time stream to the server, in which the last write wins. Indexes are built from ordinary persistent objects and kept up to date by persistent repeaters: pure computations, such as an index key, whose dependencies are stored rather than held in memory, so that they are evaluated again when something they read changes, also after a restart. A query over such an index is live: its result is updated as objects arrive, change, and leave.
-
-A major architectural challenge is persistent garbage collection. Unlike an ordinary in-memory garbage collector, a persistent database must identify unreachable objects without requiring periodic, expensive scans of the entire database.
-
-The initial proposal uses a continuously maintained spanning tree of reachable objects, together with complete incoming-reference information. When references are removed, detached subtrees become unstable and are incrementally examined for alternative connections to the reachable graph. Objects that cannot reconnect are eventually reclaimed, including cyclic structures.
-
-The longer-term proposal extends this approach using automatically discovered, recursively nested graph regions. Each region maintains precise internal reference information while summarizing references crossing its boundaries. A hierarchical collector can then restrict reachability searches to relevant regions and potentially reclaim entire unreachable regions without traversing their contents individually.
+Objects are never deleted explicitly. Whatever cannot be reached from the database's root is garbage, and is found incrementally as references change, without scanning the database. That collector exists, in Aquifer, and is summarized in section 7.
 
 The overall goal is a database architecture in which persistence, reactive computation, synchronization, indexing, and garbage collection are incremental operations over a shared object graph.
 
@@ -55,7 +49,7 @@ The system should provide:
 
 4. **Reactive subscriptions.** Clients automatically receive changes to the data they observe.
 
-5. **Fine-grained authorization.** Read and write permissions can be defined on individual objects.
+5. **Fine-grained authorization.** Read and write permissions can be defined on individual objects, for users that are part of the database from the start.
 
 6. **Collaborative editing.** Multiple clients can interact with the same object graph in real time.
 
@@ -63,7 +57,7 @@ The system should provide:
 
 8. **Incremental garbage collection.** Unreachable persistent objects can be reclaimed without regularly scanning the complete database.
 
-9. **Scalable read distribution.** Large populations of read-only consumers can share immutable snapshots.
+9. **A base to build on, rather than a set of features.** Last-write-wins instead of conflict resolution, ordinary objects instead of built-in indexes, authorization methods instead of a permission system. Locks, text merging, and specialized queries are built by applications from these.
 
 10. **A small, general-purpose core.** Specialized functionality should be implemented using ordinary objects and reusable graph operations whenever practical.
 
@@ -76,12 +70,48 @@ The aim is that building a distributed, real-time, multi-user application should
 That has a cost. Reads are tracked, selections are kept per session, and derived data is maintained on every write. The architecture accepts this overhead in exchange for the simplicity of the programming model, and it knows where the overhead is:
 
 - **Tracking reads in memory** is cheap. Cascade already does it on every client.
-- **Stored dependency records** are the real cost, because they turn one write into several. They are needed only for derived values that read objects other than the one they belong to, they change only when what is read changes, and they can be made coarse (section 6.4).
-- **Per-session selections** cost server memory in proportion to what each client holds (section 17.9).
+- **Stored dependency records** are the real cost, because they turn one write into several. They are needed only for derived values that read objects other than the one they belong to, they change only when what is read changes, and they can be made coarse (section 5.4).
+- **Per-session selections** cost server memory in proportion to what each client holds (section 8.2).
 
-For the cases where the general mechanism costs too much, there is an escape hatch with ordinary request and response semantics. A query is a named server-local object (section 6.6). What produces its result is hidden behind the name, so an expensive query can be given an optimized implementation, or one whose result is not kept up to date, without changing the clients that use it.
+For the cases where the general mechanism costs too much, there is an escape hatch with ordinary request and response semantics. A query is a named server-local object (section 5.6). What produces its result is hidden behind the name, so an expensive query can be given an optimized implementation, or one whose result is not kept up to date, without changing the clients that use it.
 
 The default is live and simple; optimization is local and does not change the model.
+
+## 1.3 Decisions so far
+
+| Decision | Section |
+|---|---|
+| Three layers: Aquifer stores records and collects garbage, Deepwell makes them persistent objects with `load`, Fountain adds users and clients. Aquifer does not depend on Cascade. | 2.6 |
+| References are one way, as in JavaScript. No incoming references in the model. | 2.2 |
+| A synchronized object is a Cascade observable, made by extending `Synchronized` or with `synchronized()`. Plain data is a frozen value, synchronized as a whole. An unfrozen plain object in a synchronized field throws. No `#private` fields. | 2.5 |
+| An object is local where it is made, and is stored and sent when an object that already is comes to refer to it. On the server, being stored always means being reachable from the root. | 2.2 |
+| The layers use the same names and one Cascade world per machine: `synchronized`, and `load` beside `subscribe`. | 2.6 |
+| Sessions, connections and presence objects are volatile: synchronized, never stored, without commit numbers. | 2.3 |
+| A write is judged, by the gated check and by `canWrite`, against the state before it is applied. | 3.9 |
+| There is one way to reconnect, which assumes the server remembers nothing of the client but its applied transactions. | 8.14 |
+| Synchronized arrays are supported but expected to be small. Large collections are trees or linked structures. | 2.5 |
+| Weak references follow JavaScript's `WeakRef`. Erasure is done by overwriting. | 2.5, 8.15 |
+| Constructors run once, where an object is created, and never on loading. | 2.5 |
+| Loading is explicit: `subscribe` on a client, `load` on the server, each with a starting object and a named selector. | 3.7 |
+| The server alone decides what a selection contains. Clients do not run selectors. | 3.4 |
+| Selections are per session. They are not shared between users. | 4.4 |
+| Writes are one real-time stream, and the last write wins. No conflict detection or merging in the base model. | 3.9 |
+| Per subscription, synchronization can be gated: a write succeeds only against the values its writer saw, and server changes to locally edited fields are marked out of sync instead of applied. Resolving is the application's procedure, built on pull and force. | 3.10 |
+| Stricter rules, such as locks, are built by applications from authorization. | 3.9 |
+| A subscription can be locked: while a client holds it, no other client writes to what it selects. The lock is on all of the selection or refused, follows the selection, and is volatile. | 3.12 |
+| Users, sessions and authentication are part of Fountain from the start. | 4.1 |
+| Security is activated per class, by defining `canRead` and `canWrite`, and runs the same on both sides. | 4.2 |
+| A client's subscriptions form a forest whose roots the server gives. A client can subscribe from, write to, and refer to only what is in it. Arrays and classless objects come along as parts, and are written under the `canWrite` of the selection's root. Without security methods, everything reachable is freely editable. | 3.4, 4.2 |
+| A client calls the server only through methods of its session. Every method of the session class is remote. | 4.5 |
+| Session methods are synchronous on the server and atomic. External effects happen after the commit. | 4.5 |
+| A client starts from its session, and server code from the database's root. | 4.5 |
+| A stub reveals that an object exists, and its class. | 3.4 |
+| Different repeaters run on clients and on the server. Repeaters on both sides that write the same data are an application bug. | 3.8 |
+| What keeps derived data up to date is a persistent repeater: a pure computed value with a reaction, defined by an object and its methods. | 5.3 |
+| Index trees are maintained by the index's own code, not by repeaters. B-trees are the default. | 5.3 |
+| The collector is Aquifer's: a maintained spanning tree with regions and cohorts. | 7 |
+| Fountain does background work, garbage collection included, in short timed turns between the messages it handles, whenever there is any. | 2.6, 8.20 |
+| Shared publications for large readerships are left for later. | 8.13 |
 
 ---
 
@@ -130,14 +160,16 @@ The server is responsible for:
 
 Clients maintain local representations of subscribed objects and use reactive computations to update their interfaces.
 
+The server is built in three layers, Aquifer, Deepwell and Fountain, described in section 2.6.
+
 ## 2.2 Persistent JavaScript objects
 
 An application might define:
 
 ```javascript
-class Document extends PersistentObject {
+class Document extends Synchronized {
     title = "Untitled";
-    chapters = [];
+    chapters = synchronized([]);
 
     canRead(user) {
         return this.owner === user ||
@@ -160,33 +192,38 @@ document.chapters.push(
 );
 ```
 
-The database infrastructure detects these operations and records the corresponding persistent mutations.
+`Synchronized` is the base class of objects that are kept in step with others: with the user interface, with what is stored, and with copies on other machines. A plain object or an array is made the same kind of object with `synchronized()` (section 2.5).
 
-Objects are assigned stable identifiers. References between persistent objects are stored as identifiers rather than requiring the entire referenced object to be embedded.
+A new object is local to where it was made. It is stored, and sent, when an object that already is comes to refer to it, as the chapter above does when it is pushed onto the document's list. Nothing is saved by calling a method.
 
-A conceptual storage representation might be:
+Objects are given stable identities. A reference between objects is stored as the identity of its target, not as a copy of it:
 
 ```json
 {
-  "$id": "document-123",
-  "$type": "Document",
+  "$class": "Document",
   "$version": 2,
   "title": "A New Title",
-  "chapters": [
-    {"$ref": "chapter-456"}
-  ]
+  "chapters": { "$ref": "n456" }
 }
 ```
 
-Executable class definitions are not stored as database records. Instead, stored objects are associated with registered application classes when loaded.
+The class itself is not stored. A stored object names its class, and is given that class's prototype when it is loaded. The exact form of a record is specified in [the data model](../deepwell/documents/data-model.md).
+
+**References are one way**
+
+A reference between persistent objects is an ordinary JavaScript reference: it goes from one object to another, and the object referred to does not know about it.
+
+Fountain does not offer references back to the objects that refer to an object as part of the model. An application that needs a child to know its parent, in a tree, stores a `parent` field explicitly, as it would in plain JavaScript.
+
+Whatever the garbage collector keeps about incoming references internally is its own business, and not visible to applications. An earlier attempt made incoming references part of the model, since the collector of that time needed them in detail anyway (section 9.1). That reason is gone, and the model is the one JavaScript already has.
 
 The exact serialization format remains an implementation detail.
 
-## 2.3 Three kinds of objects
+## 2.3 Kinds of objects
 
 Not every object needs to be persistent and shared.
 
-The architecture distinguishes:
+The architecture distinguishes four kinds:
 
 **Shared persistent objects**
 
@@ -194,15 +231,17 @@ The application's data. They are stored in the database, have stable identity, a
 
 **Server-local objects**
 
-Selections, live queries, sessions, and snapshot builders. They exist in the server's memory only while something uses them. They are never stored and never synchronized as objects. A client talks to them through a small protocol: it subscribes, and receives results.
+Selections and live queries. They exist in the server's memory only while something uses them. They are never stored and never synchronized as objects. A client talks to them through the protocol: it subscribes, and receives results.
 
 **Client-local objects**
 
 User-interface state, and the client's copies of selected objects.
 
-A fourth kind, presence objects such as other users' cursors, is shared but volatile (section 3.10).
+**Volatile objects**
 
-Keeping the second kind out of the database removes a large class of problems. Nothing that observes on behalf of a connected client ever has to be serialized, and a server restart simply discards it together with the sessions it served.
+Sessions and connections (section 4.1), and presence objects such as other users' cursors (section 3.11). They are synchronized with clients, like persistent objects, but live in the server's memory only, like server-local ones. A session is delivered to its own clients; a presence object to everyone who holds what it points at. They are never stored, and a stored object never refers to one.
+
+Keeping the second and fourth kinds out of the database removes a large class of problems. Nothing that observes on behalf of a connected client ever has to be serialized, and a server restart simply discards it together with the sessions it served.
 
 ## 2.4 Object metadata
 
@@ -210,7 +249,6 @@ A client's copy of an object is more than its fields. The client also needs to k
 
 - Whether it has been loaded, or is only a stub: an identity and a type without content (section 3.4).
 - Whether it has changes that have not been saved, or are being saved.
-- The commit that last changed it.
 - How many subscriptions hold it (section 3.7).
 - The store it belongs to (section 3.8).
 
@@ -236,22 +274,142 @@ A layer that needs state of its own about an object keeps it under a name of its
 
 ```javascript
 meta(document).sync.loaded         // "unloaded" | "loading" | "loaded"
-meta(document).sync.saving         // changes sent and not yet confirmed
 meta(document).sync.subscriptions  // subscriptions holding it (section 3.7)
 untrackedMeta(document).store          // the store it belongs to (section 3.8)
-meta(document, "title").saved  // the last value the server confirmed
+meta(document, "title").saved     // what the server has, as far as the client knows
+meta(document, "title").saving    // writes sent and not yet confirmed
 meta(document, "title").error
 ```
 
-Cascade decides no field of the records. The synchronization layer defines `loaded`, `saving` and `saved`, and an application can add its own.
+Cascade decides no field of the records. The synchronization layer defines these, and an application can add its own. The complete list is in [the protocol](documents/protocol.md), section 13.
 
 Derived states such as "unsaved" are computed from the record rather than stored: a property is unsaved while its value differs from `meta(object, property).saved`.
+
+A stub has metadata like any other object, and its loaded state is observable there. A user interface can show a spinner where an object has not yet arrived, by reading that state rather than the object's fields.
 
 **Reading an unloaded object**
 
 Reading a field of a stub is a programming error: the code is outside the boundary it subscribed to.
 
 Cascade already has a hook for this. A world can be given an `onReadGlobal` function that is asked before every read and may refuse it, returning a configured `cannotReadPropertyValue` instead. The synchronization layer can use it to report reads of unloaded objects in development, and to return a recognizable value in production.
+
+## 2.5 What a field can hold
+
+A synchronized object is a Cascade observable: an instance of a registered class that extends `Synchronized`, or a plain object or an array made with `synchronized()`. Its fields can hold the following. The exact rules are in [the data model](../deepwell/documents/data-model.md).
+
+**Primitive values**
+
+Numbers, strings, booleans, `null`. A property that is `undefined` and a property that has been deleted are the same thing to the database.
+
+**Other synchronized objects**
+
+A reference. The object referred to has its own identity, its own record, and its own place in selections and in security.
+
+**Frozen values**
+
+A plain JavaScript object or array that has been frozen, with `Object.freeze`, all the way down, is a value. It has no identity. It is stored and sent as a whole, as JSON, and it is changed only by replacing it:
+
+```javascript
+document.settings = Object.freeze({ margin: 20, columns: 2 });
+```
+
+Since nothing inside it can change, there is nothing to observe inside it and nothing to synchronize but the field that holds it, which is written last-write-wins like any other. Cascade already recognizes frozen plain data, and compares it by content.
+
+A frozen value takes the security of the object that holds it, since it is part of that object. This settles most of the question of plain objects (section 8.8): a small plain object is a frozen value, and has no security of its own to get wrong.
+
+A frozen value contains data only. It does not refer to synchronized objects.
+
+**Dates, maps, and sets**
+
+A `Date` is treated as a value, and replaced rather than changed.
+
+A `Map` or a `Set` is supported as a value in the same way: frozen in effect, replaced as a whole. A map or set that is changed in place and synchronized entry by entry would need observable maps and sets in Cascade, which do not exist yet. Until they do, a collection that changes is an object, an array, or a structure built from objects.
+
+**Binary data**
+
+A `Uint8Array` is a value, for small amounts of data such as an icon. Anything larger is a blob (section 8.17).
+
+**A plain object that is not frozen**
+
+An ordinary, unfrozen JavaScript object assigned to a field of a synchronized object is an error, and throws when it is written.
+
+It cannot be synchronized: it is not observable, so a change inside it would never be noticed, and the server's copy would silently drift from the client's. Making it observable behind the application's back would change its identity. The application says which it means: `synchronized({...})` for an object of its own, `Object.freeze({...})` for a value.
+
+**Arrays**
+
+An array made with `synchronized([])` is a synchronized object, with its own identity.
+
+Arrays are expected to be small. An array is stored as one record, rewritten when it changes, and concurrent changes to it need anchoring and rebasing (section 3.9). A large synchronized array is an anti-pattern, and is documented as one: the server survives it, but nothing is done to make it fast. Large or heavily edited collections are trees or linked structures built from objects (sections 3.9 and 5.2).
+
+**Weak references**
+
+A reference is strong: it keeps what it refers to alive. A field can instead hold a weak reference, which does not.
+
+The model is JavaScript's own `WeakRef`: `weak(object)` makes one, and `deref()` returns the object, or `undefined` if it has been reclaimed. Indexes hold their members this way (section 5.4).
+
+A weak reference is also how deletion is verified. Code that removes a document from everything that refers to it can keep a weak reference, and see `deref()` return `undefined` once the collector has proven the document unreachable. The collector works incrementally, so this happens shortly after, not at once. An object that is unreachable but not yet reclaimed can still be reached through a weak reference and referred to strongly again, which rescues it, until the collector has decided; from then on `deref()` returns `undefined`.
+
+**Constructors**
+
+A constructor runs once, where an object is created. It does not run again when the object arrives at the server, when it is loaded from storage, or when it is delivered to another client. In those cases the object is made from its class's prototype and its stored fields.
+
+Field initializers in a class body are part of the constructor, and do not run again either. A field added to a class later gets its value in existing objects through a migration (section 6), not through its initializer.
+
+**No private fields**
+
+A class of synchronized objects cannot use JavaScript's `#private` fields. A private field belongs to the object the constructor made, not to the observable that stands for it, so a method that reads one fails when it is called on the observable. State that must not be synchronized is kept in metadata (section 2.4).
+
+## 2.6 Three layers
+
+The system is three packages, each with one purpose, and each usable without the ones above it.
+
+```text
+  Fountain     users, sessions, security, selections per session,
+               the protocol, the client store
+     |
+  Deepwell   persistent JavaScript objects on a server:
+               classes, loading and unloading, migrations
+     |
+  Aquifer      records, references, transactions, garbage collection
+```
+
+**Aquifer** is a database of records. A record has an id and fields, and a field can hold a strong or a weak reference to another record. Aquifer runs transactions and collects what cannot be reached (section 7). It knows nothing of classes, observables, or users, and does not depend on Cascade. Its correctness is stated, and tested, in terms of records alone.
+
+**Deepwell** turns records into objects. A Deepwell object is a Cascade observable, an instance of a registered class, whose property writes are stored without the application saying so. Deepwell keeps one instance per identity, makes objects from records and records from objects ([the data model](../deepwell/documents/data-model.md)), migrates old objects when they are loaded (section 6), and decides what is in memory.
+
+Its central operation is `load`: code names a starting object and a selector, and receives control when everything the selector selects is in memory, and held there (section 3.7). It is to a server what `subscribe` is to a client. Because a selector follows the fields of objects, loading belongs here and not in Aquifer; and because Cascade records what a selector reads, a loaded selection follows the graph as it changes.
+
+Deepwell needs Cascade for two things: Cascade's change events are how an ordinary property write becomes a write to the database, and its recording of reads is how a selection, or a persistent repeater (section 5.3), knows what it depends on.
+
+Deepwell has its own [design document](../deepwell/documents/design.md), which holds what this paper used to say about loading on the server, indexes, persistent repeaters, and migration.
+
+An application with no clients at all can be written on Deepwell alone: a server-side tool, a desktop application, a single-user editor that keeps its documents as objects.
+
+**Fountain** is everything that involves more than one party: users and sessions, authorization, a selection per session, the protocol, and the store on each client.
+
+**The same names at every level**
+
+The layers are meant to read alike, so that what is learned at one level holds at the others.
+
+- An object is made ready in one way, whether it is to be shown in a user interface, stored, or sent to other machines: with `synchronized()`, or by extending `Synchronized`. It is the operation Cascade calls `observable`, under the name that says what it is for: the object is kept in step, through repeaters, with whatever depends on it, the screen above it and the database under it alike.
+- Code gets hold of a structure of objects in one way: `load` on a server, `subscribe` on a client, each with a starting object and a selector.
+- Each machine has one Cascade world. An object that is stored, or sent, is the same object that a component reads. On a client, the id that Cascade gives an object when it is made is what names the object to the server until the server has given it an identity.
+
+**What is shared with clients**
+
+The data model itself, which is the encoding of values, the registry of classes, the check on what a field may hold, and the making of an object from a record, runs on clients as well as on the server. It depends on neither Aquifer nor a network. Whether it is a part of Deepwell that a browser can load, or a small package of its own, is decided when it is written.
+
+**What each layer asks of the one below**
+
+Deepwell asks of Aquifer: volatile roots, so that a loaded object is not collected while it is held; the set of changes of each transaction, with a commit number, from which everything reactive is triggered; notification of what was reclaimed, once the step that reclaimed it has committed, so that what is in memory forgets it, and inside that step a record of what a reclaimed object owned outside the store (section 8.19); and the commit that last changed each record (section 7). A notification inside the reclaiming transaction, from which an index could take a member out as it is reclaimed, is not built: an index holds its members (section 5.4).
+
+**The main loop**
+
+The server runs application code on one thread. It handles each message from a client as it arrives, in a transaction, and sends what has to be sent. Background work, Aquifer's garbage collection included, is done in turns between messages: a turn is a number of steps bounded by a count and by a time (64 steps or 8 ms, as built), and the next turn is scheduled at once while there is work, and after a pause when there is none ([background work](documents/background.md)).
+
+The collector's steps are bounded and can be interleaved with transactions in any order, so how much time the turns get decides only how fast garbage is reclaimed, not whether the database is correct. An earlier version of this section proposed a set ratio of background steps to messages, and stopping new messages when Deepwell reports pressure. Neither is built: Deepwell reports no pressure yet, and what should raise the collector's effort is open (section 8.20).
+
+Fountain asks of Deepwell: objects, classes and `load`; a transaction around a client's writes; the change set of each commit, in terms of objects; and a way to run a selector as a given user, passing only through what that user may read.
 
 ---
 
@@ -272,10 +430,10 @@ When an object property changes, dependent computations are invalidated and the 
 A simplified example:
 
 ```javascript
-const document = db.get("document-123");
-
-repeat(() => {
-    titleElement.textContent = document.title;
+subscribe(document, selectDocument, () => {
+    ensure(() => {
+        titleElement.textContent = document.title;
+    });
 });
 ```
 
@@ -291,20 +449,11 @@ Some Cascade capabilities are specific to frontend rendering and animation and w
 
 However, its automatic dependency-tracking mechanisms could also be useful on the server.
 
-For example, the server could maintain a reactive projection:
+A subscription is such a computation. The server runs a selector, which reads the objects it selects, and records what it read. When any of that changes, the selection is updated, and the difference is sent to the client (sections 3.4 and 3.5).
 
-```javascript
-const summary = computed(() => ({
-    title: document.title,
-    chapterCount: document.chapters.length
-}));
-```
+A server-side subscription can thus be viewed as a reactive computation whose output is transmitted to a client.
 
-A client subscribing to this projection would receive updates whenever its dependencies change.
-
-This creates a natural relationship between reactive computation and network subscription.
-
-A server-side subscription can be viewed as a computation whose output is transmitted to one or more clients.
+The same mechanism, with its dependencies stored rather than held in memory, keeps indexes up to date (section 5.3).
 
 ## 3.3 Subscription granularity
 
@@ -362,14 +511,36 @@ The selector decides which references to follow. A document selector follows the
 
 A reference that leaves the selection is delivered to the client as a stub: an identity and a type, without content. The client can subscribe to another selection to obtain the object behind it.
 
+A stub reveals that an object exists, and its class, also when the user may not read the object. That is accepted, and it holds for everything in the system: whoever cannot see what an object contains can sometimes see that it exists. A visitor in a shop sees the door marked "staff only", and not what is behind it.
+
+To hide that something exists, it is put inside an object that is already protected: its door is inside a room the visitor cannot enter. This is the *two step rule to hide existence*. A selection passes only through objects the user may read, so a reference that is held only by an object the user may not read is never delivered, and the object it names does not exist for that user, not even as a stub. An application for which revealing existence is too much keeps such references in an object that the user cannot read at all.
+
 Selectors are registered by name, as classes are. A client subscribes by naming a selector and a starting object. It never sends code to the server.
+
+**The server decides what a selection contains**
+
+Selectors run on the server only. The server tells a client which objects its subscription contains, and which have joined and left.
+
+A client could run the same selector on its own copy, to predict the result, but nothing requires it to, and it would make every change of a selector a compatibility problem between client and server versions (section 8.6). The client needs to know only which subscription each object belongs to, which the server tells it.
+
+**Parts come along**
+
+An array, or a synchronized object without a class, has no life of its own: a chapter's list of paragraphs belongs to the chapter. When a selector selects an object, the arrays and classless objects that the object refers to are selected with it, and those that they refer to in turn. A selector therefore decides only about objects of the application's classes. It does not have to add the list in order to add the paragraphs.
+
+**A selection has a root, and a client's subscriptions are a forest**
+
+A selection is a shallow tree: its starting object is the root, and everything the selector selected is under it. The server does not record by which path the selector reached each member. It could not in general, since a selector is ordinary code, and the root is enough for what follows.
+
+A client's subscriptions together form a forest. The roots of the forest are given by the server: what the session refers to, and what session methods return (section 4.5). Everything else the client has, it has because it is under one of those roots.
+
+This forest is what a client is entitled to. It cannot subscribe from an object that is not in it, and it cannot write to one. An identity that it has made up, or seen somewhere else, gets it nothing. Section 4.2 builds the security of arrays and classless objects on this.
 
 A selection is the unit of several things at once:
 
 - **Subscription.** Changes to any object in the selection are sent to its subscribers.
 - **Loading.** A client receives the whole selection before it operates on any of it, so that code within the boundary can run synchronously.
 - **Holding.** The objects of a selection are held by its subscribers, and must not be collected while they are (the volatile roots of the garbage collector).
-- **Sharing.** Clients that name the same selector and starting object, with equivalent access rights (section 4.3), share one selection on the server.
+- **Authorization.** A selection belongs to one session, and passes only through objects that its user may read (section 4.4).
 
 ## 3.5 Reactive selections
 
@@ -402,7 +573,7 @@ The engine applies the rule transitively.
 
 Each application of the rule is then a small computation of its own, depending on the fields of one object. A change to one chapter reruns the rule for that chapter only.
 
-In the terms of section 6.3, each application is a rule repeater, one per selection and object. Its value is the set of objects it selects along with its object, and when that value changes, the selection receives the references that were added and removed. Rerunning the whole selector is the same thing with a single repeater for the whole selection. The API is the same for both, so a selector can start out whole and be made incremental later.
+In the terms of section 5.3, each application is a rule repeater, one per selection and object. Its value is the set of objects it selects along with its object, and when that value changes, the selection receives the references that were added and removed. Rerunning the whole selector is the same thing with a single repeater for the whole selection. The API is the same for both, so a selector can start out whole and be made incremental later.
 
 **Removal is a reachability problem**
 
@@ -410,7 +581,7 @@ Adding to a selection is easy: apply the rule to the new object and continue fro
 
 Removing is not. An object can be selected through several paths, and selected objects can reference each other in cycles. When one path is cut, the object leaves the selection only if no other path remains.
 
-This is the garbage collector's problem (sections 8 and 9), over the subset of references the selector follows, starting from the selection's starting object.
+This is the garbage collector's problem (section 7), over the subset of references the selector follows, starting from the selection's starting object.
 
 It is much smaller, though. A selection has the size of a document, not of a database, and it lives in memory. Retracing one selection after a removal is affordable in a way that tracing the database is not. The spanning-tree algorithm could also be applied to a selection directly.
 
@@ -438,13 +609,13 @@ Everything that reacts to data does so by matching its recorded reads against co
 
 **Volatile observers**
 
-Selections, live queries, and snapshot builders are server-local objects (section 2.3).
+Selections and live queries are server-local objects (section 2.3).
 
-Their recorded reads are kept in memory, in a table from object identity and field to observer, beside the object cache rather than inside the stored objects.
+They are Cascade repeaters, used as they are. Cascade records what they read, in memory, beside the objects rather than in their records.
 
 Nothing about them is written to the database.
 
-After a restart they are gone, which is correct, because the sessions they served are gone too. A reconnecting client subscribes again and states the commit it last saw. The server recomputes the selection and sends what has changed since. This requires that every object records the commit that last changed it.
+After a restart they are gone, which is correct, because the sessions they served are gone too. A reconnecting client subscribes again and states the commit it last saw and what it holds. The server computes the selection anew and sends what the client lacks, and what has changed since (section 8.14). This requires the commit that last changed each object, which Aquifer keeps.
 
 **Persistent observers**
 
@@ -452,13 +623,13 @@ A persistent repeater, such as the key of an index entry, is different. What it 
 
 Its dependencies cannot be references to observers in memory.
 
-They are not stored as observers at all. Section 6.4 describes what is stored instead.
+They are not stored as observers at all. Section 5.4 describes what is stored instead.
 
 **When observers run**
 
 A persistent repeater that maintains a transactional index runs inside the transaction that triggered it, before the commit.
 
-Volatile observers run after the commit and see only committed state. The changes they distribute are grouped by commit, so that a client moves from one consistent state to the next.
+Volatile observers run inside the transaction too, as Cascade's repeaters do: a selection is up to date when the transaction is committed. What they found is sent after the commit, and the changes are grouped by commit, so that a client moves from one consistent state to the next. A write that is going to be refused is refused before it is applied (section 3.9), so a selection does not, in practice, see state that is then taken back.
 
 **How much of Cascade is needed**
 
@@ -468,7 +639,7 @@ Whether the server should eventually use a smaller tracker of its own is a quest
 
 ## 3.7 Explicit loading: subscribe
 
-An early version of this architecture (section 18.1) loaded data implicitly. Node Fibers made it possible to suspend execution in the middle of a property getter, load the missing object, and resume, so that code never had to know what was loaded.
+An early version of this architecture (section 9.1) loaded data implicitly. Node Fibers made it possible to suspend execution in the middle of a property getter, load the missing object, and resume, so that code never had to know what was loaded.
 
 It was elegant, but Fibers were discontinued, and the technique could never work on a client, where loading means waiting for the network.
 
@@ -489,7 +660,9 @@ load(document, selectDocument, () => {
 
 Inside the action, code runs synchronously and may follow any reference within the selection.
 
-The two functions have the same shape, so code written against a selection can run on either side. They could also be one function, `subscribe`, that on the server means "held in memory".
+On a client, `selectDocument` is the name of a selector registered on the server, or a handle that carries the name. The client does not have the selector's code (section 3.4). A subscription can take options before the action, such as `{ gated: true }` (section 3.10).
+
+`load` is Deepwell's (section 2.6), works without Fountain, and is described in [Deepwell's design](../deepwell/documents/design.md), section 3. The two functions have the same shape, so code written against a selection can run on either side. They are kept as two names because they are different things: a subscription involves a connection and a user, and loading does not.
 
 The names were earlier `ensureSubscribed` and `ensureLoaded`. They were changed because `ensure()` already has a meaning in Cascade, where it is the preferred name for `repeat()`.
 
@@ -504,7 +677,7 @@ Every object keeps a count of the subscriptions that currently hold it, in its s
 When an object's count falls to zero, it can be released:
 
 - On a client, its subscription ends and its content is dropped. It becomes a stub again, or disappears entirely if nothing references it.
-- On the server, it can be evicted from the object cache, and it is no longer a volatile root of the garbage collector (section 9 and Frozen's design document, §9.4).
+- On the server, it can be evicted from the object cache, and it is no longer a volatile root of the garbage collector (section 7 and Aquifer's design document, §9.4).
 
 **When a subscription is released**
 
@@ -514,7 +687,7 @@ A subscription made outside any reactive computation returns a handle with which
 
 **Overlapping subscriptions**
 
-Two subscriptions whose selections overlap share the objects in the overlap, each holding them once. On the server, subscriptions of the same selector and starting object share one selection (section 3.4), so the counts are per selection rather than per client.
+Two subscriptions whose selections overlap share the objects in the overlap, each holding them once. On a client, the server tells it which of its subscriptions an object belongs to, so the client can count without running selectors. On the server, an object is held in memory for as long as any session's selection, or any `load`, holds it.
 
 ## 3.8 Stores
 
@@ -542,11 +715,21 @@ A store also needs to know when a transaction has ended, so that it can send. Ca
 
 **The same structure on the server**
 
-On the server, the object layer over Frozen is a store as well. At the end of a transaction, its changes are written to the database as one Frozen transaction, and the resulting change set is what triggers selections, queries, and persistent repeaters (section 3.6).
+On the server, Deepwell (section 2.6) is a store as well. At the end of a transaction, its changes are written to the database as one Aquifer transaction, and the resulting change set is what triggers selections, queries, and persistent repeaters (section 3.6).
 
 A client store and the server store differ only in where they send a finished transaction.
 
-## 3.9 Writes: a real-time stream, last write wins
+**Repeaters on clients and on the server**
+
+A client's transaction includes the writes of the repeaters it set off, and the server, applying it, sets off its own.
+
+In practice the two sides run different repeaters. On a client, repeaters build views, and do not write to the model. On the server, they maintain selections and indexes, and what they change is pushed out to clients.
+
+The assumption is therefore that repeaters on the two sides do not write the same data. If they do, and each side's writes set off the other's, that is a bug in the application, not something the protocol resolves. In development, a repeater on a client that writes to a synchronized object should be reported, since that is where such a bug starts.
+
+An earlier attempt marked the writes of repeaters as consequences, so that the receiving side could tell them from direct writes (section 9.1). The idea is kept in reserve. Nothing so far needs it.
+
+## 3.9 Writes: a real-time stream, last write wins by default
 
 **The base model**
 
@@ -558,16 +741,16 @@ Concurrent edits are thus treated the way a shared whiteboard treats them: every
 
 Locks, semaphores, reservations, and check-and-set are application concerns. They can be built from ordinary objects within this model, for example a `lockedBy` field that the application sets and respects, and shown to the user through property metadata (section 2.4).
 
-A different route was considered, closer to form state, in which a field is edited locally and submitted, and a submission can be refused when the field has changed underneath. It suits forms and workflows with approval steps. It can be built by an application on top of the base model, but it is not the base model.
+Last-write-wins is the default. Where no one's work may be lost without their knowing, a subscription can instead be gated: a write succeeds only against the values its writer saw, and changes from the server do not overwrite local work but mark it as out of sync (section 3.10).
 
 **What can still fail**
 
-The authorization methods of section 4 are ordinary methods of the application's classes, and run the same on clients and on the server. A client therefore knows, before it writes, whether a write is allowed, and the user interface does not offer what is not.
+The authorization methods of section 4.2 are ordinary methods of the application's classes, and run the same on clients and on the server. A client therefore knows, before it writes, whether a write is allowed, and the user interface does not offer what is not.
 
 The server still checks every write, since a client can be modified. But for an unmodified client, a refused write means one of three things:
 
 - **A bug**, such as an authorization method that reads something outside the client's selection, and so decides differently on the client.
-- **A code mismatch** between client and server (section 17.13).
+- **A code mismatch** between client and server (section 8.6).
 - **A race**: the client decided on a state that had already changed on the server, such as a permission withdrawn a moment earlier.
 
 None of these is a normal outcome of concurrent editing. A refusal is reported in the property's metadata (`meta(object, property).error`), and the client's value is replaced by the server's, which the refusal carries.
@@ -577,14 +760,14 @@ None of these is a normal outcome of concurrent editing. A refusal is reported i
 The race is also what makes a lock possible without a new primitive.
 
 ```javascript
-class Paragraph extends PersistentObject {
+class Paragraph extends Synchronized {
     canWrite(user, property) {
         return !this.lockedBy || this.lockedBy === user;
     }
 }
 ```
 
-Taking the lock is writing `lockedBy`. Two clients that try at the same time both find it free, and both write. The server applies the first, and refuses the second, because by then the paragraph is locked by someone else. The refusal is the second client's feedback. It must therefore wait for its write of `lockedBy` to be confirmed before it starts editing.
+Taking the lock is writing `lockedBy`. Two clients that try at the same time both find it free, and both write. The server asks `canWrite` about each write against the state before that write. It applies the first, and refuses the second, because by then the paragraph is locked by someone else. The refusal is the second client's feedback. It must therefore wait for its write of `lockedBy` to be confirmed before it starts editing.
 
 Every client can see who holds the lock, since `lockedBy` is an ordinary field, and the user interface can show it.
 
@@ -620,9 +803,9 @@ A list in which an insertion only creates objects avoids that:
 
 Concurrent insertions at the same place both survive. Concurrent removals do not interfere. Every client derives the same order from the same nodes. Nothing needs transforming or rebasing, because last-write-wins on fields that only one writer ever writes is never a conflict.
 
-This is the structure of the sequence CRDTs (section 17.11), here built from ordinary objects within the base model, with the server's order replacing the clocks.
+This is the structure of the sequence CRDTs (section 8.4), here built from ordinary objects within the base model, with the server's order replacing the clocks.
 
-The derived order is a reactive computation on the client, and on the server it is a value that a persistent repeater can maintain (section 6.3), or an index.
+The derived order is a reactive computation on the client, and on the server it is a value that a persistent repeater can maintain (section 5.3), or an index.
 
 The cost is that removed nodes stay, because later nodes may be anchored to them. They can be reclaimed once nothing is anchored to them, or a list can be compacted occasionally, by rewriting it as new nodes, as a transaction of its own.
 
@@ -653,36 +836,7 @@ This is the general form of the rule for properties: a property's unconfirmed va
 
 Anchoring needs elements with identity, which is the case for arrays of objects, such as a chapter's paragraphs or the entries of a list. These are the arrays that people edit together.
 
-An array of primitive values, or one that contains the same object twice, has no identity to anchor to. For those, the fallback is to shift a splice's position past the splices the server applied in between. That is the simplest form of operational transformation (section 17.11), simple because one server decides the order. Text, a sequence of characters, is the important case of this kind.
-
-## 3.10 Presence
-
-Users editing the same document need to see each other: where the others' cursors are, what they have selected, which paragraph they are in. Collaborative editors show this, and users respond to it. They keep their distance, and seldom edit on top of each other.
-
-**Presence is shared, but not persistent**
-
-A cursor belongs to a session. It is synchronized to everyone in the document, changes many times a second, and is meaningless after the session ends.
-
-Presence objects are therefore a kind of their own, beside the three of section 2.3: shared like persistent objects, volatile like server-local ones. They live in the server's memory, belong to a session, are selected along with the document they are in, and disappear with the session. They are never written to the database, never trigger persistent repeaters, and can be sent at a lower priority, or throttled, without harm.
-
-**What presence makes simpler**
-
-Since users can see each other, collisions are rare. That changes what the rare cases have to do, not whether they are handled:
-
-- **Convergence and no silent loss are still required.** Every client must end with the server's state, and nothing a user did may disappear without a trace, however rarely it happens.
-- **The result of a collision may be crude.** When two users do edit the same place at the same time, it is enough that the outcome is consistent, visible, and correctable by the users, who can see each other and talk. It need not be the best possible merge.
-
-Presence is also a natural advisory lock. A paragraph with someone else's cursor in it can be shown as being edited, and the user interface can discourage entering it, without any lock being taken.
-
-**What it does not make simpler**
-
-Keeping a distance avoids overlapping edits, but not concurrent edits of the same array or string. Two users adding paragraphs at opposite ends of a chapter both splice the chapter's list of paragraphs. Two users typing at opposite ends of a paragraph both write its text.
-
-The rule that follows: **the unit of last-write-wins must be smaller than the distance users keep.**
-
-- Arrays of objects still need anchoring by identity (section 3.9). Distance makes the anchors almost always valid, so the fallbacks are seldom exercised.
-- For text, the distance users keep is about a paragraph. A paragraph's text as one string, written last-write-wins, is acceptable if two users in the same paragraph are rare, and the user interface makes them rarer. Then it should be detected rather than silently resolved: a write that replaces a paragraph text that the writer had not yet seen can be marked in metadata and shown, so that the overwritten user knows.
-- When writing inside the same paragraph must work, text needs splices (section 17.11).
+An array of primitive values, or one that contains the same object twice, has no identity to anchor to. For those, the fallback is to shift a splice's position past the splices the server applied in between. That is the simplest form of operational transformation (section 8.4), simple because one server decides the order. Text, a sequence of characters, is the important case of this kind.
 
 **Ordering on the client**
 
@@ -694,40 +848,272 @@ The rule is therefore: while a property has writes of the client's own that the 
 
 **New objects**
 
-An object created on a client already has a client-side identity. When it is sent to the server, it is given a temporary id, valid only within that one message, so that the other objects in the message can refer to it.
+An object made on a client is local to it until an object the server knows comes to refer to it. It is then sent to the server, in the same transaction as the reference.
 
-The server creates the object and answers with its permanent id. The client records the permanent id in its map from server ids to local objects, and the temporary id is forgotten.
+It has no identity yet. Until the server gives it one, it is named by the id that Cascade gave it when it was made, which is unique for as long as the client lives. Later transactions can refer to it by that name before the first has been confirmed.
+
+The server stores the object and answers with its identity. The client records it, and the object is the same JavaScript object as before.
 
 Until the answer arrives, the object exists only on its client. Another client cannot have a reference to it, because every message that could carry one comes from the server, after the object has been created there.
+
+## 3.10 Gated synchronization
+
+*Status: built, 2026-12-05 (`gated.test.js`; [protocol](documents/protocol.md), sections 7.4 and 7.5), with these differences from what follows. A draft is not sent while something in it is out of sync: it is pulled or forced first, and forcing in a draft means that the field goes with the draft. After a refusal every array the transaction changed is out of sync, and an array is forced whole: the array as the client has it replaces the array as the server has it. Not built: an object that leaves a selection with local changes keeps none of them; a draft is not kept across a reload; no simulator writes gated yet.*
+
+Last-write-wins suits games, whiteboards, and editors where people see each other and adjust. It does not suit an information system in which several people work on the same record, and no one's work may be lost without their knowing: a case file, a patient's chart, a contract under negotiation.
+
+For those, a subscription can be gated.
+
+```javascript
+subscribe(caseFile, selectCaseFile, { gated: true }, () => { ... });
+```
+
+A gated subscription changes two things, one in each direction.
+
+**Outgoing: a write succeeds only against what the writer saw**
+
+Every write that the client sends for an object in a gated subscription carries the value it replaced, as the client had it just before the write, including the client's own earlier writes that are still on their way. The server applies the write only if the field still holds that value. If any field has changed since the client saw it, the whole transaction is refused (section 8.10), and the refusal carries the server's current values. The client's own values stay on screen, marked out of sync, until the application resolves them.
+
+The check is per field, not per object. Two people editing different fields of the same record do not stop each other; only a write to a field that someone else has changed in the meantime is refused. And it compares values, so no version numbers need to be stored: a field that was changed and then changed back is the value the writer saw, and nothing is lost by writing over it.
+
+For a reference, the value compared is the identity. For an array, a change is refused if anyone else has changed the array since the client saw it. That is a coarse check, simple and safe.
+
+**Incoming: the server's changes do not overwrite local work**
+
+In a subscription that is not gated, a change from the server is applied at once, except to a field with the client's own unconfirmed writes (section 3.9).
+
+In a gated subscription, a change from the server to a field that the client has changed locally, and not yet had confirmed, is not applied. The client keeps its own value, and records the server's beside it, as the field's saved value. The field is out of sync.
+
+A change from the server to a field that the client has not touched is applied as usual. Nothing is lost by it, and the document stays current wherever the user is not working.
+
+**Out of sync is metadata**
+
+An out-of-sync field is marked in its metadata:
+
+```javascript
+meta(caseFile, "diagnosis").outOfSync  // true
+meta(caseFile, "diagnosis").saved      // what the server has now
+```
+
+The editor can show it: a field outlined, with the other value beside it, or a banner saying that a document has changed while it was being edited.
+
+**Resolving is the application's procedure**
+
+Fountain provides three operations, and no policy:
+
+- **Pull** discards the local value, and takes the server's: `pull(object, property)`.
+- **Force** writes the local value again, with the server's current value as the new base, so that it succeeds, knowingly overwriting: `force(object, property)`.
+- **Merge** is done by the application: it computes a value from the two, writes it, and forces it.
+
+Each can apply to one field, to one object, or to everything that is out of sync in a subscription.
+
+What a procedure does with them is the application's: ask the user field by field, prefer the newer value for some fields and the user's for others, or show the two versions of a document side by side. Fountain does not implement version control. It provides the mechanism on which an application can build as much of it as it needs.
+
+**Drafts**
+
+A gated subscription can also hold the client's writes until the application sends them, rather than sending them as they are made: `{ gated: true, send: "explicit" }`. The user then edits a draft, and the draft is submitted as one transaction, checked as above. This is form state, as in the form field example (section 2.4), built on the same mechanism.
+
+**Mixing modes**
+
+The mode belongs to the subscription, and so to the client that made it. An object that is in both a gated and an ungated subscription of the same client is treated as gated. A gated client never overwrites a change it has not seen, and is never overwritten silently while it works. A client that is not gated, writing to the same objects, still writes last-write-wins: it can overwrite what the gated client has saved, and the gated client then sees the change arrive like any other.
+
+When that is not enough, and every writer to some data must be checked, the class can require it: a class that declares its writes gated is written only through gated checks, by every client. **Open:** whether this is needed, and how it is declared (section 8.4).
+
+**What it costs**
+
+Every write in a gated subscription carries its base value, which roughly doubles its size. The server compares before applying. Nothing is stored that would not be stored anyway.
+
+## 3.11 Presence
+
+Users editing the same document need to see each other: where the others' cursors are, what they have selected, which paragraph they are in. Collaborative editors show this, and users respond to it. They keep their distance, and seldom edit on top of each other.
+
+**Presence is shared, but not persistent**
+
+A cursor belongs to a session. It is synchronized to everyone in the document, changes many times a second, and is meaningless after the session ends.
+
+Presence objects are therefore volatile objects (section 2.3): shared like persistent objects, and in memory only, like server-local ones. They live in the server's memory, belong to a session, are selected along with the document they are in, and disappear with the session. They are never written to the database, never trigger persistent repeaters, have no commit numbers, and can be sent at a lower priority, or throttled, without harm ([protocol](documents/protocol.md), section 12).
+
+A presence object may refer to persistent objects: a cursor refers to the paragraph it is in. A persistent object must never refer to a presence object, since the reference would dangle after the session ended. Writing such a reference is refused.
+
+**What presence makes simpler**
+
+Since users can see each other, collisions are rare. That changes what the rare cases have to do, not whether they are handled:
+
+- **Convergence and no silent loss are still required.** Every client must end with the server's state, and nothing a user did may disappear without a trace, however rarely it happens.
+- **The result of a collision may be crude.** When two users do edit the same place at the same time, it is enough that the outcome is consistent, visible, and correctable by the users, who can see each other and talk. It need not be the best possible merge.
+
+Presence is also a natural advisory lock. A paragraph with someone else's cursor in it can be shown as being edited, and the user interface can discourage entering it, without any lock being taken. A lock that is enforced is section 3.12.
+
+**What it does not make simpler**
+
+Keeping a distance avoids overlapping edits, but not concurrent edits of the same array or string. Two users adding paragraphs at opposite ends of a chapter both splice the chapter's list of paragraphs. Two users typing at opposite ends of a paragraph both write its text.
+
+The rule that follows: **the unit of last-write-wins must be smaller than the distance users keep.**
+
+- Arrays of objects still need anchoring by identity (section 3.9). Distance makes the anchors almost always valid, so the fallbacks are seldom exercised.
+- For text, the distance users keep is about a paragraph. A paragraph's text as one string, written last-write-wins, is acceptable if two users in the same paragraph are rare, and the user interface makes them rarer. Then it should be detected rather than silently resolved: a write that replaces a paragraph text that the writer had not yet seen can be marked in metadata and shown, so that the overwritten user knows.
+- When writing inside the same paragraph must work, text needs splices (section 8.4).
+
+## 3.12 Locked subscriptions
+
+*Status: the write lock is built, 2026-12-05 (`locks.test.js`; [protocol](documents/protocol.md), section 6.4). The read-write lock is proposed; gated synchronization, which it is built on, exists (section 3.10).*
+
+A subscription is live (section 3.9: the last write wins) or gated (section 3.10: the application handles a change underneath it). A third kind keeps others out: a **locked subscription** is a mutex over everything it selects. While a client holds it, no other client writes to any object of its selection.
+
+```javascript
+const work = store.subscribe(table, "tableWithRows", { lock: "write" }, () => {
+    // Nobody else writes to the table or its rows until work.release().
+});
+```
+
+A lock built from authorization (section 3.9) covers the objects whose `canWrite` asks for it, one field at a time, and is stored. This one covers a selection, whatever its classes, needs nothing from the application's classes, and is gone when its holder is.
+
+**L1. All of the selection, or nothing.** The server computes the selection whole, and grants the lock only if every member is free, or locked by this same connection already, and the user may write it. Otherwise there is no subscription: the client is answered `subscribeRefused`, with reason `locked` when another client has something of it, and `lock` when the user may not write something of it. Nothing waits, so two clients that each want what the other has are both refused or one of them is, and neither hangs.
+
+**L2. Other clients cannot write.** A write by another connection to a locked object is refused, with its whole transaction, with reason `locked`. The lock is the connection's, not the user's: the same user's other window is another client. The server's own code is not held back: a session's method, a job on the server's thread, a migration. It is the application's code and is trusted, as it is by authorization (section 4).
+
+**L3. The lock follows the selection.** What joins the selection is locked as it joins, and what leaves is free. If something joins that another subscription has locked, it stays the other's, and this subscription has it when the other lets go. A locked subscription may therefore select something its client cannot write, for a while; the client can see that it does (L4).
+
+**L4. Everyone who holds a locked object knows.** `meta(object).sync.locked` is `"mine"`, `"other"` or `false` on every client that holds the object, and observable, so that a user interface can show a field as locked before the user types in it.
+
+**L5. A lock is volatile.** It is kept in the server's memory. It ends when its subscription is released, when its connection closes, and when the server breaks it (`fountain.breakLock(object)`: the holder is told, and its subscription goes on, live). A client that connects again asks for its lock again, and is refused if another client took it meanwhile. A server that restarts has no locks.
+
+**What it is for**
+
+- **A worker client that must not be disturbed** (section 8.21). A sweep that reorganizes a table reads it, computes for seconds, and writes. With a lock it can assume that what it read is what is there when it writes: none of its writes is stale, and it needs no code for the case that one is.
+- **Editing that excludes**, where merging is not wanted: a form, a drawing, a record that one person at a time should change. The lock of section 3.9 does the same for one class, and asks for a field and a `canWrite`.
+
+**What it is not**
+
+- **Not a way to share memory.** JavaScript shares no objects between threads. A worker's selection is a copy however exclusive its claim is (`SharedArrayBuffer` shares bytes, not objects), so a lock saves no copying. What it saves is the handling of stale writes and, with the read-write lock below, the applying of others' changes.
+- **Not a queue.** A refused client asks again when it sees the lock go (L4). A lock that waits its turn needs an order, a time limit, and an answer to deadlock, and is left until something needs it.
+- **Not a transaction.** What the holder writes is committed and delivered to everyone a transaction at a time, as always. Others read the work in progress.
+
+**The read-write lock**
+
+A write lock stops other clients. The server's own code can still write, and the holder sees those changes arrive as commits. A read-write lock would also hold those changes back from the holder: its copy stands still until it lets go or asks. That is gated synchronization with explicit sending (section 3.10) with a lock around it: with other clients kept out, the only writes that can mark something out of sync are the server's own. It is therefore built on top of gated synchronization and not beside it.
+
+**Open**
+
+- **A grace period.** A connection that is lost for a second loses its lock (L5), and may find it taken. A lock could be kept for its token for a short time.
+- **Who has it.** A client is told `"other"`, not who. The session that holds a lock could be named, to those who may read it.
+- **Whether the server's own code should be stopped too**, by an option of the lock, for the worker that wants no change at all underneath it. A session method that fails for a reason its caller cannot see is the cost.
+- **Reading locked.** Nothing here keeps another client from reading what is locked. Keeping work in progress from being seen is a matter of where it is written (a draft object), not of the lock.
 
 ---
 
 # 4. Object-Level Security
 
-## 4.1 Authorization through object methods
+## 4.1 Users, sessions, and authentication
+
+Every authorization decision is about a user. The user model is therefore part of Fountain from the start, not something an application adds.
+
+**Users are persistent objects**
+
+A user is an ordinary persistent object of a built-in class, `User`, which applications may extend with fields of their own: a name, a picture, memberships. Authorization methods receive it, and compare it with references in the data, such as `this.owner === user`.
+
+A user's credentials are kept apart from the user, in an object that no client can read or select, so that selecting a user, to show an author's name, never comes near a password hash.
+
+**The super user**
+
+A new database is created with one user, the super user, who can read and write everything and can create other users. The authorization methods are not asked about the super user's operations.
+
+The super user is the way into an empty database. It is also the visualizer's user (section 10).
+
+**Authentication**
+
+A connection starts with an anonymous session, whose user is none. Signing in is a call to a method of the session (section 4.5), which binds it to a user; from then on, every message on the connection acts as that user. Two ways in should be supported from the beginning:
+
+- **Passwords.** The super user, or an application acting for it, creates a user with a password. The server stores a slow, salted hash, such as scrypt or Argon2, and never the password.
+- **An external login service.** The client signs in with an identity provider, using OpenID Connect or a similar protocol, and presents the access token it receives. Fountain verifies the token's signature and issuer, and finds the user recorded for that issuer and subject, or creates one if the application allows it. Fountain does not have to implement logins, password resets, or two-factor authentication itself.
+
+Both end in the same place: a session bound to a `User` object.
+
+**Sessions**
+
+Two objects are involved, as in the earlier attempts (section 9.1):
+
+- **The session** lasts for one sign-in, across browser tabs and reconnections. It holds the user and any grants (section 4.5). Its class is the one the application extends, and it is the client's way of talking to the server and its security gateway (section 4.5).
+- **The connection** lasts for one tab. It holds the subscriptions, the presence objects, the code version (section 8.6), and the order of the client's messages. It belongs to a session, and is internal to Fountain.
+
+Both are volatile objects (section 2.3): synchronized with their own clients, and never stored. They are gone after a restart. What survives is the token a client was given when it signed in: the server stores, for each token it has issued, which user it stands for, and a client that presents one gets a session for that user, made anew.
+
+**The client sees its own session**
+
+The session and the connection are selected for their client like any other objects, without the server-only parts: the current user, the active subscriptions, what is being loaded. On the client they are ordinary observable state. A user interface that shows who is signed in reads `session.user`, and is updated when it changes, whatever changed it.
+
+An earlier attempt went further, and let the client subscribe by writing: it added a subscription to a list in an object it could write, and the server responded to the change. In Fountain, subscriptions are made through `subscribe` (section 3.7), but they are visible in the same way.
+
+Signing a user out, or disabling a user, ends their sessions. Their subscriptions end, and their clients are told to drop what they hold.
+
+**The system**
+
+Persistent repeaters, migrations, and the garbage collector act as no user. They are not subject to the authorization methods, and what they compute must not depend on who is asking. A key is computed once for everyone. Who may see the result is decided when it is delivered (section 4.3).
+
+**Operations that only the server may perform**
+
+Some operations cannot be expressed as field writes from a client, because the client must not do them itself: creating a user with a hashed password, sending an email, charging a card, or answering a question about data the user may not see.
+
+These are methods of the session object, which a client calls remotely (section 4.5). Signing in is the first of them.
+
+## 4.2 Authorization through object methods
 
 The proposed security model allows persistent objects to implement authorization methods:
 
 ```javascript
-class Document extends PersistentObject {
+class Document extends Synchronized {
     canRead(user) {
         return this.isPublic ||
                this.owner === user;
     }
 
-    canWrite(user) {
+    canWrite(user, property, value) {
         return this.owner === user;
     }
 }
 ```
 
-The methods are evaluated by the authoritative server.
+`canWrite` receives the property and the new value as well, so that it can allow some properties and not others, and reject values that are invalid. Validation is thus the same mechanism as authorization.
 
-They may also be available on clients for predictive UI behavior, such as disabling editing controls when the user is unlikely to have permission.
+**Security is activated by the class**
 
-However, client-side evaluations are never authoritative.
+An object of a class that defines `canRead` is protected for reading, and one that defines `canWrite` for writing. An object whose class defines neither is unprotected: anyone who can reach it can read and write it.
 
-## 4.2 Authorization and subscriptions
+An application can start without security and add it class by class.
+
+This is on purpose. Everything that a client can reach, and that has no security methods, can be edited freely. A prototype needs no security at all to work, and for some applications none is the right amount: a shared whiteboard on an internal network is as open as the whiteboard on the wall of the same building. Security is switched on gradually, where it is needed, without changing the rest.
+
+**The same on both sides**
+
+The methods are ordinary methods of the application's classes, and run the same on clients and on the server. A client knows whether a write is allowed before it makes it, and the user interface does not offer what is not.
+
+The server's evaluation is the one that counts, since a client can be modified. For an unmodified client, a refusal means a bug, a code mismatch, or a race (section 3.9).
+
+A client can only predict correctly if the methods read what is in its selection. A `canWrite` that reads a group's membership needs the membership selected along with the document. Development mode should report an authorization method that reads outside the client's selection, as it reports any other such read (section 2.4).
+
+**Objects without a class, and arrays**
+
+A small piece of plain data, such as a document's settings, `{ margin: 20, columns: 2 }`, is a frozen value (section 2.5). It is part of the object that holds it, and is read and written under that object's security.
+
+What remains is synchronized objects that are not instances of an application class: a `synchronized({...})` without a class, and every synchronized array, such as a chapter's list of paragraphs. They have identities of their own, and no methods, and so no security methods of their own.
+
+They are open, in the sense that nothing is declared for them. They are protected by where they are: a client can reach them only through its subscription forest (section 3.4).
+
+- **Reading.** A client receives an object only as a member of one of its selections, and a selection passes only through objects that the user may read (section 4.3). An array that belongs to a protected document is delivered only to those who may read the document, as a part of it. There is no way to ask for the array by itself: a client can subscribe only from what its forest already contains, and the roots of the forest come from the server.
+- **Writing.** A client can write only to objects it holds. For an array or a classless object, the server asks the root of the selection through which the client holds it: its `canWrite`, if it has one, with the user and no property. Someone who has subscribed to a document that they may read but not write cannot add a paragraph to a chapter's list, because the document says no.
+- **Referring.** A client can write a reference only to an object in its forest, or to one it has made. Otherwise it could write a reference to an identity it had guessed into a document of its own, and receive the object as a part of that document.
+
+If a client holds the same array through two selections, it may write it if either root allows it. An array under a root that has no `canWrite` is open to everyone who holds it.
+
+The root decides for all the loose parts under it, whichever object they belong to. That is coarse, and deliberately so. Where it is too coarse, the answer is to give the part a class with security methods of its own, or to subscribe to it through a root that decides differently.
+
+The aim is that arrays and classless objects remain the cheap default, and that they never become the way around a protected object.
+
+**Creating objects**
+
+Anyone may create objects. A new object is kept only if it is referenced from an object that its creator may write, since otherwise it is unreachable, and the garbage collector reclaims it. Creating objects therefore needs no authorization method of its own; attaching them does.
+
+## 4.3 Authorization and subscriptions
 
 Authorization must be enforced when:
 
@@ -746,255 +1132,166 @@ A practical design is to evaluate subscriptions through an authorization-aware o
 
 Permission changes must also invalidate affected subscriptions. A client that loses access must stop receiving protected data, and its previously synchronized local representation may need to be revoked or cleared.
 
-## 4.3 Shared security projections
+**Queries and indexes**
 
-When multiple users have equivalent access rights, they may share a reactive projection.
+An index is computed once, for everyone (section 4.1). The result of a query over it may contain objects that the asking user may not read, and they must be filtered out on delivery.
 
-For example:
+Filtering after a range has been read breaks limits and paging: the first twenty entries may contain five that the user may not see. Either the query reads further until it has enough, or, when most of an index is invisible to most users, there is one index per audience, such as per team. This is a design decision for each query (section 5.6).
 
-```text
-Document
-   |
-   +-- Public projection ------ 10,000 readers
-   |
-   +-- Editor projection ------ 12 editors
-   |
-   +-- Owner projection ------- 1 owner
-```
+**Granularity**
 
-Sharing should occur only when the server can establish that the projection is safe for every subscriber.
+Security is per object, not per property. A property that only some readers may see, such as a salary, belongs in an object of its own with its own `canRead`.
 
----
+## 4.4 Selections are per session
 
-# 5. Shared Snapshots for Large Readerships
+Every session has its own selections.
 
-## 5.1 Motivation
+Two users who subscribe with the same selector, from the same object, may receive different sets: the selector passes only through objects that each of them may read, and `canRead` is arbitrary code that may answer differently for each user. The server cannot know that two users would receive the same selection without computing it for both.
 
-A live subscription model works naturally for interactive editors.
+Selections are therefore not shared between users. An earlier version of this paper proposed sharing them among users "with equivalent access rights"; that is dropped, because one user might not be allowed to see all of what another sees, and a mistake would be a leak.
 
-However, thousands of users may be reading the same information without modifying it.
+The cost is memory on the server, in proportion to what each session holds (section 8.2), and it is accepted. Objects are still shared: there is one instance of each object in the server's memory, however many selections contain it. What is per session is the record of which objects it holds.
 
-Maintaining an independent reactive computation for every passive reader could waste substantial resources.
+Serving a very large number of readers of the same public data is a separate problem, with a separate solution, left for later (section 8.13).
 
-The proposed solution is to introduce explicit shared snapshots.
+## 4.5 The session as the server's API
 
-## 5.2 Snapshot publication
+**Remote methods on the session**
 
-A snapshot is an immutable representation of a selected part of the database at a particular committed version.
+Besides writing to the objects it has selected, a client can call methods on its session object, which lives on the server, and receive their results.
 
-For example:
+The application defines the session's class, by extending Fountain's:
 
 ```javascript
-const catalogSnapshot = db.publish({
-    source: () => catalog.products,
-    minInterval: 1000
-});
-```
-
-The exact API is illustrative.
-
-The publication system observes its source dependencies.
-
-When relevant data changes, the snapshot becomes dirty. A new version is published according to the configured update policy.
-
-Thousands of clients can subscribe to the same published snapshot.
-
-```text
-       Live Persistent Objects
-                 |
-                 v
-       Reactive Snapshot Builder
-                 |
-                 v
-       Immutable Snapshot v1042
-                 |
-          +------+------+
-          |      |      |
-       Client Client  Client
-         A      B       C
-```
-
-## 5.3 Versioning and structural sharing
-
-Each snapshot should have:
-
-- A monotonically increasing version identifier.
-- A publication timestamp.
-- A consistent view of committed data.
-- An immutable representation.
-- Optionally, a delta relative to a previous version.
-
-Unchanged substructures may be shared between successive snapshots, reducing memory consumption and serialization work.
-
-A client can request changes since a particular version or receive a complete replacement if the relevant history is unavailable.
-
-## 5.4 Live and snapshot observation
-
-The architecture supports three observation modes:
-
-| Mode | Intended use |
-|---|---|
-| Live observation | Interactive and collaborative editing |
-| Shared snapshots | Large populations of passive readers |
-| Static snapshots | Published or archived content |
-
-Clients may switch between these modes.
-
-For example, a user reading a document receives shared snapshots, but switches to live observation when entering editing mode.
-
-Snapshots should be produced from a transactionally consistent database state. Immutability after publication is not sufficient if the snapshot was constructed from partially committed mutations.
-
----
-
-# 6. Persistent Indexes and Derived Structures
-
-## 6.1 Indexes as ordinary objects
-
-The database should not require every index to be implemented as a special database-engine feature.
-
-Instead, indexes can be ordinary persistent JavaScript data structures.
-
-Examples include:
-
-- B-trees.
-- Quadtrees.
-- Search trees.
-- Lookup tables.
-- Application-specific navigation structures.
-
-An index can maintain references to ordinary persistent objects.
-
-## 6.2 Live indexes
-
-An index has three parts:
-
-- **A member set:** the objects it covers. This is a collection, or more generally a selection (section 3.4).
-- **A key:** a function of a member. It may be computed, and it may read other objects.
-- **An ordered structure:** for example a B-tree whose nodes are persistent objects, holding the members sorted by key.
-
-```javascript
-defineIndex("productsByPrice", {
-    members: catalog => catalog.products,
-    key: product => product.price * product.currency.rate
-});
-```
-
-The API is illustrative.
-
-The index is live: when the key of a member changes, the member moves to its new position, and when the member set changes, entries are added and removed.
-
-## 6.3 Persistent repeaters
-
-What keeps an index up to date is a set of persistent repeaters: one per member, each computing that member's key.
-
-A Cascade repeater runs again when something it read changes, and may do anything when it runs. A persistent repeater runs again when something it read changes, also after a restart, and also when what it read is no longer in memory. It therefore cannot be allowed to do anything.
-
-**A computed value, and a reaction to its change**
-
-A persistent repeater is split in two:
-
-- **compute** is a pure, read-only function from the repeater's subject to a value. Its last value and what it read are stored.
-- **changed** is called, with the old and the new value, when an evaluation gives a value different from the stored one. It belongs to the owner of the repeater, such as the index, and it does the actual work.
-
-This mirrors the split in Cascade's components between building and reconciling. The persistent part is a function; the part with effects is ordinary code in the owner.
-
-**A closure is an object and a method**
-
-A closure cannot be stored. A persistent repeater is therefore defined by an object and the names of its methods, not by functions:
-
-```javascript
-class PriceIndex extends PersistentIndex {
-    keyOf(product) {                       // compute: pure, writing throws
-        return product.price * product.currency.rate;
-    }
-    keyChanged(product, oldKey, newKey) {  // changed: the index does the work
-        this.remove(product, oldKey);
-        this.insert(product, newKey);
+class CompanySession extends Session {
+    anyOtherEmployeeWithHigherSalaryThanMe() {
+        const me = this.user.employee;
+        return this.company.employees.some(
+            employee => employee !== me && employee.salary > me.salary
+        );
     }
 }
 ```
 
-The API is illustrative.
+```javascript
+// On a client
+if (await session.anyOtherEmployeeWithHigherSalaryThanMe()) { ... }
+```
 
-An instance of a persistent repeater is stored as the owner, the method names, the subject, the version of the owner's class, the last value, and the dependency records for what it read (section 6.4). The owner's class is registered by name, as all persistent classes are, so the code can be found again after a restart.
+A method of the session is what an API endpoint is in a conventional server: a named operation, with arguments, that runs on the server and returns a response. The difference is that it is written as a method, called as a method, and works on the same objects as everything else.
 
-An instance is created when its subject joins the member set, and removed when its subject leaves the set or is reclaimed.
+**Every method of the session class is remote**
 
-**Granularity**
+The convention is that the application's session class lives in server-only code, and every method in it is a remote method. On a client, `session` is a stub with a method of the same name for each of them, which sends the call and returns a promise of the result. On the server, the same methods are ordinary methods.
 
-There is one key repeater per index and member. A key that reads only its member needs no stored dependencies at all (section 6.4). That is the common case, and it is cheap.
+Other conventions were considered:
 
-A single repeater for a whole index would be the same as rebuilding it on every change. It is useful only as the test oracle.
+- **An explicit call**, `object.callOnServer("methodName", ...args)`, as in the earlier attempts (section 9.1). It shows at the call site that the network is involved, but the method is named by a string, and nothing about the method itself says that it is reachable from outside.
+- **A naming convention**, such as `tryLoginOnServer` beside `tryLogin`, also from the earlier attempts. It marks the definition, but a name cannot keep the code out of the client.
+- **A decorator**, `@remote`, on methods of any class.
 
-The same structure, at the level of selections, gives rule repeaters: one per selection and object, computing which objects are selected along with it (section 3.5).
+What decides the matter is that the boundary that counts is which code is sent to the client, not what a method is called. A server-only class is that boundary. At the call site, the explicitness is kept by `await`: a remote call returns a promise, and code that waits for it shows that it does.
 
-**Maintaining the tree**
+A method that needs to do something on the client first, such as a `tryLogin` that hashes the password before calling the server, is written in an ordinary client-side function or class that calls the session.
 
-The nodes of the index are not persistent repeaters.
+**Only the session**
 
-What a node holds is not a pure function of a small set of reads. It is the result of an algorithm, such as insertion with node splits or the rotations of an AVL tree, that writes. That algorithm is the index's own ordinary code: the `insert` and `remove` methods that `keyChanged` calls, and the rebalancing they do.
+The earlier attempts allowed a remote call on any shared object, each guarded by its own `allowCallOnServer` (section 9.1). Fountain allows them only on the session.
 
-It runs as part of the transaction that triggered the key repeater, or in a background step (section 6.4). Its writes to the nodes are ordinary writes, committed like any others. A query that read a node it rewrote is triggered (section 6.5); a rotation that does not change a query's result gives the query an evaluation that finds nothing to send.
+One gateway is one place to read when auditing what a client can make the server do. An operation on a particular object takes the object as an argument, `session.publish(document)`, and the method checks what it needs to. An application that wants the call to read as a method of the object can give the object's class a client-side method that does exactly that:
 
-The kind of tree matters more for a persistent index than for one in memory. Every node that an operation touches has to be loaded and written. A B-tree, with many keys per node, touches a few nodes per operation; a binary tree such as an AVL tree touches one per level, and rebalancing touches more. B-trees are therefore the default. Other structures can be written the same way.
+```javascript
+class Document extends Synchronized {
+    publish() { return session.publish(this); }
+}
+```
 
-**Three restrictions**
+It is hard to think of an application that would need more. If one does, the session can dispatch to server-side methods declared by other classes, without changing the protocol.
 
-1. **A computed value is a pure function of persistent state.** It reads objects and nothing else: no clock, no session, no randomness. It is evaluated in a context where writing fails.
+It is the request and response half of the model, beside the stream of writes. It is also where server queries are made, when an application wants them: a query is a session method that returns a result (section 5.6).
 
-2. **The owner is the only writer of what it maintains.** Nothing but the index's own code modifies its nodes.
+**The session is the security gateway**
 
-3. **What a persistent repeater maintains can be rebuilt from nothing.** This follows from the first two.
+The authorization methods of section 4.2 govern what a user can do directly: which objects a selection can deliver, and which fields a client can write.
 
-The third property carries a great deal. It is the recovery strategy if an index is damaged. It is the migration strategy when the definition of an index changes: the stored index records the version of its class, and a newer version causes a rebuild. And it is the test oracle: an incrementally maintained index can be compared with one built from scratch, under random mutation.
+A session method is trusted code. While it runs, it reads and writes with full access, and decides itself what crosses back to the client. On the server, a reference can always be followed, whatever is in memory (Deepwell's [design](../deepwell/documents/design.md), section 3.6), so the method does not need to load anything first. The example reads the salaries of the whole company, which the user may not read, and returns a single boolean.
 
-The same restrictions allow persistent repeaters that maintain other derived data, such as counters or denormalized fields. Persistent repeaters that write arbitrary shared objects in response to changes are deliberately not proposed. Their order, termination, and recovery are much harder to reason about.
+A session method thus extends a user's access for the duration of one call, and only in the way the method allows. The user never gets the salary data; the user gets an answer about it.
 
-**The name**
+This is the place for everything that is decided by the server rather than predicted on the client: creating users, aggregates over data the user may not see, operations with external effects, and checks that need secrets.
 
-These were first called index demons. A demon, or a daemon, suggests an ongoing process, and nothing here runs continuously. Something is awakened when what it read changes, computes, and is still again: that is what a Cascade repeater is, with dependencies that outlive memory. "Persistent repeater" says exactly that. The two kinds are key repeaters and rule repeaters.
+**Rules for session methods**
 
-## 6.4 Triggering a persistent repeater without stored observers
+- **Server-only code.** The bodies of session methods are not sent to clients. They may contain secrets and logic that the user should not see. A client receives the names of the methods it may call, and the stub is generated from them. The bundler must be kept from including the session class in the client. This is the one deliberate exception to running the same code on both sides.
+- **Arguments and results are data.** A method receives and returns values that can be serialized: numbers, strings, plain objects, and references to persistent objects. A returned reference gives the client an identity, not access. If the client subscribes to it, its `canRead` still decides.
+- **Granting access for longer than a call.** A method can grant its session access to particular objects, for example the results of a search that the user may see, though `canRead` alone would not say so. The grant is held by the session, consulted by authorization along with `canRead`, and ends with the session.
+- **Calls are asynchronous for the caller.** A remote call can never return synchronously. On a client it returns a promise.
+- **Methods are synchronous on the server, and atomic.** A session method runs from start to end without waiting, as one transaction. What it read cannot change under it, and its writes are applied together or not at all. Its writes reach every subscriber, including the caller, through the ordinary stream.
+- **External effects happen after the commit.** A method that sends an email or charges a card does not do so inside the transaction: it could not wait for the answer, and the effect must not happen if the transaction fails. It registers the effect, which is carried out after the commit. If the outcome matters, the effect's completion calls another method, in a new transaction, which records it. A method written with `async` and `await` is possible, but then each stretch between waits is a transaction of its own, the method must expect that the data has changed after each wait, and it is no longer atomic. It is the exception.
+- **Rules across several objects belong here.** Last-write-wins cannot keep a rule that involves more than one write: that user names are unique, or that an account has the money before a transfer is made. A session method can, because it checks and writes in one transaction on the server. Besides secrets and external effects, this is what session methods are for.
+- **Effects arrive as state.** A method's return value is for answers, such as the boolean above. Its effects are best seen as changes to selected objects. Signing in returns whether it succeeded, but the user interface follows `session.user`, which changes on every client of that session, in every tab. The earlier attempts worked only this way: their remote calls returned nothing, and the client saw their effects through synchronization.
+- **Ordering.** The call travels on the same connection as the client's writes, so it sees every write that the client made before it. The server sends the changes the method made before it sends the response, so when the client's call resolves, its objects already show the method's effects.
+- **Limits.** Since every call passes through the session, the session is the natural place for rate limits and quotas (section 8.12).
 
-A persistent repeater must be triggered by changes to objects that are not in memory, and after a restart.
+**The session also governs subscriptions**
 
-Storing a reference to an observer in each observed object is not possible, and is not necessary.
+The session can decide, too, which subscriptions a client may make: which selectors, from which starting objects. The default allows any selector from any object that the user may read. An application can narrow it, for example to a few named selectors from objects that the session has given the client.
 
-**Keys that read only the member itself**
+This is how the roots of a client's subscription forest are given (section 3.4): the session decides which objects a client may start from, by referring to them and by returning them from its methods.
 
-For each member, the index stores the key it was last filed under. This is needed in any case, to find the entry.
+**The session is where a client starts**
 
-Any committed write to a member causes its key to be evaluated again and compared with the stored one. If they differ, the entry moves.
+Code must have an object before it can subscribe from it (section 3.4), so a client needs a first object. That is its session, which it always has.
 
-No dependencies are stored at all. Membership is the trigger.
+The session's fields refer to what the user starts from: `session.user`, and whatever the application adds, such as a workspace, or the list of the user's documents. They arrive as stubs, and the client subscribes from them.
 
-This is the common case, and it costs one key evaluation per written member per index.
+On the server, application code starts from the database's root object, to which it attaches the structures the application needs: the users, the indexes, the top of the application's own data.
 
-**Keys that read other objects**
+**Code that no client called**
 
-A key such as `product.price * product.currency.rate` depends on an object other than the member.
+Not everything on the server happens because a client asked. A scheduled job runs at night; a payment service calls back over HTTP; another system fetches data through a conventional endpoint.
 
-When the key is evaluated, the objects it read are recorded. For each one other than the member itself, a dependency record is stored: from the object read, to the index and the member.
+Such code is ordinary server code that works on the same objects, in transactions of its own. It runs either as the system, with full access, or as a user, by creating a session for that user and calling its methods as ordinary method calls. Tests act as users in the same way.
 
-These are records in the store, keyed by the identity of the object read, like the collector's edge index. They are not part of the objects, and they are changed only when an evaluation reads a different set of objects than the previous one did, which is rare.
+Fountain does not need to provide the scheduler or the HTTP server. It needs to make the database usable from them: a transaction, the root, and a session for a given user.
 
-A committed write to an object looks up its dependency records and triggers the members they name.
+---
 
-**Objects that many keys depend on**
+# 5. Persistent Indexes and Derived Structures
 
-If a million product keys read one currency rate, a change of the rate moves a million entries. That work is inherent in the index, whoever performs it.
+## 5.1 Indexes as ordinary objects
 
-It cannot be done inside the transaction that changed the rate. It is done in the background, in bounded steps from a persistent worklist, in the same way the garbage collector works. Meanwhile, the index is known to be stale for those members.
+Indexes are not a feature of the database engine. They are ordinary persistent data structures, built from persistent objects, that an application defines.
 
-The million dependency records are not inherent, however. They can be replaced by a single coarse record saying that the index as a whole depends on the rate, at the price of evaluating every key again when it changes. This is the trade-off the collector makes with its abstract incoming references (section 12.4).
+Indexes are Deepwell's (section 2.6). What follows in sections 5.1 to 5.4 and 5.7 is a summary; the full text is in [Deepwell's design](../deepwell/documents/design.md), sections 6 and 7. Live queries, which deliver an index's contents to clients, are Fountain's, and are described here in sections 5.5 and 5.6.
 
-**Members that are reclaimed**
+## 5.2 Live indexes
 
-An index holds its members weakly, unless the index is itself the collection that owns them.
+An index has a member set, a key computed from each member, and an ordered structure, by default a B-tree whose nodes are persistent objects. It is live: when a member's key changes, the member moves, and when the member set changes, entries are added and removed.
 
-When a member is reclaimed, its entry and its dependency records are removed.
+Described in [Deepwell's design](../deepwell/documents/design.md), section 6.2.
 
-## 6.5 Live queries
+## 5.3 Persistent repeaters
+
+What keeps an index up to date is a set of persistent repeaters: one per member, each computing that member's key.
+
+A persistent repeater is a pure computed value, with a reaction that its owner carries out when the value changes. Since a closure cannot be stored, it is defined by an object and the names of its methods. The tree of an index is not maintained by repeaters but by the index's own code, which the reaction calls. What a persistent repeater maintains can always be rebuilt from nothing, which is the recovery strategy, the migration strategy, and the test oracle.
+
+The same structure, at the level of selections, gives rule repeaters: one per selection and object (section 3.5).
+
+Persistent repeaters are Deepwell's, and work without clients. They are described in [Deepwell's design](../deepwell/documents/design.md), section 7.1.
+
+## 5.4 Triggering a persistent repeater without stored observers
+
+A persistent repeater must be triggered by changes to objects that are not in memory, and after a restart, so its dependencies cannot be observers in memory.
+
+A key that reads only its member needs no stored dependencies: any write to the member evaluates the key again. A key that reads other objects stores a dependency record for each, and a write to such an object triggers the members that depend on it. Work caused by an object that very many keys read is done in the background, and its dependency records can be replaced by a single coarse one.
+
+An index holds its members weakly, and its own removal code is called before a member is reclaimed.
+
+The mechanism is described in [Deepwell's design](../deepwell/documents/design.md), section 7.2.
+
+## 5.5 Live queries
 
 A query reads an index: a range of keys, possibly filtered and limited.
 
@@ -1006,11 +1303,13 @@ The result of a live query is an ordered selection. It is delivered to clients b
 
 A user searching a catalog can then see the result change as new products arrive.
 
-Whether a result should change under the user's eyes, or announce that newer results exist, is a decision for the application. The publication policies of section 5 apply to query results as well.
+Whether a result should change under the user's eyes, or announce that newer results exist, is a decision for the application.
 
-## 6.6 Queries as server-local objects
+## 5.6 Queries as server-local objects
 
 A query is a server-local object (section 2.3) with ordinary query and result semantics: a client names a registered query, supplies parameters, and receives a result.
+
+The natural way to name and call it is as a method of the session (section 4.5). The method runs on the server with full access, filters the result for the user, and returns either the result itself or a live result object, a server-local selection that the client then subscribes to.
 
 What produces the result is hidden behind the name.
 
@@ -1018,803 +1317,65 @@ It can be a live index. It can also be a specialized structure, an external sear
 
 Live indexes are the default, the proof of concept, and sufficient for simple applications. Where a live index costs too much, that query can be given an optimized implementation without changing the clients that use it.
 
-## 6.7 Consistency
+## 5.7 Consistency
 
-Required index maintenance must participate in the database's consistency model.
+An index that is expected to be complete cannot be updated whenever a background scheduler happens to run. Indexes are therefore of three kinds: maintained inside the transaction that changed a key; eventually consistent, with the stale members tracked; and lazy, with their coverage tracked while they are built.
 
-An index that is expected to be complete and authoritative cannot simply update whenever a background reactive scheduler happens to execute.
-
-The architecture should distinguish:
-
-1. Synchronously maintained transactional indexes. A key repeater that reads only its member, or a few other objects, runs inside the triggering transaction.
-2. Eventually consistent derived indexes. Work caused by a widely read object is done in the background, and the index records which members are stale.
-3. Lazy indexes whose coverage is explicitly tracked. An index being built, or rebuilt after its definition changed, records how much of its member set it covers.
-
-This distinction also applies to schema migrations.
+The kinds are described in [Deepwell's design](../deepwell/documents/design.md), section 7.3.
 
 ---
 
-# 7. Lazy Object Schema Migration
+# 6. Lazy Object Schema Migration
 
-Because objects are loaded individually, the database can support per-object schema evolution.
+Because objects are loaded individually, a class can change without the database being rewritten. A class has a version and a set of migrations, each record stores the version it was written under, and an object whose record is older than its class is migrated when it is loaded, before application code sees it.
 
-A class might define:
+Migration is Deepwell's, and is described in [Deepwell's design](../deepwell/documents/design.md), section 8.
 
-```javascript
-class Book extends PersistentObject {
-    static type = "Book";
-    static version = 3;
-
-    static migrations = {
-        1(book) {
-            book.language = "en";
-        },
-
-        2(book) {
-            book.author = new Author({
-                name: book.authorName
-            });
-
-            delete book.authorName;
-        }
-    };
-}
-```
-
-When an older object is loaded, its migrations can be applied incrementally.
-
-A migration may:
-
-- Add or remove properties.
-- Change object structure.
-- Create new persistent objects.
-- Remove or introduce references.
-- Update indexes.
-
-Migrations must be coordinated with persistence transactions and garbage-collection bookkeeping.
-
-Lazy migration is particularly attractive because it avoids requiring a complete database rewrite whenever application schemas evolve.
-
-However, an index over a newly introduced property must account for objects that have not yet been migrated. Index completeness is a separate concern from the correctness of any individual migrated object.
+What concerns Fountain is the other half: a client that runs older code than the server (section 8.6).
 
 ---
 
-# 8. Persistent Garbage Collection
+# 7. Persistent Garbage Collection
 
-## 8.1 The problem
+Objects are never deleted explicitly. An object lives for as long as it can be reached from the database's root through strong references, and is garbage when it cannot.
 
-Persistent objects can reference one another arbitrarily.
+Finding garbage in a persistent database is hard for two reasons. Reference counting does not find cycles: two objects that refer to each other keep each other's counts above zero after everything else has let go of them. And tracing, which does find cycles, visits everything reachable, which for a database means reading all of it.
 
-Consider:
+**Aquifer**
 
-```text
-Root → A → B → C
-           ↑   |
-           +---+
-```
+The collector exists as a prototype, Aquifer, and is described in its own documents:
 
-If the reference from A to B is removed, B and C become unreachable.
+- [The design](../aquifer/documents/persistent-garbage-collection.md)
+- [The invariants](../aquifer/documents/invariants.md)
+- [The original proposal](../aquifer/documents/original-proposal.md), which was the garbage-collection chapters of earlier versions of this paper
 
-However, they still reference each other.
+In brief:
 
-Simple reference counting cannot reclaim them because their reference counts remain positive.
+- **A spanning tree certifies reachability.** Every reachable object has one tree parent, and a chain of tree parents to the root proves that it is reachable.
+- **Mutations maintain it.** A transaction that changes references also updates the collector's metadata, in the same transaction. The collector never has to catch up with the application.
+- **Cutting a tree edge makes a subtree unstable.** The objects under the cut are checked for another referrer that is still stable. Those that have one are reattached. Those that have none are reclaimed, cycles included.
+- **Unstable objects are grouped into cohorts** whose fates depend on each other, and each cohort is decided on its own, so a busy part of the database cannot starve a quiet one.
+- **Objects are grouped into regions**, and regions into meta-regions. They are branches of the spanning tree, kept balanced like a B-tree. A heavily shared object, such as a font that a million documents refer to, does not need a million reverse references: what refers into a region is recorded only as coarse flags. A whole region can be suspended, rescued, or reclaimed as one.
+- **Work is done in bounded steps**, each one a transaction, and every invariant holds at every commit. A crash therefore needs no recovery beyond the store's own.
+- **It is tested against a full trace.** A fuzzer runs random transactions and collector steps, and after each one an oracle checks every invariant against a complete trace of the database.
 
-A traditional tracing garbage collector could discover the unreachable cycle by traversing all objects reachable from the database roots.
+**What the layers above need from it**
 
-But periodically tracing an entire persistent database may be prohibitively expensive.
-
-The goal is therefore to maintain reachability information continuously, performing small amounts of incremental work as the graph changes.
+- **Volatile roots.** An object held by a selection, by a `load`, or by a client's undo history must not be reclaimed, though nothing in the database may refer to it any longer (sections 3.7 and 8.11).
+- **Weak references.** An index holds its members weakly, and its own removal code is called before a member is reclaimed (section 5.4).
+- **The same write barrier for migrations.** A lazy migration changes references while an object is being loaded, and must go through the barrier like any other transaction (section 6).
+- **A change set per transaction, and the commit that last changed each record.** Everything reactive is triggered from the first (section 3.6), and reconnecting clients are served from the second (section 8.14).
+- **Regions, possibly, as a unit of other things**: of selection (section 3.5), and of distribution between servers (section 8.7).
 
 ---
 
-# 9. Basic Algorithm: A Maintained Reachability Spanning Tree
+# 8. Open Questions
 
-The initial algorithm assumes that complete incoming-reference information is available for every persistent object.
+What is decided is listed in section 1.3. This section holds what is open, and what is proposed but not yet settled; each heading says which.
 
-This is the simpler version of the proposal.
+## 8.1 Incremental selections
 
-## 9.1 The maintained spanning tree
-
-The database maintains a directed spanning tree, or a forest connected to a synthetic root, covering all objects currently known to be reachable.
-
-Each non-root stable object has one designated parent reference that establishes its reachability.
-
-For example:
-
-```text
-          ROOT
-           |
-           A
-          / \
-         B   C
-         |   |
-         D   E
-```
-
-Additional references may exist between these objects, but only selected references form the spanning tree.
-
-The tree is a reachability certificate.
-
-If an object has a valid chain of tree-parent references to a root, it is reachable.
-
-The spanning tree is not the complete object graph. It is an auxiliary structure maintained alongside the graph.
-
-## 9.2 Complete incoming-reference lists
-
-Every object maintains a list of all objects that reference it.
-
-For example:
-
-```text
-A → C
-B → C
-D → C
-```
-
-The incoming-reference list of C contains A, B, and D, including the identities of the corresponding reference edges where necessary.
-
-This allows the collector to find alternative parents without scanning the entire database.
-
-If C becomes detached from the spanning tree, the collector examines its incoming references to determine whether any source remains stable.
-
-If a stable source exists, C can be reattached.
-
-## 9.3 Stable and unstable objects
-
-Objects are classified according to their reachability status.
-
-**Stable objects** have an established path to a root through the spanning tree.
-
-**Unstable objects** have lost their established path and are awaiting reconnection or reclamation.
-
-Unstable does not necessarily mean unreachable.
-
-An unstable object may still be reachable through a non-tree reference.
-
-The collector must establish whether such a reference exists.
-
-## 9.4 Removing a spanning-tree edge
-
-Suppose the tree contains:
-
-```text
-ROOT → A → B → C
-           |
-           D
-```
-
-The application removes the reference A → B.
-
-The subtree rooted at B loses its established path to the root.
-
-B, C, and D must be marked unstable.
-
-This operation may be performed incrementally using the maintained tree-child relationships.
-
-The collector must not treat descendants awaiting invalidation as definitively stable merely because they have not yet been processed.
-
-## 9.5 Reconnection
-
-Once instability marking is complete, the collector examines the incoming references of unstable objects.
-
-Suppose:
-
-```text
-ROOT → A → X
-
-A -X→ B → C
-      ↑
-      |
-      X
-```
-
-Here, the tree edge from A to B was deleted, but X still references B.
-
-Because X is stable, B can be reattached through X.
-
-B's descendants can then become stable again through tree expansion.
-
-An incoming reference from another unstable object is not sufficient to prove reachability.
-
-This prevents unreachable cycles from falsely reconnecting themselves.
-
-## 9.6 Expansion
-
-Expansion follows all outgoing object references from newly stable objects.
-
-When a stable object references an unstable object, the unstable object can be attached to the spanning tree.
-
-The collector continues until no additional reachable objects can be discovered from the pending expansion work.
-
-Expansion has the highest priority because it can rescue objects that would otherwise remain candidates for deletion.
-
-## 9.7 Reclamation
-
-After all relevant instability marking, expansion, and reconnection work is complete, remaining unstable objects have no incoming reference from any stable object.
-
-With complete incoming-reference information, this is sufficient to establish that they are unreachable, provided all roots and concurrent mutations are correctly accounted for.
-
-The remaining unstable objects can be reclaimed, including cycles.
-
-For example:
-
-```text
-B → C
-↑   |
-+---+
-```
-
-Neither B nor C can reconnect to the stable tree.
-
-Both can be reclaimed even though they reference each other.
-
-## 9.8 Basic collection cycle
-
-The simplified collector repeatedly performs:
-
-1. Expand the stable spanning tree wherever possible.
-2. Complete pending instability marking.
-3. Examine incoming references of unstable objects and reconnect those reachable from stable objects.
-4. When no further reconnection is possible, reclaim objects proven unreachable.
-
-Each phase can be implemented as a worklist.
-
-The collector processes a bounded amount of work per scheduling step.
-
-An individual operation may be constant-time, although completing an entire collection can require work proportional to the affected graph.
-
-## 9.9 Core correctness invariants
-
-The algorithm depends on several invariants.
-
-**Invariant A: Stable reachability**
-
-Every definitively stable object has a valid spanning-tree path to a database root.
-
-**Invariant B: Complete incoming references**
-
-Every persistent reference is represented in the incoming-reference information of its target.
-
-**Invariant C: Complete invalidation before proof**
-
-A detached subtree cannot be used as a source of stable reachability until its status has been correctly reestablished.
-
-**Invariant D: Safe reconnection**
-
-An unstable object can only become stable through a reference from a definitively stable source, or through an equivalent established root path.
-
-**Invariant E: Safe reclamation**
-
-No object is reclaimed while a path from a database root to that object exists.
-
-These invariants require a precise state-transition protocol, especially when application mutations occur concurrently with collection.
-
----
-
-# 10. Database Mutations Participate in Garbage Collection
-
-A central design principle is that garbage collection is not a separate activity attempting to catch up with arbitrary application mutations.
-
-Instead, application mutations themselves maintain the collector's invariants.
-
-For example:
-
-```javascript
-addReference(source, target);
-removeReference(source, target);
-```
-
-These operations update the object graph and its associated reachability metadata as one coordinated transaction.
-
-Adding a reference from a stable object to an unstable object schedules or performs the appropriate expansion.
-
-Removing a non-tree reference updates incoming-reference information.
-
-Removing a spanning-tree reference initiates instability marking.
-
-This allows the collector to maintain reachability incrementally as the database evolves.
-
-A practical implementation will require transactional write barriers and a clear distinction between committed reachability facts and pending collector work.
-
----
-
-# 11. The Scalability Problem of Complete Reverse References
-
-Complete incoming-reference lists are conceptually simple, but they can become expensive.
-
-Consider a shared resource:
-
-```text
-Document 1 ──┐
-Document 2 ──┤
-Document 3 ──┤
-    ...      ├──→ Default Font
-Document N ──┘
-```
-
-A shared font might be referenced by millions of objects.
-
-Its incoming-reference list would contain millions of entries.
-
-The total number of reverse-reference entries is proportional to the number of references in the database.
-
-This may be acceptable in some systems, but it creates substantial metadata and maintenance overhead for highly shared objects.
-
-One possible optimization is to cap the number of individually recorded incoming references.
-
-For example, each object might retain at most eight incoming-reference entries and a flag indicating that additional references exist.
-
-An object with incomplete incoming-reference information can no longer establish unreachability using its local metadata alone.
-
-The original fallback idea is to scan the stable spanning tree, examining outgoing references to discover connections into unstable objects.
-
-This preserves correctness if the scan is complete and concurrent mutations are properly accounted for.
-
-However, it introduces a potentially expensive global operation.
-
-It also creates a starvation risk: continuous mutations may repeatedly interrupt the collector before it completes its proof and begins reclamation.
-
-This motivates a more scalable approach.
-
----
-
-# 12. Hierarchical Regional Garbage Collection
-
-## 12.1 Motivation
-
-The proposed extension is to partition the persistent object graph into regions.
-
-Within a region, incoming references can be tracked completely.
-
-References crossing region boundaries are represented through a higher-level abstraction.
-
-The collector can then examine selected regions rather than scanning the entire database whenever incoming-reference information is incomplete.
-
-The regions should preferably be discovered and maintained automatically.
-
-## 12.2 Recursive region structure
-
-The database is partitioned into a hierarchy:
-
-```text
-Database
-|
-+-- Region A
-|   |
-|   +-- Region A1
-|   +-- Region A2
-|   +-- Region A3
-|
-+-- Region B
-|   |
-|   +-- Region B1
-|   +-- Region B2
-|
-+-- Region C
-```
-
-Each object belongs to exactly one leaf region.
-
-Each region belongs to exactly one parent region.
-
-The region hierarchy is a tree, although the underlying object-reference graph can contain arbitrary cycles and cross-region references.
-
-A region may contain either ordinary objects or smaller regions.
-
-## 12.3 Complete local incoming-reference information
-
-Within a leaf region, the database maintains complete incoming-reference information for references originating inside that same region.
-
-For example:
-
-```text
-Region A
-
-A1 → A2
-A3 → A2
-A4 → A2
-```
-
-The incoming-reference list of A2 records A1, A3, and A4.
-
-References from outside Region A are handled through boundary metadata.
-
-This allows ordinary local reconnection operations to remain inexpensive and precise.
-
-## 12.4 Cross-region reference abstraction
-
-Suppose:
-
-```text
-Region A: A4 → Region B: B7
-```
-
-The database records this cross-region relationship at the region level.
-
-Conceptually:
-
-```text
-Region A → Region B
-```
-
-However, the abstraction should retain enough information to locate or refine the actual boundary references.
-
-It is important to distinguish a possible reference from a proven reachable reference.
-
-The existence of an edge from Region A to Region B does not prove that the source object in A is itself reachable.
-
-A conservative abstraction may overestimate reachability, but it must never omit a real path that could make an object reachable.
-
-## 12.5 Restricting incoming-reference searches
-
-Suppose an object in Region B becomes unstable.
-
-With incomplete global reverse-reference information, the basic algorithm might need to scan the entire stable object graph to find an incoming reference.
-
-The regional approach instead uses the abstract graph to identify which regions might contain incoming references to B.
-
-For example:
-
-```text
-Region A ──┐
-           |
-Region C ──+──→ Region B
-           |
-Region D ──┘
-```
-
-If the abstraction guarantees that only A, C, and D can contain external references into B, then the collector can restrict its search to those regions and B's internal graph.
-
-It does not need to examine unrelated regions E, F, G, and so forth.
-
-The precise search may inspect only relevant boundary sources rather than all objects within those regions, depending on the available metadata.
-
-This is the principal expected scalability benefit.
-
-## 12.6 Boundary objects and reachability summaries
-
-Each region can identify boundary objects:
-
-- **Entry objects:** Targets of incoming cross-region references.
-- **Exit objects:** Sources of outgoing cross-region references.
-
-The region may also maintain information describing which exits are reachable from which entries.
-
-For example:
-
-```text
-Region B
-
-Entry E1 ──→ Exit X1
-         └─→ Exit X2
-
-Entry E2 ──→ Exit X2
-```
-
-A parent region can use this summary to reason about paths through B without inspecting every object inside it.
-
-Exact summaries can be expensive when regions have many boundary objects.
-
-A conservative summary may therefore be preferable initially.
-
-Such a summary can claim that a path might exist even when it does not.
-
-That can temporarily retain unreachable objects, but it must not claim that a possible path is absent when one actually exists.
-
-More precise summaries can be computed incrementally when needed.
-
----
-
-# 13. Garbage Collection at Multiple Abstraction Levels
-
-The proposed hierarchical collector operates recursively.
-
-## 13.1 Abstract-level collection
-
-At the highest level, the collector examines the graph of regions.
-
-It determines which regions are potentially reachable from the database roots.
-
-A region that is provably unreachable can become a candidate for whole-region reclamation.
-
-For example:
-
-```text
-ROOT
- |
- +── Region A
-       |
-       +── Region B
-
-Region C ←→ Region D
-```
-
-If Regions C and D have no path from a root, the abstract collector may identify the pair as unreachable despite their mutual references.
-
-This requires the abstract representation to preserve all possible paths from roots through region boundaries.
-
-## 13.2 Local collection
-
-Regions that remain reachable at the abstract level may still contain unreachable internal objects.
-
-The collector therefore descends into those regions and applies the ordinary spanning-tree reachability algorithm.
-
-External incoming references are represented as possible local roots.
-
-If the external source is known to be stable, its target can be treated as a proven local entry.
-
-If the external source's reachability is unknown, the collector may conservatively retain the corresponding target until more information becomes available.
-
-This distinction prevents the regional collector from incorrectly reclaiming reachable objects.
-
-## 13.3 Whole-region reclamation
-
-If the abstract collector proves that an entire region is unreachable, the region may be reclaimed as a unit.
-
-This can avoid individually tracing every object inside it.
-
-Potential benefits include:
-
-- Reduced graph traversal.
-- Fewer individual deletion operations.
-- Efficient bulk removal of persistent storage.
-- Simplified cleanup of large disconnected object groups.
-
-However, logical region deletion and physical storage deletion are separate concerns.
-
-Efficient whole-region reclamation depends on the storage layout.
-
-A region whose objects are physically scattered may still require many storage operations, even if its unreachability is established by one abstract proof.
-
-## 13.4 Recursive collection
-
-The same principle can be applied repeatedly:
-
-```text
-Database-level reachability
-          |
-          v
-Top-level region reachability
-          |
-          v
-Subregion reachability
-          |
-          v
-Individual object reachability
-```
-
-At each level, the collector works with a smaller graph.
-
-When the abstraction is sufficiently precise to prove unreachability, it can reclaim an entire subtree of regions.
-
-Otherwise, it descends to a more detailed representation.
-
----
-
-# 14. Automatic Region Discovery
-
-Requiring application developers to define regions manually would simplify implementation but weaken the general-purpose nature of the database.
-
-The preferred design is automatic region discovery.
-
-## 14.1 Possible heuristics
-
-Objects may be grouped according to:
-
-- Reference locality.
-- Creation locality.
-- Frequency of interaction.
-- Frequency of joint loading.
-- Number of internal versus external references.
-- Region size.
-- Runtime access patterns.
-
-Objects created by another persistent object could initially be placed in the creator's region.
-
-Regions can subsequently be split or merged as the graph evolves.
-
-## 14.2 Incremental partitioning
-
-Region management should itself be incremental.
-
-For example:
-
-```javascript
-class RegionManager {
-    targetSize = 1024;
-
-    onObjectCreated(object, creator) {
-        object.region = creator.region;
-    }
-
-    onRegionOverflow(region) {
-        scheduleSplit(region);
-    }
-
-    onCrossRegionReference(source, target) {
-        updateBoundaryMetadata(source, target);
-    }
-}
-```
-
-This is illustrative rather than a final API.
-
-A region should have a relatively stable identity.
-
-Constantly moving objects between regions could otherwise consume more resources than garbage collection saves.
-
-## 14.3 Recursive balancing
-
-As regions grow, the system may introduce subregions.
-
-As regions shrink, it may merge them.
-
-The hierarchy should balance:
-
-- Local reverse-reference storage.
-- Cross-region boundary metadata.
-- Cost of reachability summaries.
-- Search locality.
-- Repartitioning overhead.
-- Storage reclamation efficiency.
-
-The optimal partitioning policy remains an open research question.
-
----
-
-# 15. Incremental Scheduling and Starvation
-
-## 15.1 The global starvation problem
-
-The initial collector prioritizes reachability expansion and instability marking over reclamation.
-
-This is necessary to prevent objects from being reclaimed before their reachability status is established.
-
-However, continuous mutations could keep generating higher-priority work.
-
-The collector might never finish its global proof of unreachability.
-
-This is particularly problematic when incomplete reverse-reference information requires repeated scans of the stable graph.
-
-## 15.2 Regional independence
-
-Regional collection offers a potential solution.
-
-A heavily modified region should not necessarily prevent a quiet region from completing garbage collection.
-
-Each region can maintain its own:
-
-- Expansion worklist.
-- Instability worklist.
-- Reconnection worklist.
-- Scan progress.
-- Reclamation candidates.
-
-A scheduler distributes bounded work across regions.
-
-The collector may finish reclaiming unreachable objects in one region while another region remains under active modification.
-
-## 15.3 Collection epochs
-
-Another possible technique is to associate collection work with logical epochs.
-
-An epoch establishes a consistent reference point for reachability analysis.
-
-Mutations occurring during collection are accounted for through write barriers, transaction ordering, or versioned state.
-
-This may allow a collection cycle to finish without restarting whenever the live graph changes.
-
-The exact interaction between epochs, maintained spanning trees, and hierarchical regions requires further investigation.
-
-## 15.4 Incremental reclamation
-
-Even after an object or region is proven unreachable, physical reclamation may take time.
-
-The system should distinguish objects awaiting proof from objects already proven unreachable and scheduled for deletion.
-
-A separate reclaiming state can prevent unsafe resurrection and avoid repeating reachability investigations while deleting an unreachable region.
-
----
-
-# 16. Consistency and Transactional Requirements
-
-The entire architecture depends on a coherent mutation model.
-
-A database transaction may affect:
-
-- Persistent object properties.
-- References between objects.
-- Spanning-tree parent relationships.
-- Incoming-reference metadata.
-- Region boundary information.
-- Indexes.
-- Reactive subscriptions.
-- Schema versions.
-
-These updates must be coordinated.
-
-The system should define a point at which a committed mutation becomes visible to observers.
-
-Required derived updates should be consistent with that commit, while optional background computations may remain eventually consistent.
-
-The collector must never infer unreachability from metadata that is temporarily inconsistent with committed object references.
-
-For a persistent database, GC metadata also needs a crash-recovery strategy.
-
-Possible approaches include transactional metadata updates, write-ahead logging, or rebuilding selected auxiliary structures after recovery.
-
----
-
-# 17. Research Questions
-
-Several aspects of the architecture require further work.
-
-## 17.1 Correctness of the basic collector
-
-A formal state machine should define:
-
-- Stable and unstable states.
-- Pending subtree invalidation.
-- Reconnection.
-- Mutation barriers.
-- Proven-unreachable states.
-- Incremental reclamation.
-
-The main safety property is that no reachable object can be reclaimed.
-
-A separate liveness property should establish conditions under which unreachable objects are eventually reclaimed.
-
-## 17.2 Regional abstraction precision
-
-How much boundary information is necessary?
-
-A complete entry-to-exit reachability table may become large.
-
-A conservative approximation may be much cheaper, but retain more garbage.
-
-The system needs a way to refine summaries when the approximation becomes insufficient.
-
-## 17.3 Cross-region cycles
-
-Independent regional collection may retain unreachable cycles spanning several regions.
-
-The higher-level collector must identify such cycles or refine the abstraction until their unreachability can be established.
-
-## 17.4 Automatic region discovery
-
-Can an incremental heuristic produce useful partitions without expensive global graph analysis?
-
-How should regions be split, merged, or reorganized when application access patterns change?
-
-## 17.5 Mutation and collection concurrency
-
-Can the collector maintain its invariants while application transactions modify the graph continuously?
-
-What minimal write barriers and versioning mechanisms are necessary?
-
-## 17.6 Storage architecture
-
-Can physical storage be organized to support efficient whole-region deletion?
-
-How should region migration interact with object identity and transaction durability?
-
-## 17.7 Performance evaluation
-
-The proposed collector should be evaluated against conventional tracing, reference counting with cycle collection, and established regional collectors.
-
-Important measurements include:
-
-- Metadata bytes per object and reference.
-- Work performed per mutation.
-- Collection latency.
-- Total reclamation throughput.
-- Peak memory consumption.
-- Garbage retention.
-- Behavior under high mutation rates.
-- Cost of region splitting and merging.
-- Frequency and scope of fallback scans.
-
-## 17.8 Incremental selections
+*Status: answered in part. Selections are maintained incrementally, with one repeater for each application of a rule, and a removal retraces the selection ([selections](documents/selections.md)). The spanning tree at this level, and regions as a unit of selection, have not been tried.*
 
 Can a selection be maintained with work proportional to the change, including removals through shared paths and cycles?
 
@@ -1822,27 +1383,35 @@ Is retracing one selection cheap enough in practice, or is the spanning-tree alg
 
 Can the collector's regions serve as a coarse unit of selection?
 
-## 17.9 The cost of live indexes
+## 8.2 The cost of live indexes
+
+*Status: open, for measurement.*
 
 Everything that is observed by a volatile observer is held in the server's memory. How many simultaneous selections and live queries does that allow?
 
-The server keeps, per session, what each client holds, so that it can compute what to send. Meteor kept the same thing (its "mergebox", section 18.2), and the memory it took per client became one of its scaling limits. Shared selections (section 3.4) and snapshots (section 5) reduce it; how far is a question for measurement.
+The server keeps, per session, what each client holds, so that it can compute what to send. Meteor kept the same thing (its "mergebox", section 9.2), and the memory it took per client became one of its scaling limits. Selections are per session (section 4.4), so this cost is accepted. How many sessions one server can hold, for selections of realistic size, is a question for measurement.
 
 How should dependency records be coarsened for objects that many keys read, and when?
 
 At what size or rate of change does a live index stop being the right implementation of a query?
 
-## 17.10 Authorization and shared selections
+## 8.3 Reactive authorization
 
-A shared selection must be safe for every subscriber (section 4.3).
+*Status: the first question is answered, yes: read rights are evaluated as the selection is computed, by a repeater for each member whose right can change, and a change of rights changes the selection. Audiences are open.*
 
-Can authorization be evaluated as part of the selector, so that it is itself reactive and a change of permissions updates the selection like any other change?
+Can authorization be evaluated as part of running the selector, so that it is itself reactive and a change of permissions updates the selection like any other change?
 
-## 17.11 Writes from clients
+It should follow from the design: `canRead` is called while the selector runs, what it reads is recorded with everything else the selector read, and a change to a group's membership then reruns the affected part of the selection. Whether it is that simple in practice is to be shown.
 
-The base model is decided: a real-time stream in which the last write wins (section 3.9).
+Could an application declare audiences, so that `canRead` answers with a role or a group rather than deciding per user? Selections for the same audience could then be shared safely, which per-user decisions do not allow (section 4.4).
 
-What remains open is what applications will want on top of it, and whether some of it should be provided. Locks can be built from authorization (section 3.9), and a library of such patterns may be worth providing. A form-state layer, in which a submission can be refused when the field has changed underneath, is another candidate. Concurrent splices of arrays are proposed to be anchored by identity and rebased on the client (section 3.9); that proposal needs a fuzz test against a model, as indexes do.
+## 8.4 Writes from clients
+
+*Status: open.*
+
+The base model is decided: a real-time stream in which the last write wins (section 3.9), and, per subscription, gated synchronization, in which a write succeeds only against what its writer saw (section 3.10).
+
+What remains open is what applications will want on top of it, and whether some of it should be provided. Locks can be built from authorization (section 3.9), and a library of such patterns may be worth providing. Form state is covered by gated subscriptions with explicit sending (section 3.10). Whether a class should be able to require gated writes from every client, and how, is open. Concurrent splices of arrays are proposed to be anchored by identity and rebased on the client (section 3.9); that proposal needs a fuzz test against a model, as indexes do.
 
 **Text**
 
@@ -1856,27 +1425,31 @@ The options:
 2. **Text as a sequence of splices.** The paragraph's text is changed by inserting and deleting at positions, not by replacing the string, and the server adjusts the positions of concurrent splices as it does for arrays. This is operational transformation. Google Docs works this way, on a central server that orders operations, the same arrangement as here. With one server deciding the order, it is much simpler than in the general peer-to-peer case.
 3. **A CRDT for text**, such as Yjs or Automerge use. Each character has an identity of its own, so concurrent edits merge without a server. It works offline, and costs memory per character. With an authoritative server it is more than is needed.
 4. **Smaller objects.** Text split into objects small enough, such as one per sentence, that collisions are rare. It reduces the problem without solving it.
-5. **A list of words, built from identities** (section 3.9). Each word is an object that records the word it was inserted after; a removed word is flagged; the order is derived. Insertions at the start and the end of a paragraph, or anywhere else, never disturb each other, and only two users typing in the same word compete for its text. It needs nothing beyond the base model, and since users keep their distance (section 3.10), a word is a small enough unit.
+5. **A list of words, built from identities** (section 3.9). Each word is an object that records the word it was inserted after; a removed word is flagged; the order is derived. Insertions at the start and the end of a paragraph, or anywhere else, never disturb each other, and only two users typing in the same word compete for its text. It needs nothing beyond the base model, and since users keep their distance (section 3.11), a word is a small enough unit.
 
 A cursor is then just another object: a reference to a word and an offset within it. Unlike a position in a string, it stays where it was when others type elsewhere.
 
-With presence (section 3.10), users see each other's cursors and seldom write in the same paragraph, so a paragraph as one string, last-write-wins, with an overwrite made visible rather than silent, may be enough for a first version, before even a lock.
+With presence (section 3.11), users see each other's cursors and seldom write in the same paragraph, so a paragraph as one string, last-write-wins, with an overwrite made visible rather than silent, may be enough for a first version, before even a lock.
 
 Of the options above, the lock and the list of words are the natural start, because they need nothing new. The list of words is the one that lets people write in the same paragraph. Splices with transformed positions are needed only if text must stay one string. A CRDT is, in these terms, the list of words carried down to single characters.
 
-## 17.12 Metadata
+## 8.5 Metadata
+
+*Status: answered in practice. Every object the client store names has its `sync` metadata; property metadata exists only while a write to the property is pending or an error stands on it.*
 
 Which metadata fields should be standard, defined by Cascade or by the synchronization layer, and which should be left to applications?
 
 Should property metadata be kept for every property of every object, or only for properties that someone has asked about?
 
-## 17.13 Code versions
+## 8.6 Code versions
 
-The architecture relies on running the same code on the server and on clients: the same classes, and the same selectors, so that a client can predict what a selection contains.
+*Status: proposed.*
 
-After a deploy, a client may still run the old code while the server runs the new. Its selectors may select something different from what the server sends, and its classes may not know fields that the server's objects now have.
+The architecture relies on running the same code on the server and on clients: the same classes, with the same authorization methods.
 
-The persisted side is handled by versions: an index records the version of its class and is rebuilt when it changes (section 6.3), and objects are migrated lazily (section 7).
+After a deploy, a client may still run the old code while the server runs the new. Its classes may not know fields that the server's objects now have, and its authorization methods may decide differently from the server's. Selectors are not a problem, since they run on the server only (section 3.4).
+
+The persisted side is handled by versions: an index records the version of its class and is rebuilt when it changes (section 5.3), and objects are migrated lazily (section 6).
 
 For clients, the proposed answer is not to support old code for long, but to make replacing it cheap:
 
@@ -1885,25 +1458,264 @@ For clients, the proposed answer is not to support old code for long, but to mak
 
 How much state can be recovered across a reload, and how quickly, determines how often a deploy can be made without users noticing.
 
-## 17.14 Scaling beyond one server
+This is implemented as proposed, and specified in [code versions](documents/code-versions.md).
 
-The architecture has one authoritative server. It can be scaled up, and read load can be moved to snapshots (section 5), but at some point one server is not enough.
+## 8.7 Scaling beyond one server
+
+*Status: later.*
+
+The architecture has one authoritative server. It can be scaled up, and read load can be moved to shared publications (section 8.13), but at some point one server is not enough.
 
 One direction is a hierarchy of servers. Each server is authoritative for, or replicates, a part of a larger object structure held by the server above it, and clients connect to the server that holds what they work with. Objects shared across servers cost more, and changes to them take longer to reach everyone, but the system can grow by adding servers.
 
-The collector's regions (section 12) are a natural candidate for the parts that servers take responsibility for, and a region could move between servers as the clients using it move.
+The collector's regions (section 7) are a natural candidate for the parts that servers take responsibility for, and a region could move between servers as the clients using it move.
 
 This resembles server meshing in large online games, where the world is divided between servers dynamically, and objects and players are handed over at the boundaries.
 
 It is far beyond a first version. It is noted here because it shapes earlier decisions: identity must not encode which server an object lives on, and the protocol should allow a subscription to be served by a server other than the authoritative one.
 
+## 8.8 Arrays, classless objects, and identities
+
+*Status: decided.*
+
+Small plain data is a frozen value, and takes the security of the object that holds it (section 2.5).
+
+Arrays and synchronized objects without a class are protected by the client's subscription forest (sections 3.4 and 4.2): they are read only as parts of a selection, written under the `canWrite` of the selection's root, and referred to only from within the forest.
+
+A client can name only objects in its forest. Identities are therefore ordinary ids, and need not be unguessable. An application that wants links that can be shared makes them through a session method, which returns the object and so gives the client a new root.
+
+It costs nothing beyond what a selection already keeps: its root and its members.
+
+What remains open is whether the root is too coarse in practice. A finer rule, in which a part is governed by the object that refers to it, is possible without tracing selectors, since the server can see which selected object holds the array. It is not needed for a first version.
+
+## 8.9 Stale writes
+
+*Status: proposed; the base commit is sent. Every transaction carries the commit its client had last seen, and the server uses it to move positional splices past those of others. Nothing yet detects a write over a value its writer had not seen, marks it, or refuses it for its age.*
+
+Last-write-wins means last to arrive, not last to be made. A client that was offline for an hour, or on a slow connection, sends writes made against data that has since changed, and they override everything that happened meanwhile.
+
+If every write carries the commit that the client had last seen, the server can tell when a write overrides a value that its writer had never seen. That is the same detection as for overwritten paragraphs (section 3.11). What to do then is policy: apply and mark it, as for text, or, for writes older than some limit, refuse them and let the client show what it had. A gated subscription (section 3.10) already refuses them, by comparing values rather than commits.
+
+Offline work in general, with writes queued for longer than a reconnection, is not a goal of the first version. But the base commit costs little, and is worth sending from the start.
+
+## 8.10 Atomicity of a client transaction
+
+*Status: decided, and built: all or nothing, and the refusal names the write that failed.*
+
+A client sends one transaction as one message (section 3.8). If one of its writes is refused, are the others applied?
+
+Applying all or nothing is the expected meaning of a transaction, and it is what lets a client keep its invariants: a paragraph moved from one chapter to another is not left in both, or in neither. The proposal is all or nothing, with the refusal naming the write that failed.
+
+## 8.11 Undo
+
+*Status: open.*
+
+Editors need undo. In a multi-user document, undo means undoing one's own changes, not the latest change, which may be someone else's.
+
+A client can keep its own transactions, with the values they replaced, and undo by writing those values back, as a new write. Under last-write-wins that is mostly straightforward.
+
+Two things are not. Undoing a removal brings an object back that may have been reclaimed meanwhile, unless a client's undo history keeps what it refers to alive, for example as volatile roots for as long as the session lasts. And undoing a change that someone else has changed since would override their change; the base commits of section 8.9 can detect it.
+
+## 8.12 Limits and abuse
+
+*Status: open.*
+
+A client can subscribe to large selections, write at a high rate, or create many objects that are collected again. Per user limits are needed on subscription size, write rate, and the number of unconfirmed operations, and the server must be able to end a session that exceeds them.
+
+## 8.13 Shared publications for large readerships
+
+*Status: later.*
+
+Selections are per session (section 4.4). That suits editors, and a moderate number of readers. It does not suit ten thousand people reading the same public page, each of whom would have a selection of their own.
+
+An earlier version of this paper proposed shared, immutable snapshots for that case, and the idea stands, though nothing in the first versions depends on it.
+
+It should be built from what is already here, rather than as a mechanism of its own: a publication is a selection of data that everyone may read, computed once, as the system rather than as a user, and published at a commit. Its subscribers all receive the same thing, so nothing is kept per session. A new version is published when the data has changed, no more often than a set interval, and a subscriber receives the difference from the version it has.
+
+A reader who starts editing switches from the publication to a selection of their own.
+
+The security condition is the one that sharing selections could not meet in general: a publication contains only objects that are readable by everyone, which is decided when it is defined, not per user.
+
+## 8.14 Reconnecting, and applying a transaction once
+
+*Status: decided; specified in the protocol, and built. The record that a transaction was applied is stored in the transaction itself. Open: for how long the records are kept; nothing removes them yet.*
+
+**Once only.** If a connection is lost after a client has sent a transaction and before the confirmation has arrived, the client cannot know whether the server applied it. Sending it again would apply it twice, which for an insertion into a list is a visible error. Each client transaction therefore carries an identity, and the server remembers, for a while, which it has applied, and answers a repeated one with the confirmation it gave the first time.
+
+**What happened while the client was away.** A reconnecting client states the commit it last saw, its subscriptions, and what it holds. The server computes each selection anew and sends its complete membership, with the record of every member that the client does not hold, or that has changed since that commit. The client drops what is in no selection any longer.
+
+There is one way to reconnect, used after a brief loss of the network and after a restart of the server alike. The server keeps nothing about a client between connections except the transactions it has applied.
+
+Both are specified in [the protocol](documents/protocol.md), sections 10 and 11.
+
+## 8.15 Erasing data
+
+*Status: proposed.*
+
+An object lives for as long as anything refers to it. A request to erase a person's data cannot be met by removing one reference, if other objects still refer to the same data.
+
+The main method is overwriting: follow the shape of what is to be erased, with a selector, and delete every property of every object in it. The objects may live on for a while, where something still refers to them, but they are empty. A weak reference shows when they are gone (section 2.5).
+
+Two notes on the consequences.
+
+For the collector, emptying objects first is not cheaper than letting go of them. Each removed reference is work for the write barrier, while an intact structure that becomes unreachable can be reclaimed region by region. Erasing is done for the guarantee, not for speed, and where only the content is sensitive, the content fields can be deleted and the references left for the collector.
+
+Overwriting erases the data from the database as applications see it. The bytes may remain in the store's file until its pages are reused, and they remain in backups. How far erasure must go is a question for the operator, and for the store.
+
+## 8.16 Errors in application code on the server
+
+*Status: open in part. Built: an authorization method that throws refuses the write, and a session method that throws writes nothing and answers that the call failed. Not built: the list of members whose key threw; such a key fails the transaction or the background step.*
+
+An authorization method that throws refuses the write. That much is clear.
+
+A key computation that throws, for one member of an index, must not stop the index, and must not leave the member filed under a key that is no longer true. The member needs somewhere to go: a list of members whose keys could not be computed, kept by the index and visible to the operator.
+
+A session method that throws writes nothing, and its error is returned to the caller, without details that the client should not see.
+
+## 8.17 Files and binary data
+
+*Status: open.*
+
+A document with images needs somewhere to keep them.
+
+Small binary data is a value: a `Uint8Array`, or a base64 string, in a field (section 2.5). That is enough for an icon. It is wrong for megabytes: the data is in the record, in the server's memory, and in the memory of every client that holds the object, and it travels through the stream of writes.
+
+For larger data, the proposal is a blob: an immutable persistent object whose content is not delivered with a selection. A client that holds it has its identity, its type and its size, and fetches the content when it needs it, over HTTP, authorized by its session. Uploading is the reverse. Since a blob is an object, it is referred to, selected, protected, and reclaimed like any other; since it never changes, it can be cached without limit.
+
+Where the content is stored, in the object store or in files beside it, is an implementation matter. Files beside it are a case of external resources (section 8.19).
+
+## 8.18 Large selections
+
+*Status: built, 2026-12-02 (protocol S1, observation D10 and D11), the selection computed gradually on the server too.*
+
+A client receives a whole selection before it uses any of it (section 3.4). For a document of tens of thousands of paragraphs that is slow.
+
+The model already has the means to avoid it: a selector that selects the outline, and further selectors for the parts, subscribed to as they are shown. A selector selects whole objects, so what is to be loaded later is kept in an object of its own, under the first: a picture's thumbnail, its details, its conversions. That is also what security is decided by.
+
+What is missing is support for doing it smoothly. The proposal is a selection that is populated gradually, and that this is what a subscription does by default: however large a selection, the user interface neither freezes nor shows one spinner for the whole page.
+
+**What "whole" means does not change.** `subscribe(start, selector, action)` runs its action when the selection is whole, whether it arrived in one message or in fifty. Code that needs every member waits for that, as it does now.
+
+**Views do not wait.** The server's first answer names every member, by identity and class, as stubs. From then on each member is an object on the client, with `loaded` false in its metadata (section 2.4) until its record arrives. A view renders the whole list at once, and its loading wrappers fill in as the wave of loading passes. The subscription has observable state of its own: whether it is whole, and how many of how many members have arrived, so that a view can say "312 of 5,000".
+
+**It is a state of the selection, not a set of sub-selections.** Which objects are in the selection is one fact, computed by the server once and kept up to date as before; only the delivery of their records is spread out. The server already keeps, for each connection, the objects that have joined a selection and have not been sent; today it sends them in one message. Gradually, it sends them a batch at a time, between the messages of other clients, in the loop that does background work (`startWork`, [background work](documents/background.md)).
+
+**What a client holds is never torn.** Every member that has arrived equals the server's as of the last commit the client has been sent; the rest have not arrived. A member that changes before it is sent needs no change: it is sent as it then is. A member that leaves before it is sent is taken out of what is to be sent, and the client is told that it left. Changes to members that have arrived are delivered as usual meanwhile.
+
+**Holding is counted as before.** An object that two subscriptions select is held until both have let it go, on the server and on the client (protocol P5). Gradual delivery changes when records arrive, not what is held.
+
+**Defaults.** A selection below a threshold, of a hundred objects or so, arrives whole, as now, so that small selections cost no extra messages. Above it, records arrive fifty at a time. Both are options of the subscription, and a subscription can ask to arrive whole, for code that needs one snapshot at once.
+
+**Order.** Breadth first from the starting object, so that the outline of a structure arrives before its details. Later, the client could ask for what it shows first, so that the wave follows the scroll.
+
+**What it does not solve.**
+- ~~The server still computes the whole selection before it sends any of it.~~ Built as well: a client's selection is walked a slice at a time, 500 objects a turn, breadth first. Each slice's members are announced and delivered as they are reached, and the client is told when the server has walked the selection whole (protocol S1). With 3,000 pictures, the server is busy with a subscribe for under 20 ms at a time, where it was up to 270 ms. What grows is only added to: a removal made while a selection grows is taken up by a whole walk once it is complete. Every member is still in the server's memory once it has been reached.
+- A page that builds twenty thousand elements freezes whatever the network does. A long list renders what is visible; that is the user interface library's concern, not Fountain's.
+
+Whether it is needed, and at what size, is to be measured with the test bench of section 8.19: a library of thousands of pictures.
+
+## 8.19 External resources: files and folders outside the store
+
+*Status: proposed; the core is built.* Directories owned by objects, deleted in the background as the collector reclaims them, with a record of what is left to delete that survives a crash, are implemented: in [Deepwell's design](../deepwell/documents/design.md), section 9.5, and [background work](documents/background.md). Programs outside the server are run as [jobs](documents/jobs.md). Files, the sweep for directories without an owner, and workers in other processes are not built.
+
+Some data cannot live in the object store. A tool that converts thousands of pictures between formats keeps each picture's working files in a folder, and each conversion's output in files, because the programs that do the work, written in other languages and run as separate processes, need real paths. A blob (section 8.17) whose content is kept in a file is the same case.
+
+**Metadata in the store, bytes outside it**
+
+The proposal is to keep everything about such a file or folder in the object graph, and only its content outside. Each conversion is an object: its source, its target, its state, its progress, its errors, and references to the conversions made from it. A client subscribes to a tree of conversions and sees the work progress as it happens. What is on disk is represented by a proxy: a persistent object that stands for one file or one folder, and holds its path.
+
+**The collector deletes the files**
+
+Deleting thousands of files is slow, slow enough on some disks that it has to be moved to a background job, with its own queue and its own bookkeeping.
+
+A proxy makes that unnecessary. When a proxy is reclaimed, the file or folder it stands for is deleted. Removing a whole tree of conversions is then one write, which removes one reference. The collector finds what is no longer reachable, in the background, a bounded amount at a time (section 7), and the files go as their proxies do. This is lazy deletion without a job queue: a finalizer, made durable.
+
+What is alive is decided in one place, the object graph. A file is kept for exactly as long as something refers to its proxy, whatever that is: a conversion, a user's list of favourites, an undo history.
+
+**Which layer**
+
+- **Aquifer** stays a store of records, and knows nothing of files. What it gives is the hook: it reports what it reclaims, inside the collector's transaction and after it has been stored (section 2.6).
+- **Deepwell** gives the class: an external resource, with a method that is called when its object has been reclaimed. A file proxy and a folder proxy are two such classes; an application can write others, for anything that lives outside the store and must be released: a row in another database, an object in a cloud bucket.
+- **Fountain** adds nothing new. A proxy is an object, so it is selected, referred to and protected like any other, and its `canRead` decides who may fetch the content over HTTP (section 8.17).
+
+**What needs care**
+
+- **A crash between the commit and the deletion.** If the server stops after a reclaim is stored and before the file is deleted, the file is left behind for good. The reclaim therefore does not delete: in the same transaction, it records that the path is to be deleted. A worker deletes the file, and then removes the record. After a crash, the records that remain are what is left to do. Deleting a file that is already gone is not an error.
+- **A crash between the file and the commit.** The mirror case: a file written before its proxy is stored has no owner if the server stops in between. Either the intent is recorded first, in the same way, or the directory is swept now and then against the proxies in the store, and what no proxy claims is removed.
+- **Reclaiming is not prompt.** The space is freed when the collector reaches the proxy, not when the reference is removed. For a slow disk that is the point. An application that must have the space at once asks the collector to work until its backlog is done.
+- **One proxy for each path.** If two proxies stand for the same path, the first to be reclaimed deletes what the other still uses. A proxy therefore has its path given to it when it is made, under a directory that belongs to the store, and nothing else writes there. A folder proxy owns everything under its folder. As built (Deepwell's design, section 9.5), a path is given in one of two ways: a fresh name, never given twice, for a folder that is one owner's own; or a chosen name, such as `to-gif` inside an original's folder, for a folder whose name decides what is in it. A chosen path has one proxy, which every owner of it refers to, so that the collector counts the owners; claimed again after its proxy is reclaimed and before the folder is deleted, it is the new proxy's, with what is in it, and the old release leaves it.
+- **Processes outside the server.** The workers that convert do not hold objects. They are given paths, and report what they have done, and the server writes the objects. Whether a worker reports over HTTP, through a queue, or as a client of the protocol in its own language, is open.
+
+**Open**
+
+- Settled: whether the hook can read the record that is being reclaimed. Aquifer asks the layer above as it deletes each record, with the record's fields, and writes what is to be kept of it, a tombstone, in the same transaction.
+- Whether a folder's contents should be visible in the graph, each file an object, or only the folder as a whole. The first lets a client subscribe to a folder; the second costs nothing for a folder of ten thousand files.
+- Moving and copying: a file that changes hands between proxies without being copied, and a copy that shares content until one side changes.
+
+## 8.20 How hard the collector works
+
+*Status: open; a natural balance is built.*
+
+Collecting garbage costs the server time that it could spend on clients. How much the collector should have is a choice between two aims:
+
+- **Balanced at all times:** garbage is collected as fast as it is made. Nothing piles up, and the collector takes what it needs, also at the peaks.
+- **Balanced over time:** garbage may pile up at a peak, while clients come first, and is collected as the load falls. The database and the disk are larger than they need to be for a while.
+
+What is built is a natural balance: the collector runs whenever it has work, in short turns between the messages of clients, so that it has nearly all the time when clients are quiet and a share of it when they are busy ([background work](documents/background.md), section 3).
+
+**Distress.** Whatever the aim, some states call for more collecting: memory running low, a disk filling with files that reclaimable objects still own, a database clogged with garbage, a backlog that grows. Each is a distress signal, to which the response is to raise the collector's effort step by step: longer and more frequent turns, and at worst one or more collector steps forced after each application transaction. A lower layer can do that by itself, without the server's loop.
+
+**Where the signals come from.** Preferably as low as possible. Aquifer knows its size and its backlog; it does not know how much disk the objects it is about to reclaim hold outside it. If blobs and owned files were Aquifer's, a kind of record that the collector reclaims and that has a size, Aquifer could weigh every kind of distress and be solely responsible for collecting, under Deepwell and Fountain. That is an argument for moving the knowledge of external resources down from Deepwell (section 8.19) to Aquifer.
+
+Not decided: whether to aim for balance over time at all; which signals, with which thresholds; and whether the effort is set by Aquifer, by Deepwell, or by the server, which knows its clients' load.
+
+## 8.21 Worker clients: parallelism through the protocol
+
+*Status: child processes built, 2026-12-02 ([worker clients](documents/workers.md)); jobs done by them, used by the picture library's verifier, and worker threads, 2026-12-03; other machines proposed.*
+
+JavaScript runs one thread of application code per process. Work that takes long, such as matching the rows of two large tables, holds up everything else on the server while it runs: the jobs of [jobs.md](documents/jobs.md) keep it outside transactions, but not off the thread. Node offers child processes (`child_process.fork()`) and worker threads for parallelism, but they share no objects with the server: they talk by messages, and what the messages are, and how the two sides stay consistent, is left to each application.
+
+**The idea.** The server forks a child process that connects to it as a client, over the child's IPC channel, with the same protocol as a browser over a WebSocket. The protocol takes any transport that carries JSON messages in order (`fountain.connect(send)`), and a fork's channel is one. The child subscribes to what it needs, works on it independently, and writes what it finds in transactions, as any client does. Everyone else sees the results as they are written.
+
+For the two tables: a result object is made, empty, and the child is forked. It subscribes to both tables and to the result, and adds matches to the result a batch at a time. Every client that shows the result watches it grow while the analysis runs, and the server answers everyone meanwhile, since the comparing is done on another core.
+
+A worker client is not limited to making new data. It can sweep through the application's data and clean it up, recompute what is derived, or reorganize it, on live data that other clients are using. They see the changes as they happen, as they would see another user's.
+
+**Why it fits.** What a worker needs is what a client needs, and the protocol has it already:
+
+- **A consistent view.** A selection, kept up to date as commits arrive, in order (protocol C1). The worker never sees a half-written transaction.
+- **Writes with rules.** Transactions, all or nothing, with stale writes refused where the worker's subscription is gated (sections 3.10 and 8.10), and kept out altogether where it is locked (section 3.12).
+- **Rights.** The worker signs in as a user, preferably one made for it, with the rights the work needs and no more. A bug in the worker cannot read or change what that user may not.
+- **Live results for everyone.** No polling and no notification code: the results are shared objects.
+- **Recovery.** If the worker dies, its connection closes and its subscriptions end; the server goes on. What it wrote is kept, and a new worker can take up from what the result holds.
+
+Message passing between processes is the usual way to parallelism in JavaScript. Here the messages are the protocol, and the shared state is the database: a worker gets consistency, authorization, and live sharing without code of its own for any of them. That is a selling point beside reactivity and isomorphism: the same publish and subscribe model that connects browsers connects the server's own processes.
+
+**What it costs.**
+
+- **The data is copied.** A worker's selection is a copy of what it reads, in its own memory, made by sending the records. A selection of a million objects is a million records sent and decoded (gradual delivery, section 8.18, spreads it out), and the memory is spent twice. A worker suits work that costs much more than reading its data: matching n rows against m costs far more than sending n + m.
+- **Writes still cost the server.** The computing moves out; storing the results does not. Each transaction a worker writes is applied on the server's thread, with its barrier, its selections and its deliveries. A worker writes in batches of moderate size, as the import does (guide, section 2.7).
+- **A worker's writes can be refused.** It writes to live data like any client: a write based on a value that changed meanwhile is a stale write, and a sweep must expect that, and its own changes come back to it as commits. A worker that must not be disturbed takes a locked subscription (section 3.12): no other client writes to what it selects until it lets go.
+- **It is not for answering a call.** Results arrive after messages to and fro. A worker is for work that takes seconds or more.
+
+**One protocol, three places.** The same worker code can run in a child process (the IPC channel), in a worker thread (a `MessagePort`, which starts faster and copies with structured clone instead of JSON), or on another machine (a WebSocket). On another machine, a worker spreads the computing over machines, though not the database: every write still goes to the one server (section 8.7). The name could be *worker client* for all three, and *child process client* for the first.
+
+**Relation to jobs.** A job runs its handler on the server's thread and starts external programs from there (jobs.md). A worker client is a job whose work is done by another process speaking the protocol, which jobs.md lists as not done: the job starts the worker, tells it what to do, follows its progress in what it writes, and ends it if the job is cancelled.
+
+**What it would take.** Almost nothing in the protocol, which has every message a worker needs. Wanted:
+
+- `fountain.fork(module, { user })`: forks a child, makes a session for the user and a token for it, and connects a `ServerConnection` to the child's IPC channel.
+- In the child, a transport for the client store over `process.send` and `process.on("message")`, as `connectWebSocket` is over a WebSocket. The client store runs in Node already.
+- A worked example: the matching of two tables, with a client that shows the result grow.
+- Whether a worker should have a way around the copy for large inputs, such as reading the database directly and writing through the protocol, is open. It would give up the consistent view, and is not proposed.
+
 ---
 
-# 18. Related Research
+# 9. Related Research
 
-## 18.1 Earlier attempts
+## 9.1 Earlier attempts
 
-This architecture has been attempted twice before, by the same author:
+This architecture has been attempted before, by the same author, in liquid and its demo, and in eternity, the database that followed:
 
 - https://github.com/erobwen/liquid
 - https://github.com/erobwen/liquid-demo
@@ -1912,35 +1724,28 @@ Liquid synchronized an object graph between a server and its clients, with subsc
 
 Its earliest form relied on Node Fibers to load data in the middle of a property getter (section 3.7).
 
-Several of the ideas in this paper come from there: selectors, stubs (liquid's placeholders), and the grouping of client changes per transaction. The repositories may contain more worth recovering.
+Several of the ideas in this paper come from there: selectors, stubs (liquid's placeholders), and the grouping of client changes per transaction.
 
-## 18.2 Other work
+**Sessions and calls on the server**
 
-Several existing approaches provide relevant foundations.
+Liquid had three objects per client: a session per sign-in, holding the user; a page per browser tab, holding the connection and the server's selection; and a page service per page, which was the only one the client could write. The client subscribed by adding to a list in the page service, and the page selected itself, its session, its user, and its subscriptions, so that the client held all of it as ordinary synchronized objects. Fountain keeps the split between session and connection, and the visibility (section 4.1).
 
-**Arborescent Garbage Collection: A Dynamic Graph Approach to Immediate Cycle Collection (2025)**
+Any shared object could be called on the server, with `object.callOnServer("methodName", ...args)`. Methods meant for it were named with the suffix `OnServer` by convention, and each object guarded them with `allowCallOnServer(user)`, false by default. The server ran the method with every object unlocked. In the words of the code: "Call on server grants admin rights inside the call, so it should be guarded well." That is the session gateway of section 4.5. Calls returned nothing, and their effects reached the client through synchronization. The password was kept in a separate object that no client could access.
 
-A particularly close conceptual match to the maintained spanning-tree approach. It investigates maintaining a graph-based reachability structure and repairing it after reference changes.
+**Other notes from the repositories**
 
-**Scalable Garbage Collection via Remembered Set Summarization and Refinement — Felix S. Klock II**
+- Liquid's to-do list proposed organizing servers in cluster trees, in which clients talk to the leaves and the tree acts as a multi-level cache (section 8.7).
+- Eternity, the database that followed liquid, noted that storing observers persistently would require Causality to use methods rather than functions, the conclusion that persistent repeaters reach (section 5.3).
+- Eternity made incoming references part of the model. That has been dropped (section 2.2).
+- Eternity also noted that indexes cannot hold weak references, because removal requires rebalancing (section 5.4).
 
-Relevant to regional garbage collection, summarized cross-region reference information, and the challenges of highly referenced objects.
+https://github.com/erobwen/eternity
 
-**Cyclic Distributed Garbage Collection with Group Merger — Rodrigues and Jones (1998)**
+## 9.2 Other work
 
-Investigates grouping and collecting distributed cyclic structures, with relevance to dynamically formed collection regions.
+The garbage collector's relatives are listed in Aquifer's documents (section 7).
 
-**Incremental Mature Garbage Collection Using the Train Algorithm**
-
-Relevant to incremental reclamation of cyclic garbage, region-like collection units, cross-boundary references, and collection progress.
-
-**Distributed Garbage Collection for General Graphs — Brandt et al. (2018)**
-
-Relevant to distributed reachability, bounded metadata, and cycle collection.
-
-The proposed architecture should be evaluated against these algorithms before making claims of novelty or superior performance.
-
-The synchronization and indexing parts have close relatives as well.
+The synchronization and indexing parts have close relatives.
 
 **Incremental view maintenance: differential dataflow, DBSP, Materialize**
 
@@ -1958,7 +1763,7 @@ A shape defines the subset of a database that is synchronized to a client. It pl
 
 The closest precedent for the whole idea: the same JavaScript on server and client, publications that define what a client holds, a client-side copy of the data (Minimongo), and writes applied on the client at once.
 
-Two of its scaling problems are worth learning from. Its first way of keeping queries live tailed the database's log and checked every write against every live query; this design instead looks up the observers of each written object (section 3.6). And it kept, per client, a copy of what that client held, the "mergebox", whose memory became a limit (section 17.9).
+Two of its scaling problems are worth learning from. Its first way of keeping queries live tailed the database's log and checked every write against every live query; this design instead looks up the observers of each written object (section 3.6). And it kept, per client, a copy of what that client held, the "mergebox", whose memory became a limit (section 8.2).
 
 **RethinkDB changefeeds, Firestore listeners**
 
@@ -1970,13 +1775,31 @@ The conventional counterpart of persistent repeaters. A trigger is awakened by a
 
 ---
 
-# 19. Proposed Development Roadmap
+# 10. Proposed Development Roadmap
 
-The phases are numbered as first proposed. Phases 3 to 5 were taken first, and exist as a prototype: Frozen, with its visualizer (frozen.visualizer), which shows the collector step by step.
+## Done: storage and garbage collection
+
+Aquifer: the object store, the spanning-tree collector with regions and cohorts, and a visualizer (aquifer.visualizer) that shows the collector step by step. It is a prototype, with its own backlog.
+
+## Before each phase: a specification with invariants
+
+Aquifer was built from a design document and a list of invariants, each stating who maintains it and how it is verified, with an oracle that a fuzzer runs after every step. Fountain is built the same way, one layer at a time: the specification of a layer is written just before the layer is, in enough detail to test against.
+
+The first to be specified is the data model: exactly which values a field can hold, how each is stored and sent, how an object is made again from its stored fields, and how weak references behave (section 2.5). The protocol's messages are made of these values.
+
+The second is the protocol between the client store and the server store: the messages, their order, and reconnection (section 8.14). Everything else depends on it, and it can be tested by a simulator with several clients and random interleaving of messages. Among its invariants:
+
+- **Convergence.** When no messages are in flight, every client's copy of an object equals the server's.
+- **Closure.** A client holds exactly the union of its selections, and every reference that leaves them is a stub.
+- **Security.** A client never receives a field of an object that its user may not read.
+- **Atomicity.** A client's transaction is applied completely or not at all.
+- **Counts.** An object's subscription count on a client equals the number of that client's subscriptions that contain it.
+
+Indexes, publications and distribution are not specified in detail until what they stand on exists.
 
 ## Throughout: a visualizer
 
-Frozen's visualizer proved its worth while the collector was built. Fountain should have one from the start, and grow it with each step:
+Aquifer's visualizer proved its worth while the collector was built. Fountain should have one, and does not yet:
 
 - Browse the database: follow references, see an object's fields, its metadata, its incoming references, and its region.
 - Manipulate objects directly: edit a field, create an object, cut a reference, and watch what follows.
@@ -1987,86 +1810,85 @@ It is a debugging tool, a teaching tool, and an administration tool. Since it is
 
 ## Phase 1: Persistent reactive object model
 
-Implement stable object identity, persistence, transactions, reactive proxies, and WebSocket synchronization.
+Implement Deepwell, on Aquifer, and then Fountain's first parts on Deepwell: stable object identity, persistence, transactions, reactive objects, and WebSocket synchronization.
 
-Establish the basic security and subscription model.
+Establish the user model, security, and subscriptions. Security is not added later: the user model is the base of every authorization decision, and the protocol, selections and stores are all shaped by it.
 
 In order:
 
 1. In Cascade: `meta()`, `untrackedMeta()` and `innerMeta()` (section 2.4), and `onTransactionEnd` (section 3.8). Done.
-2. An object layer on the store: persistent objects as proxies, one instance per identity, classes registered by name, and a server store that turns each transaction into one Frozen transaction and a change set.
-3. Observation: recording what a computation reads, and matching it against commit change sets (section 3.6).
-4. Selections and `load`, with subscription counts: named selectors, first by rerunning the whole selector, then incrementally, tested against the first (sections 3.4, 3.5 and 3.7).
-5. The protocol and `subscribe`: subscribing to a selection, receiving it, receiving changes, reconnecting. Read-only clients first.
-6. Client stores: the stream of writes from clients, last write wins, with temporary ids for new objects, authorization, and save states in metadata (sections 3.8 and 3.9).
-7. Code versions: clients state their version, old clients are told to reload, and a reload recovers subscriptions and unconfirmed writes (section 17.13).
+2. Aquifer's interface upward: volatile roots, a change set and commit number per transaction, reclaim notifications, and the commit that last changed each record (section 2.6). Done; the notification comes after the reclaiming step has committed.
+3. Deepwell, following [its own roadmap](../deepwell/documents/design.md): persistent objects as observables, one instance per identity, classes registered by name, the data model's encoding, `load` with hold counts, unloading, and a store that turns each transaction into one Aquifer transaction. Usable and tested on its own, without clients. Done.
+4. The user model, from the start: `User`, the super user, sessions whose class the application extends, remote methods on the session (beginning with signing in and creating users), passwords, and verification of external access tokens. `canRead` and `canWrite` are evaluated from the first write, with the subscription forest protecting arrays and classless objects (sections 3.4, 4.1 and 4.2). Done, without a network: specified in [the user model](documents/user-model.md).
+5. Observation: recording what a computation reads, and matching it against commit change sets (section 3.6). Done, with what each session is to be sent after each commit: specified in [observation](documents/observation.md).
+6. Selections per session, with subscription counts: named selectors, first by rerunning the whole selector, then incrementally, tested against the first (sections 3.4, 3.5 and 3.7). Selections pass only through objects the user may read. Done: specified in [selections](documents/selections.md).
+7. The protocol and `subscribe`: authenticated connections, subscribing to a selection, receiving it, receiving changes, reconnecting. Read-only clients first. Done for read-only clients: what is implemented of [the protocol](documents/protocol.md) is in [its status](documents/protocol-status.md).
+8. Client stores: the stream of writes from clients, last write wins, each carrying its base commit, all or nothing per transaction, with temporary ids for new objects and save states in metadata (sections 3.8, 3.9, 8.9 and 8.10). Done, without the detection of stale writes in subscriptions that are not gated (section 8.9); gated synchronization (section 3.10) and locked subscriptions (section 3.12) followed, 2026-12-05: the server's half in [the protocol's status](documents/protocol-status.md), and the client's in [the client store](documents/client-store.md).
+9. Presence objects (section 3.11). Done: specified in [presence](documents/presence.md).
+10. Code versions: clients state their version, old clients are told to reload, and a reload recovers subscriptions and unconfirmed writes (section 8.6). Done: specified in [code versions](documents/code-versions.md).
 
-## Phase 1b: Live indexes and queries
+## Phase 2: Live indexes and queries
 
-Implement persistent repeaters, a B-tree of persistent objects maintained by its own code, and key repeaters that read only their member (sections 6.2 to 6.4).
+*Status: indexes, with keys that read their member and keys that read other objects, stored dependency records, background work and tracked staleness, are built in Deepwell ([its indexes](../deepwell/documents/indexes.md)); live queries delivered as ordered selections are built in Fountain, 2026-12-03 ([queries](documents/queries.md)). Their test bed, the picture library's search and its pages, is built ([the picture library](../fountain.pictures/README.md)).*
 
-Deliver live queries as ordered selections (section 6.5).
+Implement persistent repeaters, a B-tree of persistent objects maintained by its own code, and key repeaters that read only their member (sections 5.2 to 5.4).
+
+Deliver live queries as ordered selections (section 5.5).
 
 Then add keys that read other objects, with stored dependency records, background work, and tracked staleness.
 
 Test every index against one rebuilt from nothing.
 
-## Phase 2: Shared reactive snapshots
+## Later
 
-Introduce immutable, versioned projections with throttled publication and shared subscriptions.
+- Shared publications for large readerships (section 8.13).
+- Scaling beyond one server (section 8.7).
+- External resources: proxies for files and folders, deleted as the collector reclaims them (section 8.19). Directories owned by objects are built; the rest of that section is not.
+- Worker clients: a child process, worker thread or other machine that connects as a client of the protocol, to work in parallel with the server on shared objects (section 8.21). Child processes and worker threads are built, and jobs that start them: specified in [worker clients](documents/workers.md).
 
-Measure scalability under large read-only audiences.
+## What is described here and not built
 
-## Phase 3: Basic incremental garbage collector
+Found by reading the paper against the code, 2026-12-05. Each is still intended unless its section says otherwise.
 
-Implement the maintained spanning-tree algorithm with complete incoming-reference lists.
+- **Detection of stale writes where synchronization is not gated** (sections 8.9 and 3.11): a write over a value its writer had not seen is applied without a mark. A gated subscription refuses it (section 3.10).
+- **The read-write lock** (section 3.12), and of gated synchronization what its status line lists.
+- **A subscription that belongs to the computation that made it** (section 3.7): a subscription is released by its handle only, on the client and on the server.
+- **Reports in development** (sections 2.4, 3.7, 3.8 and 4.2): reading a field of an object that is not loaded gives `undefined` on a client without a report, and nothing reports a client repeater that writes to synchronized data or an authorization method that reads outside the selection.
+- **An object's store in its metadata** (sections 2.4 and 3.8): a client has one store for its Cascade world, and on the server every open database is asked whether an object is its own.
+- **Selectors as functions in Fountain** (sections 3.4 and 3.5): a selector registered for clients is a table of rules by class name. Deepwell's `load` takes a function.
+- **Volatile observers inside the transaction** (section 3.6): selections and queries are brought up to date inside it; `observe` and everything that makes deliveries run after the commit.
+- **Persistent repeaters as a construct of their own** (section 5.3): the one that exists is the key of an index, kept in the member's record and in the index, not an object.
+- **Indexes that hold their members weakly** (sections 5.4 and 7), member sets that follow a selection, lazy indexes, a rebuild when an index's class changes, and coarse dependency records (sections 5.2, 5.7 and 8.6).
+- **Live queries as server-local objects** (sections 5.5 and 5.6): a query is a volatile synchronized object that its client subscribes to and pages by writing its range ([queries](documents/queries.md)).
+- **The client's own subscriptions and loading as synchronized state of its session** (section 4.1): they are state of the client store.
+- **Unloading by hold count** (sections 2.6 and 3.7): an object that nothing holds stays in memory until JavaScript's own collector takes it.
+- **Limits, undo, shared publications, blobs, several servers** (sections 8.11 to 8.13, 8.17 and 8.7), and the throttling of presence (section 3.11).
+- **A visualizer for Fountain** (above): Aquifer's exists; it shows nothing of Deepwell or Fountain.
 
-Focus on correctness, including cyclic garbage, mutation handling, crash recovery, and incremental scheduling.
+## What is built and described elsewhere
 
-## Phase 4: Flat regions
-
-Partition the graph into automatically managed regions.
-
-Maintain complete local incoming-reference information and cross-region boundary metadata.
-
-Introduce independent local collection.
-
-## Phase 5: Hierarchical region abstraction
-
-Introduce recursively nested regions and conservative reachability summaries.
-
-Allow the collector to identify and reclaim entire unreachable regions.
-
-## Phase 6: Refinement and optimization
-
-Investigate adaptive boundary summaries, bounded metadata, collection epochs, automatic repartitioning, and physical storage locality.
-
-Benchmark against established garbage-collection algorithms.
+- **Classes that are the server's alone** (`static serverOnly = true`): never read, written or created by a client. Credentials are kept in one.
+- **Views:** each connection is a view of its session, with its own subscriptions and deliveries, so that one user's two windows hold different things ([observation](documents/observation.md)).
+- **Jobs:** a stored, synchronized queue of work, done on the server's thread, by an external program or by a worker client ([jobs](documents/jobs.md)).
+- **A client without Cascade** (`PlainClient`), for simulators and tools.
+- **Queries with pages:** cursors, a limit, and a mark for a result that is being brought up to date ([queries](documents/queries.md)).
+- **Passwords hashed off the server's thread**, with the client's later messages kept in order meanwhile.
+- **Migrations completed in the background**, and records made by a client with older code migrated as they arrive (section 6).
+- **Costs taken out since:** a commit's records are serialized once for all connections, the applications of a rule are shared between loads, and a read right that cannot change is decided once.
+- **In Aquifer:** holds with a lifetime, lazy pins, tombstones for what a reclaimed object owned, and the batching of the LMDB store ([its invariants](../aquifer/documents/invariants.md)).
 
 ---
 
-# 20. Conclusion
+# 11. Conclusion
 
 The proposed system combines a persistent JavaScript object model with reactive synchronization, object-level authorization, application-defined indexes, lazy schema evolution, and incremental garbage collection.
 
-The architectural goal is to make persistent distributed data behave naturally within a reactive JavaScript programming environment.
+The architectural goal is to make persistent distributed data behave naturally within a reactive JavaScript programming environment, so that a distributed, real-time, multi-user application is about as easy to build as a local one.
 
 Synchronization is defined by data selectors, which draw the boundary of what a client holds, and indexes are kept live by persistent repeaters, pure computations that are triggered through stored keys and dependency records rather than through observers in memory. Writes are one real-time stream in which the last write wins, and anything stricter is built by applications on top of it. Selections, indexes, and queries form one chain of incrementally maintained collections.
 
-The garbage-collection proposal begins with a relatively simple principle: maintain a spanning tree that certifies reachability, together with complete incoming-reference information that allows detached objects to reconnect without a global trace.
+Users and sessions are part of the system from the start. Authorization is written as methods of the application's classes and runs the same on both sides, and the session object is the one place through which a client asks the server to do something on its behalf.
 
-The principal scalability challenge is that complete reverse-reference metadata can become expensive, while incomplete metadata can require costly global searches.
+Garbage collection, which was the hardest part of the original proposal, is built, and so are the layers above it: persistent objects and indexes in Deepwell, and users, selections, the protocol, client stores, live queries and worker clients in Fountain, each from a specification with invariants that tests and simulators check. Two applications run on them.
 
-The proposed hierarchical extension addresses this by automatically partitioning the object graph into recursive regions.
-
-Within each region, incoming references can be tracked precisely. Across region boundaries, the database maintains conservative abstractions describing where references may exist and, potentially, which boundary objects can reach one another.
-
-This allows reachability searches to be restricted to relevant parts of the database, supports independent collection of relatively quiet regions, and creates opportunities to reclaim entire unreachable regions.
-
-The resulting architecture can be understood as a hierarchy of incremental reachability computations operating over a persistent object graph.
-
-The most important unresolved challenge is maintaining compact, correct, incrementally updated boundary summaries under arbitrary graph mutations.
-
-If that challenge can be addressed efficiently, hierarchical reachability may provide a common foundation not only for persistent garbage collection, but also for indexing, caching, distributed placement, and reactive data synchronization.
-
-The proposal remains a research design rather than a proven algorithm. Its next step should be a precise state-machine specification, followed by a small implementation and adversarial tests of reachability correctness under continuous mutation.
+What is described here and not yet built is listed in section 10. Control over concurrent writes beyond the last one winning, which was the largest part, is built since: gated synchronization, and subscriptions that lock what they select.

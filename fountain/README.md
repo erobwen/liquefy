@@ -1,16 +1,18 @@
 # Fountain
 
-*Planned - nothing here runs yet.*
+*In progress - the user model is implemented: users, the super user, sessions, signing in with a password or through an external login service, the session's remote methods, and authorization through `canRead` and `canWrite`; observation: change sets, observers, and what each session is to be sent after each commit; selections: named selectors, parts that come along, which subscriptions hold what, and incremental selections tested against whole ones; and the protocol: connections, subscriptions, changes, calls, reconnecting, and writes from clients, all or nothing, applied once; the client store, which does the client's side in a Cascade world; presence: cursors and the like, shared with whoever holds what they are at, and gone with their connection; code versions: clients of old code are told to reload, and keep their subscriptions and unconfirmed writes across it; and a WebSocket transport, which connects again when the connection is lost.*
 
 Fountain is the server Liquefy is heading toward: full stack reactivity, with
 persistent JavaScript objects as the one model shared by the database, the
 server and every connected client.
 
-- A central server holds the authoritative object graph, stored in
-  [Frozen](../frozen), Liquefy's garbage collected object database.
-- Clients subscribe to objects, or to reactive projections of them, over
-  WebSockets, and receive incremental updates as the data changes. On both
-  sides, the reactivity is [cascade.reactive](../cascade.reactive#readme)'s.
+- A central server holds the authoritative object graph. It is built in three
+  layers: [Aquifer](../aquifer) stores records and collects garbage,
+  [Deepwell](../deepwell#readme) (in progress) makes them persistent JavaScript objects that server
+  code loads and writes like any others, and Fountain adds users and clients.
+- Clients subscribe to selections of objects over WebSockets, and receive
+  incremental updates as the data changes. On both sides, the reactivity is
+  [cascade.reactive](../cascade.reactive#readme)'s.
 - What a client holds is defined by data selectors: functions that select the
   objects that belong together, such as everything in a document. A selection
   follows the graph as it changes.
@@ -19,13 +21,118 @@ server and every connected client.
 - Indexes are ordinary persistent objects, kept live by persistent repeaters
   (pure computations, such as an index key, whose dependencies are stored), so
   the result of a query can be updated as the data changes.
-- Authorization is per object, written as methods of the application's own
-  classes.
-- Shared, immutable snapshots serve large numbers of passive readers without a
-  live subscription each.
+- Users and sessions are built in. Authorization is per object, written as
+  methods of the application's own classes, and runs the same on both sides.
+- A client calls the server through methods of its session object, which is
+  the server's API and its security gateway.
 - Schemas migrate lazily, one object at a time, as objects are loaded.
 
-The design is in [the whitepaper](whitepaper.md). Its garbage collection part
-(sections 8-15) is the one being built first, in Frozen. Its
-[design document](../frozen/documents/persistent-garbage-collection.md) takes
-it further.
+## What exists
+
+```javascript
+import { open } from "@liquefy/deepwell";
+import { createFountain, Session } from "@liquefy/fountain";
+
+class AppSession extends Session {
+    createDocument(title) { ... }          // every method here is a remote method
+}
+
+const fountain = createFountain({ well, Session: AppSession, superUser: { name: "admin", password } });
+
+const session = fountain.createSession();                 // anonymous
+fountain.call(session, "signIn", ["admin", password]);   // what a client's call will do
+fountain.as(session, () => { document.title = "New"; });  // what a client's write will do: asks canWrite
+```
+
+A session's method runs as trusted code, as one transaction that is made whole
+or not at all. A write made as a user is asked about first: the object's
+`canWrite`, that the session holds the object, and that it refers only to what
+it knows of. `fountain.registerSelector(name, rules)` registers a selector, and
+`fountain.subscribe(session, start, name)` is what makes a session hold
+objects; its selection passes only through what the user may read, takes the
+arrays and classless objects of what it selects along, and follows the rights
+as they change. After each commit, each session
+that holds something the commit wrote is given a delivery: what joined and left
+its selections, and the fields that changed (`fountain.takeDeliveries(session)`,
+`fountain.onDelivery(session, listener)`). A client that applies them converges
+with what the server holds for it. `fountain.observe(compute, changed)` runs a
+computation again when a commit writes what it read.
+
+`fountain.connect(send, { text })` opens a connection of the protocol, over any transport
+that carries JSON messages in order (as JSON text, with `text`, serialized once for all
+the connections a commit reaches); `PlainClient` is a client of it that keeps
+plain records, and writes. Simulators cut connections and restart the server,
+with clients reading and writing, and check that they converge, and that every
+transaction is applied once.
+
+`createClientStore()`, from `@liquefy/fountain/client`, is the client in a
+Cascade world: application code reads and writes ordinary observable objects,
+each Cascade transaction that changed shared objects is sent as one
+transaction, and `meta(object, field)` says what is saving, saved, or refused.
+It runs in a browser. A client shows where it is, such as a cursor, by putting a
+presence object in `store.connection.presence`: every client that holds what it
+is at sees it, until it is taken out or the connection closes. When new code is
+deployed, `fountain.setCode(code)` tells clients of the old code to reload; the
+store saves what it has with `saveState()`, and the new page takes it up with
+`createClientStore({ recover })`.
+
+`fountain.fork(module, { user, give })` starts a worker client: a child process
+that connects to the server as a client of the protocol, over its IPC channel,
+signed in as `user`, and works in parallel with the server on what it subscribes
+to (`thread: true` starts it in a worker thread instead); `connectParent(store)`, from `@liquefy/fountain/client/parent`, connects a
+client store in the child. Its results are shared objects, which every client
+sees as they are written ([worker clients](documents/workers.md)). A job's handler
+starts one with `fork` from its context, and cancelling the job stops it.
+
+`serveWebSockets(fountain, { server })`, from `@liquefy/fountain/websocket`,
+serves the protocol over WebSockets; `connectWebSocket(store, url)`, from
+`@liquefy/fountain/client/websocket`, connects a store, and connects it again
+when the connection is lost.
+
+`fountain.startWork()` runs the server's background work between the messages
+of clients: the collector, a few bounded steps at a time, and the release of
+what reclaimed objects owned outside the database, such as directories, several
+at once. Removing a thousand pictures is one write; their files go afterwards,
+and no client waits for the disk.
+
+`fountain.query(session, index, range, { filter })` makes a live query for a session
+method to return: a range of an index, filtered and limited, whose `items` are kept in
+order as the data changes, computed again in the transaction that changes what it read, so
+that clients receive the change and the new order together. A client subscribes to it with
+the selector `"query"`, and pages by writing its cursors: `query.pageAfter = query.end`
+([queries](documents/queries.md)).
+
+Work that takes time is a job: a session method queues it with
+`fountain.enqueue(new Job(kind, fields))` and answers at once, and
+`fountain.startJobs({ handlers })` runs the queue, a bounded number at a time,
+outside transactions. `runProcess` runs an external program for a handler. A
+job is a stored object, so clients follow its state through their
+subscriptions, and what was running when the server stopped is queued again.
+
+[The demo](../fountain.demo#readme) is a board of cards edited live from several
+tabs, with each other's cursors: `npm run fountain:demo`.
+
+```console
+npm test -w @liquefy/fountain
+```
+
+## Documents
+
+The design is in [the whitepaper](whitepaper.md), which lists the decisions
+made so far and what is still open. The specifications, written one layer at a
+time before each is built, are in [documents](documents):
+[the user model](documents/user-model.md),
+[observation](documents/observation.md),
+[selections](documents/selections.md) and
+[the protocol](documents/protocol.md), with [its status](documents/protocol-status.md), and
+[the client store](documents/client-store.md),
+[presence](documents/presence.md),
+[code versions](documents/code-versions.md),
+[the WebSocket transport](documents/websocket.md),
+[background work](documents/background.md),
+[jobs](documents/jobs.md),
+[worker clients](documents/workers.md) and
+[queries](documents/queries.md), here, on
+[the data model](../deepwell/documents/data-model.md), which is Deepwell's. The storage and garbage collection layer
+was built first, in Aquifer, and is described in
+[its own documents](../aquifer/documents/persistent-garbage-collection.md).

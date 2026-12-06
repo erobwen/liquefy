@@ -1,0 +1,16 @@
+{
+  "name": "@liquefy/aquifer",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Prototype of a persistent JavaScript object store with change-driven garbage collection.",
+  "author": "Robert Renbris",
+  "license": "ISC",
+  "type": "module",
+  "main": "./src/index.js",
+  "scripts": {
+    "test": "mocha ./src/test --timeout 10000"
+  },
+  "dependencies": {
+    "lmdb": "^3.5.9"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "@liquefy/deepwell",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Persistent JavaScript objects on top of Aquifer's records.",
+  "author": "Robert Renbris",
+  "license": "ISC",
+  "type": "module",
+  "main": "./src/index.js",
+  "scripts": {
+    "test": "mocha --expose-gc ./src/test"
+  },
+  "dependencies": {
+    "@liquefy/cascade.reactive": "^4.1.0",
+    "@liquefy/aquifer": "*"
+  },
+  "devDependencies": {
+    "mocha": "^12.0.3"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./dataModel": "./src/dataModel.js",
+    "./files": "./src/files.js"
+  }
+}

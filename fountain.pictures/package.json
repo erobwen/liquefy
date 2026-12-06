@@ -1,0 +1,29 @@
+{
+  "name": "@liquefy/fountain.pictures",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A picture library on the liquefy stack: thousands of pictures, converted between formats by an external program, with every client following the work as it goes. The test bench of the Fountain whitepaper, section 8.19.",
+  "author": "Robert Renbris",
+  "license": "ISC",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "bench": "node bench.js",
+    "build": "vite build",
+    "test": "mocha ./test"
+  },
+  "dependencies": {
+    "@liquefy/aquifer": "*",
+    "@liquefy/cascade.component": "^4.0.0",
+    "@liquefy/cascade.dom": "^4.0.0",
+    "@liquefy/cascade.reactive": "^4.1.0",
+    "@liquefy/cascade.ui": "^4.0.0",
+    "@liquefy/deepwell": "*",
+    "@liquefy/fountain": "*"
+  },
+  "devDependencies": {
+    "jsdom": "^24.1.1",
+    "mocha": "^12.0.3",
+    "vite": "^5.3.1"
+  }
+}

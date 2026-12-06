@@ -385,9 +385,9 @@ export class Collector {
       this.lastStep = checkStep(cohortId, batch);
       this.check(gc, batch, cohortId);
     } else {
-      this.stats.reclaim++;
-      this.lastStep = { kind: "reclaim", cohort: cohortId, ids: [] };
-      this.reclaim(gc, cohortId);
+      // A ready cohort that round robin reached, as when a group of due cuts is half resolved
+      // and ready cohorts wait: reclaimed as finish() reclaims, after what is held (H2).
+      this.finish(gc, cohort);
     }
   }
 

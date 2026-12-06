@@ -462,6 +462,31 @@ describe("lazy pins (H2)", function () {
     assertIntegrity(db);
   });
 
+  it("keeps a held object of a cohort that round robin reaches while due cuts are half resolved", function () {
+    // A quiet step (flush) resolves part of a transaction's cuts before they are due; the busy
+    // steps after it find none due, and reach the cohort they started by round robin.
+    const { db, held, reclaimed } = heldSetup();
+    const ids = [];
+    db.transaction((tx) => {
+      for (let i = 0; i < 25; i++) {
+        ids.push(tx.create({ i }));
+        tx.set(ROOT, "f" + i, ref(ids[i]));
+      }
+    });
+    collectAll(db);
+    const kept = ids[0];
+    held.add(kept);
+    db.transaction((tx) => { for (let i = 0; i < 25; i++) tx.delete(ROOT, "f" + i); });
+    db.collector.run(1, { flush: true });
+    for (let i = 0; i < 20; i++) db.collector.run(1);
+    assert.ok(!reclaimed.includes(kept), "the held object was not reclaimed");
+    assert.ok(db.get(kept));
+    collectAll(db);
+    assert.ok(db.get(kept), "pinned instead");
+    assert.equal(ids.filter((id) => db.get(id)).length, 1, "the rest is reclaimed");
+    assertIntegrity(db);
+  });
+
   it("keeps held objects inside regions that are suspended and reclaimed whole", function () {
     const { db, held } = heldSetup({ deferral: 0, regionCap: 12 });
     const ids = document(db, 8, 6);

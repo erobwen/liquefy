@@ -11,7 +11,7 @@
     "test": "mocha --expose-gc ./src/test"
   },
   "dependencies": {
-    "@liquefy/cascade.reactive": "^4.1.0",
+    "@liquefy/cascade.reactive": "^4.1.1",
     "@liquefy/aquifer": "*"
   },
   "devDependencies": {

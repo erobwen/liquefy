@@ -58,8 +58,8 @@ The store makes its own Cascade world, `store.world`, or uses one it is given, `
 
 # 3. The application's writes
 
-**CS5. A transaction is sent for each Cascade transaction that changed shared objects.** Every set, delete and array change of a shared object (one the server has named, or one this store has made shared) is noted as it is made. At the end of the Cascade transaction, the store makes one `transaction` message (protocol section 7.1): a field written several times appears once, with its last value; local objects that a shared object has come to refer to become shared, with temporary identities, and are sent whole in `create` (data model O2); writes are in the order of the objects first written. What the store applies of the server's messages is not taken for the application's writes.
-*Verified by:* tests of fields, of objects made by the application, and of array changes.
+**CS5. A transaction is sent for each Cascade transaction that changed shared objects.** Every set, delete and array change of a shared object (one the server has named, or one this store has made shared) is noted as it is made. At the end of the Cascade transaction, the store makes one `transaction` message (protocol section 7.1): a field written several times appears once, with its last value; local objects that a shared object has come to refer to become shared, with temporary identities, and are sent whole in `create` (data model O2); writes are in the order of the objects first written. What the store applies of the server's messages is not taken for the application's writes, nor what it empties when an object leaves. A write of an array's `length` is an array change (cascade.reactive gives it as a splice), sent as one.
+*Verified by:* tests of fields, of objects made by the application, of array changes, and of an array cleared through its length and filled again.
 
 **CS6. Arrays of objects are anchored; other arrays are positional.** An array whose elements are synchronized objects, each once, before and after the transaction and among what was added, has its changes sent as `remove` and `insert`, each insert anchored to its neighbours as the array was when it was made. Any other array has its changes sent as `splice` (protocol section 7.2).
 *Verified by:* a test that moves an element within an array of objects and splices one of strings in the same transaction.
@@ -70,8 +70,8 @@ The store makes its own Cascade world, `store.world`, or uses one it is given, `
 **CS8. Objects made by the application stay the same objects.** When the commit of the transaction that made an object names it, that object is given the identity: references the application holds stay good (data model O5). It is named before the records of that commit are applied, so that they fill it.
 *Verified by:* a test that makes an object, inserts it into a shared array, and finds it named, in its place, on the server and on another client.
 
-**CS9. A refusal takes the transaction back.** Each field it wrote returns to the value a later pending transaction wrote, or to its saved value; arrays are made again from their saved elements and the remaining pending changes; objects that became shared only through it are local again; the server's `current` values are saved. The reason is recorded in `meta(object, field).error` for the field named in `at`, until the next write to it (protocol section 7.4).
-*Verified by:* a test of a write that `canWrite` refuses.
+**CS9. A refusal takes the transaction back.** Each field it wrote returns to the value a later pending transaction wrote, or to its saved value; arrays are made again from their saved elements and the remaining pending changes; objects that became shared only through it are local again; the server's `current` values are saved. The reason is recorded in `meta(object, field).error` for the field named in `at`, also of an object the store made, named by its temporary identity, until the next write to it (protocol section 7.4). An object that has left every selection meanwhile is a stub, and stays one: nothing is put back in it, and its fields and elements come with its record if it comes back.
+*Verified by:* a test of a write that `canWrite` refuses, and one of writes to what has left.
 
 **CS10. An array with pending changes is its saved elements with the pending changes applied on top.** A server change to such an array is applied to its saved elements, and the array is made again. The positions of the store's own pending splices are not transformed past the server's change; the server does that when it applies them, and sends the result, so the array is right again once nothing is pending (protocol A2).
 
@@ -82,7 +82,11 @@ The store makes its own Cascade world, `store.world`, or uses one it is given, `
 Across a reload, with new code, the store keeps its subscriptions and pending transactions through `saveState()` and `recover` ([code versions](code-versions.md)).
 
 **CS11. The store keeps what it has across a lost connection.** Its objects, subscriptions and pending transactions stay. On reconnecting it sends `resume` (protocol section 11.1), and, after `welcome`, its pending transactions again, in order, with the same identities. Writes made while disconnected are pending, and sent then. Volatile objects, the session and the connection among them, are gone with the old connection; the new ones arrive after `welcome`. Pending writes to volatile objects are not sent again, and the store's own presence objects are put in the new connection's list ([presence](presence.md) PR8).
-*Verified by:* a test that writes while disconnected, across a restart of the server, and the simulator.
+
+What `hello` took up the server answers; a subscription made after `hello` went out, before `welcome`, is sent after `welcome`, as a new one. A subscription released while connected is not taken up again if the connection is lost before the server's answer: the server let it go with the connection. One released after `hello` went out with it is released once `welcome` has come, and its selection is taken meanwhile, since the server sends a changed record in the first selection it joins, which may be that one. Neither is kept by `saveState()`.
+
+A transaction recovered across a reload is applied when its commit comes, as any value from the server: a field this page has written since, with the write not yet confirmed, keeps the page's value, and the recovered one becomes its saved value (CS7). The server applied the recovered transaction first.
+*Verified by:* a test that writes while disconnected, across a restart of the server; tests of a subscription made, and of ones released, between `hello` and `welcome`, and of one released whose answer was lost; one of a write after a reload; and the simulator.
 
 ---
 

@@ -1597,8 +1597,12 @@ function createWorld(configuration) {
       const visible = contentAtWritePosition(this);
       if (writerOf(this) === null && visible.length === length) return true;
       const previousLength = visible.length;
+      // As a splice, as a write by index is: what was cut off, or the empty places added. A
+      // "set" of length would say neither, and whoever undoes or sends array changes needs both.
+      const removed = length < previousLength ? visible.slice(length, previousLength) : null;
       mutateArray(this, { kind: "length", value: length });
-      emitSetEvent(this, key, length, previousLength);
+      if (removed !== null) emitSpliceEvent(this, length, removed, null);
+      else emitSpliceEvent(this, previousLength, null, new Array(length - previousLength).fill(undefined));
       return true;
     }
 
@@ -1607,8 +1611,11 @@ function createWorld(configuration) {
       const visible = contentAtWritePosition(this);
       const previousValue = visible[index];
       if (writerOf(this) === null && index in visible && sameAsPrevious(previousValue, value)) return true;
+      const previousLength = visible.length;
       mutateArray(this, { kind: "set", index, value });
-      emitSpliceReplaceEvent(this, index, value, previousValue);
+      // Past the end, it adds: the element, after the empty places before it, and removes nothing.
+      if (index >= previousLength) emitSpliceEvent(this, previousLength, null, [...new Array(index - previousLength).fill(undefined), value]);
+      else emitSpliceReplaceEvent(this, index, value, previousValue);
       return true;
     }
 

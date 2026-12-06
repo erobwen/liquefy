@@ -40,7 +40,6 @@ export function connectWebSocket(store, url, {
       clearTimeout(opening);
       opening = null;
       status.state = "open";
-      status.attempts = 0;
       heard = Date.now();
       store.connect((message) => {
         if (socket === current && current.readyState === 1) current.send(JSON.stringify(message));
@@ -53,7 +52,11 @@ export function connectWebSocket(store, url, {
     current.onmessage = (event) => {
       if (socket !== current) return;
       heard = Date.now();
-      store.receive(JSON.parse(typeof(event.data) === "string" ? event.data : String(event.data)));
+      const message = JSON.parse(typeof(event.data) === "string" ? event.data : String(event.data));
+      store.receive(message);
+      // Connected once the server has welcomed it: a server that takes the socket, and then
+      // fails on hello or what it resumes, is tried again later and later, not at once.
+      if (message !== null && message.type === "welcome") status.attempts = 0;
     };
     current.onclose = () => lost(current);
     current.onerror = () => {}; // followed by close

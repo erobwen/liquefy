@@ -336,6 +336,8 @@ onEvent(listener) calls the listener with every event of the world - each set, d
     ...
     stop();
 
+An array change is a `splice` event, with the `index` it is at, the elements `removed` and those `added`: also a write by index, and a write of `length`, which gives what it cut off, or, written longer, the `undefined` places it added.
+
 Unlike onEventGlobal, which is part of a world's configuration, it can be added to a world that already exists, and that others share: cascade.component's world, say, so that what components read and what a store watches is one world.
 
 ## onTransactionEnd

@@ -415,6 +415,26 @@ describe("atomic transactions", function () {
     assert.equal(well.lastCommit, before + 1);
     assert.equal(reopen(well).root.b, 2);
   });
+
+  it("take back a write of an array's length, and one past its end", function () {
+    // Found by review: shortening was taken back with holes, and a write past the end could not
+    // be taken back at all, and left what it wrote in memory.
+    const well = openWell();
+    well.root.list = synchronized([1, 2, 3, 4]);
+    for (const write of [
+      (list) => { list.length = 1; },
+      (list) => { list[list.length] = 7; },
+      (list) => { list.length = 0; list.push(9); },
+    ]) {
+      assert.throws(() => well.atomic(() => {
+        write(well.root.list);
+        throw new Error("No.");
+      }), /No\./);
+      assert.deepEqual([...well.root.list], [1, 2, 3, 4]);
+    }
+    well.root.title = "written again"; // a later write stores what is in memory
+    assert.deepEqual([...reopen(well).root.list], [1, 2, 3, 4]);
+  });
 });
 
 describe("flush steps", function () {

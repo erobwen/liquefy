@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@liquefy/aquifer": "*",
-    "@liquefy/cascade.reactive": "^4.1.0",
+    "@liquefy/cascade.reactive": "^4.1.1",
     "@liquefy/deepwell": "*",
     "ws": "^8.21.3"
   },

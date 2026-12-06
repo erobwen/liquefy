@@ -243,6 +243,7 @@ export class ClientStore {
     this.resuming = new Set();
     this.lockStates = new Map(); // identity → "mine" or "other": what is locked of what this client holds (whitepaper 3.12)
     this.releasedMeanwhile = new Set(); // subscriptions released after hello went out with them, before welcome
+    this.helloSubs = new Set(); // the subscriptions the last hello took up
     this.errors = []; // what could not be applied, such as an unknown class (data model C4)
     this.refusals = []; // { tx, reason, at }: the client's refused transactions
     this.removeTransactionEndListener = this.world.onTransactionEnd(() => this.transactionEnded());
@@ -279,7 +280,8 @@ export class ClientStore {
       nextTx: this.nextTx,
       nextSub: this.nextSub,
       refusals: this.refusalCount,
-      subscriptions: [...this.subscriptions.values()].map((subscription) => this.subscriptionForm(subscription)),
+      // A subscription released is not taken up by the new page, whether or not its answer came.
+      subscriptions: [...this.subscriptions.values()].filter((subscription) => !subscription.released).map((subscription) => this.subscriptionForm(subscription)),
       // What is not sent, a draft or what a gated refusal left, is not kept across a reload.
       pending: this.pending.filter((pending) => !pending.unsent).map((pending) => this.withoutVolatile(pending.message)).filter((message) => message.writes.length > 0 || message.create.length > 0),
       local,
@@ -327,8 +329,19 @@ export class ClientStore {
     for (const write of message.writes) {
       const object = this.objects.get(write.id);
       if (object === undefined || !this.held.has(write.id) || Array.isArray(object)) continue;
-      for (const key of write.delete || []) delete object[unescapeKey(key)];
-      for (const [key, value] of Object.entries(write.set || {})) object[unescapeKey(key)] = this.decode(value);
+      // As any value from the server: a field this page has written since, and not yet had
+      // confirmed, keeps its local value, and the recovered one is its saved value (A1). The
+      // server applied the recovered transaction first, and this page's write after it.
+      const saved = this.savedFields.get(object);
+      const apply = (key, value) => {
+        if (saved && saved.has(key)) {
+          this.setSaved(object, key, value);
+          this.noteSaved(object, key);
+        } else if (value === undefined) delete object[key];
+        else object[key] = value;
+      };
+      for (const key of write.delete || []) apply(unescapeKey(key), undefined);
+      for (const [key, value] of Object.entries(write.set || {})) apply(unescapeKey(key), this.decode(value));
     }
   }
 
@@ -369,6 +382,21 @@ export class ClientStore {
     this.open = false;
     this.releasedMeanwhile.clear();
     this.closedWith = null;
+    // A subscription released whose answer the lost connection did not bring is gone with it on
+    // the server: it is not taken up again, and leaves here.
+    const released = [...this.subscriptions.values()].filter((subscription) => subscription.released);
+    if (released.length > 0) {
+      // What leaves is the store's doing, not the application's: no write is sent of it.
+      this.applyingDo(() => {
+        for (const subscription of released) {
+          this.dropSubscription(subscription.sub);
+          this.resuming.delete(subscription.sub);
+        }
+        this.settleMembership();
+      });
+    }
+    // What hello takes up: the server answers each, after welcome. One made later is sent then.
+    this.helloSubs = new Set(this.subscriptions.keys());
     const hello = { type: "hello", protocol: PROTOCOL, code: this.code, classes: this.signature(), client: this.client };
     if (this.token !== null) hello.token = this.token;
     if (this.database !== null) hello.database = this.database;
@@ -438,21 +466,31 @@ export class ClientStore {
   }
 
   /**
-   * Ends a subscription. Connected, the server is told, and its answer says what left. Not
-   * connected, nothing would answer: the subscription ends here at once, and is not taken up
-   * when the connection is back. If hello has gone out with it already, the server takes it up
-   * all the same, and is told once it has welcomed.
+   * Ends a subscription. Connected, the server is told, and its answer says what left; if the
+   * connection is lost first, the subscription is not taken up again. Not connected, nothing
+   * would answer: the subscription ends here at once, and is not taken up when the connection
+   * is back. If hello has gone out with it already, the server takes it up all the same: its
+   * selection is taken, since it may bring records that other subscriptions hold, and the
+   * server is told once it has welcomed.
    */
   unsubscribe(sub) {
+    const subscription = this.subscriptions.get(sub);
+    if (subscription === undefined) return;
     if (this.open) {
+      subscription.released = true;
       this.send({ type: "unsubscribe", sub });
       return;
     }
-    if (!this.subscriptions.has(sub)) return;
-    this.dropSubscription(sub);
-    this.resuming.delete(sub);
-    this.settleMembership();
-    if (this.send !== null) this.releasedMeanwhile.add(sub);
+    if (this.send !== null && this.helloSubs.has(sub)) {
+      subscription.released = true;
+      this.releasedMeanwhile.add(sub);
+      return;
+    }
+    this.applyingDo(() => {
+      this.dropSubscription(sub);
+      this.resuming.delete(sub);
+      this.settleMembership();
+    });
   }
 
   /**
@@ -1121,7 +1159,7 @@ export class ClientStore {
     // when it arrives gradually, with the message that brings its last record.
     if (message.type === "selection" || message.type === "commit" || message.type === "selected") {
       for (const subscription of [...this.subscriptions.values()]) {
-        if (subscription.answered && !subscription.selecting && subscription.waiting === 0 && subscription.action && !subscription.acted) {
+        if (subscription.answered && !subscription.selecting && subscription.waiting === 0 && subscription.action && !subscription.acted && !subscription.released) {
           subscription.acted = true;
           subscription.action(subscription);
         }
@@ -1212,14 +1250,19 @@ export class ClientStore {
           }
         }
         this.sessionId = message.session;
+        // What hello took up is answered by the server; a subscription made after hello went out
+        // was not sent, and is sent now, as a new one.
+        const made = [];
         for (const [sub, subscription] of this.subscriptions) {
           subscription.answered = false;
-          this.resuming.add(sub);
+          if (this.helloSubs.has(sub)) this.resuming.add(sub);
+          else made.push(subscription);
         }
         this.advanceCommit(message.commit);
         // Pending transactions are sent again, in order; the server takes up the resumed
         // subscriptions first, since they came with hello (protocol section 11.1).
         for (const pending of this.pending) if (!pending.unsent) this.send(pending.message);
+        for (const subscription of made) this.send({ type: "subscribe", ...this.subscriptionForm(subscription) });
         for (const sub of this.releasedMeanwhile) this.send({ type: "unsubscribe", sub });
         this.releasedMeanwhile.clear();
         return;
@@ -1434,11 +1477,14 @@ export class ClientStore {
       const elements = (record.$elements || []).map((item) => this.decode(item));
       if (this.savedArrays.has(object)) {
         this.savedArrays.set(object, elements);
-        this.rebuildArray(object);
+        this.rebuildArray(object); // its pending changes, again on what the server has
         this.noteSaved(object, ARRAY);
       } else {
         object.splice(0, object.length, ...elements);
       }
+      // Back, after it left every selection with changes pending: it is whole again.
+      const sync = this.syncOf(object);
+      if (sync && sync.left) sync.left = false;
     } else {
       const saved = this.savedFields.get(object);
       const fields = new Map();
@@ -1557,8 +1603,10 @@ export class ClientStore {
       if (!pending.arrays.has(array)) continue;
       for (const write of pending.message.writes) {
         if (write.id !== id) continue;
+        // An element made by a transaction that was refused names nothing any more: it is left
+        // out, until the server refuses this one too (an array has no undefined elements, A2).
         if (write.splice) {
-          const items = write.splice.insert.map((item) => this.decodeLocal(item));
+          const items = write.splice.insert.map((item) => this.decodeLocal(item)).filter((item) => item !== undefined);
           const at = Math.min(write.splice.at, elements.length);
           elements.splice(at, write.splice.remove, ...items);
           ids.splice(at, write.splice.remove, ...idsOf(items));
@@ -1569,7 +1617,7 @@ export class ClientStore {
             ids.splice(at, 1);
           }
         } else if (write.insert) {
-          const items = write.insert.elements.map((item) => this.decodeLocal(item));
+          const items = write.insert.elements.map((item) => this.decodeLocal(item)).filter((item) => item !== undefined);
           for (const item of items) {
             const at = elements.indexOf(item);
             if (at !== -1) {
@@ -1780,13 +1828,26 @@ export class ClientStore {
     for (const [object, fields] of pending.fields) for (const field of fields) this.settleField(object, field);
     for (const array of pending.arrays) {
       if (this.pending.some((other) => other.arrays.has(array))) {
-        this.rebuildArray(array);
+        if (!this.isStub(array)) this.rebuildArray(array);
         continue;
       }
       const saved = this.savedArrays.get(array);
       this.savedArrays.delete(array);
-      if (saved !== undefined) array.splice(0, array.length, ...saved);
+      // A stub stays empty: its elements come with its record if it comes back.
+      if (saved !== undefined && !this.isStub(array)) array.splice(0, array.length, ...saved);
     }
+    // What left with this transaction pending, and has nothing pending now, is a plain stub.
+    for (const object of new Set([...pending.fields.keys(), ...pending.arrays])) {
+      const sync = this.syncOf(object);
+      if (!sync || !sync.left) continue;
+      if (!this.pending.some((other) => other.fields.has(object) || other.arrays.has(object))) sync.left = false;
+    }
+  }
+
+  /** Whether an object the server has named is a stub: in no selection, its fields gone (data model S5). */
+  isStub(object) {
+    const id = this.model.identityOf(object);
+    return id !== undefined && this.objects.get(id) === object && !this.held.has(id);
   }
 
   /** A refusal: the transaction's writes are taken back (protocol section 7.4). */
@@ -1810,7 +1871,10 @@ export class ClientStore {
     this.pending.splice(index, 1);
     if (message.reason === "gated" && pending.buffer !== undefined) return this.keepRefused(pending, message, index);
     // Each field returns to what a later pending transaction wrote, or to its saved value.
+    // An object that has left every selection is a stub, and stays one: its fields come with its
+    // record if it comes back.
     for (const [object, fields] of pending.fields) {
+      if (this.isStub(object)) continue;
       for (const field of fields) {
         const later = [...this.pending].reverse().find((other) => other.fields.has(object) && other.fields.get(object).has(field));
         const value = later !== undefined ? this.lastWritten(object, field, later) : this.savedFields.get(object).get(field);
@@ -1825,8 +1889,9 @@ export class ClientStore {
       this.temps.delete(temp);
     }
     this.settlePending(pending);
-    if (message.at && message.at.id !== undefined && message.at.field !== undefined) {
-      const object = this.objects.get(message.at.id);
+    if (message.at && typeof(message.at.id) === "string" && typeof(message.at.field) === "string") {
+      // At an object the server has named, or one this client made, by its temporary identity.
+      const object = this.objects.get(message.at.id) ?? this.temps.get(message.at.id);
       if (object !== undefined) this.world.meta(object, message.at.field).error = message.reason;
     }
     this.refusals.push({ tx: message.tx, reason: message.reason, at: message.at });

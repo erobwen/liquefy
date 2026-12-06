@@ -37,6 +37,24 @@ describe("onEvent()", function () {
     assert.equal(events[0].oldValue, 1);
     assert.equal(events[0].newValue, 5);
   });
+
+  it("gives a write of an array's length as a splice: what was cut off, or the places added", function () {
+    const list = observable(["a", "b", "c"]);
+    const events = [];
+    const remove = onEvent((event) => events.push(event));
+    list.length = 1;
+    list.length = 3;
+    list.length = 3; // already so: nothing
+    list[3] = "d"; // past the end: added, nothing removed
+    list[1] = "B";
+    remove();
+    assert.deepEqual(events.map(({ type, index, removed, added }) => ({ type, index, removed, added })), [
+      { type: "splice", index: 1, removed: ["b", "c"], added: null },
+      { type: "splice", index: 1, removed: null, added: [undefined, undefined] },
+      { type: "splice", index: 3, removed: null, added: ["d"] },
+      { type: "splice", index: 1, removed: [undefined], added: ["B"] },
+    ]);
+  });
 });
 
 describe("newWorld()", function () {

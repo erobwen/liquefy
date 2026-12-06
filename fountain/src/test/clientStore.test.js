@@ -33,8 +33,8 @@ class StoreSession extends Session {
 const selectors = { board: { StoreBoard: (board, selection) => selection.add(...board.cards) } };
 
 /** A client store, with the same classes as the server's, defined in its own world. */
-function clientStore() {
-  const store = createClientStore();
+function clientStore(options = {}) {
+  const store = createClientStore(options);
   class ClientBoard extends store.Synchronized {
     constructor(name) {
       super();
@@ -289,6 +289,45 @@ describe("the client store: writing", function () {
   });
 });
 
+describe("the client store: arrays and stubs", function () {
+
+  it("sends a write of an array's length as a splice, which every client is sent", async function () {
+    const world = started();
+    const { board } = stocked(world);
+    const alice = await member(world, "alice", "a");
+    const bob = await member(world, "bob", "b");
+    alice.store.world.transaction(() => {
+      alice.board.tags.length = 0; // clear and fill again
+      alice.board.tags.push("x");
+    });
+    pump([alice.channel, bob.channel]);
+    assert.deepEqual([...board.tags], ["x"]);
+    assert.deepEqual([...bob.board.tags], ["x"]);
+    assert.deepEqual([...alice.board.tags], ["x"]);
+  });
+
+  it("leaves a stub empty when its writes are taken back, and whole when it comes back", async function () {
+    const world = started();
+    const { board } = stocked(world);
+    const alice = await member(world, "alice", "a");
+    const [subscription] = [...alice.store.subscriptions.values()];
+    const tags = alice.board.tags;
+    const meta = (object) => alice.store.world.meta(object).sync;
+    subscription.release();
+    alice.store.world.transaction(() => { tags.push("c"); alice.board.name = "renamed"; });
+    pump([alice.channel]); // the release, then the transaction, refused: it names what it no longer holds
+    assert.equal(alice.store.refusals.length, 1);
+    assert.deepEqual([...tags], [], "a stub, without elements");
+    assert.equal(alice.board.name, undefined, "and without fields");
+    assert.equal(meta(tags).left, false, "nothing is pending on it any more");
+    assert.equal(meta(alice.board).left, false);
+    alice.store.subscribe(alice.board, "board");
+    pump([alice.channel]);
+    assert.deepEqual([...tags], [...board.tags]);
+    assert.equal(alice.board.name, "Board");
+  });
+});
+
 describe("the client store: reconnecting", function () {
 
   it("sends what was written while away when it is back, and converges", async function () {
@@ -346,6 +385,53 @@ describe("the client store: reconnecting", function () {
     assert.equal(card.text, "changed by the server");
     assert.deepEqual(alice.store.view(), world.fountain.clientView(channel.connection));
   });
+
+  it("sends a subscription made between hello and welcome once welcomed, and goes on", async function () {
+    // Found by review: it was never sent, and the store waited for its answer for ever, with its
+    // commit standing still and what left its selections kept.
+    const world = started();
+    const { shared, board, aliceCard } = stocked(world);
+    const alice = await member(world, "alice", "a");
+    cut(alice.channel);
+    const channel = link(world, alice.store); // hello is on its way
+    let arrived = false;
+    const subscription = alice.store.subscribe(alice.board.cards[2], "board", () => { arrived = true; });
+    pump([channel]);
+    assert.ok(arrived && subscription.answered, "answered, and its action ran");
+    assert.equal(alice.store.resuming.size, 0);
+    const before = alice.store.lastCommit;
+    transaction(() => { shared.text = "server write"; });
+    pump([channel]);
+    assert.ok(alice.store.lastCommit > before, "its commit goes on");
+    transaction(() => { board.cards.splice(board.cards.indexOf(aliceCard), 1); });
+    pump([channel]);
+    assert.equal(alice.store.held.has(id(aliceCard)), false, "what left its selections leaves");
+    assert.deepEqual(alice.store.view(), world.fountain.clientView(channel.connection));
+  });
+
+  it("keeps a write made after a reload over the recovered transaction's, which the server applied first", async function () {
+    // Found by review: the recovered transaction's commit set the field, though a later write
+    // was pending, and the client was left with the older value.
+    const world = started();
+    const { shared } = stocked(world);
+    const alice = await member(world, "alice", "a");
+    alice.store.world.transaction(() => { alice.board.cards[2].text = "old page"; });
+    alice.channel.toServer.length = 0; // lost in flight; the page reloads
+    const state = JSON.parse(JSON.stringify(alice.store.saveState({})));
+    cut(alice.channel);
+    const store = clientStore({ recover: state });
+    const channel = link(world, store);
+    while (channel.toServer.length) channel.connection.receive(channel.toServer.shift());
+    let message;
+    do { message = channel.toClient.shift(); store.receive(message); } while (message.type !== "selection");
+    const card = store.objects.get(id(shared));
+    store.world.transaction(() => { card.text = "new page"; });
+    pump([channel]);
+    assert.equal(shared.text, "new page");
+    assert.equal(card.text, "new page");
+    assert.equal(store.pending.length, 0);
+    assert.deepEqual(store.view(), world.fountain.clientView(channel.connection));
+  });
 });
 
 describe("the client store: releasing a subscription while away", function () {
@@ -378,6 +464,44 @@ describe("the client store: releasing a subscription while away", function () {
     pump([channel]);
     assert.equal(alice.store.subscriptions.size, 0);
     assert.equal(world.fountain.subscriptionsOf(channel.connection).length, 0, "the server let it go");
+    assert.deepEqual(alice.store.view(), world.fountain.clientView(channel.connection));
+  });
+
+  it("takes the selection of one released after hello went out with it, for what other subscriptions hold", async function () {
+    // Found by review: the server sends a changed record once, in the first selection it joins;
+    // that was the released subscription's, which the client dropped unread.
+    const world = started();
+    const { shared } = stocked(world);
+    const alice = await member(world, "alice", "a");
+    const [first] = [...alice.store.subscriptions.values()];
+    alice.store.subscribe(alice.store.session.home, "board"); // a second one, holding the same
+    pump([alice.channel]);
+    cut(alice.channel);
+    transaction(() => { shared.text = "changed while away"; });
+    const channel = link(world, alice.store); // hello takes up both
+    first.release();
+    pump([channel]);
+    assert.equal(alice.board.cards[2].text, "changed while away");
+    assert.equal(alice.store.subscriptions.size, 1);
+    assert.equal(world.fountain.subscriptionsOf(channel.connection).length, 1);
+    assert.deepEqual(alice.store.view(), world.fountain.clientView(channel.connection));
+  });
+
+  it("does not take up a released subscription whose answer the lost connection did not bring, nor keep it across a reload", async function () {
+    const world = started();
+    stocked(world);
+    const alice = await member(world, "alice", "a");
+    const [subscription] = [...alice.store.subscriptions.values()];
+    const card = alice.board.cards[0];
+    subscription.release(); // sent; the connection is lost before the answer
+    assert.equal(alice.store.saveState().subscriptions.length, 0, "a reload would not take it up");
+    cut(alice.channel);
+    const channel = link(world, alice.store);
+    pump([channel]);
+    assert.equal(alice.store.subscriptions.size, 0);
+    assert.equal(world.fountain.subscriptionsOf(channel.connection).length, 0, "the server has none");
+    assert.equal(alice.store.world.meta(card).sync.loaded, "unloaded");
+    assert.equal(alice.store.pending.length, 0, "and what left is not written");
     assert.deepEqual(alice.store.view(), world.fountain.clientView(channel.connection));
   });
 });

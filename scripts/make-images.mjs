@@ -8,8 +8,8 @@
 // ground) to light (Cascade, on the screen), and a glyph that says what it does to the data:
 //
 //   Aquifer   water, under ground                 stores
-//   Deepwell  a shaft, and what is drawn up it    lifts it up as objects
-//   Fountain  a jet, that falls on every side     serves it to every client
+//   Deepwell  chevrons, flowing upward            lifts it up as objects
+//   Fountain  a jet that opens upward (Algiz)     serves it to every client
 //   Cascade   forward (Cascade's own)             renders it, step by step
 //
 // Liquefy's mark is a drop, its ring running through all four colors, with a shine.
@@ -64,9 +64,10 @@ function wave(y, amplitude, x0 = 4, x1 = 96, periods = 1.5) {
 
 const icons = {
   aquifer: () => ring(colors.aquifer) + glyph(wave(54, 4.5, 4, 96, 2)),
-  deepwell: () => ring(colors.deepwell) + glyph("M50,97 L50,28") + glyph("M33,44 L50,27 L67,44"),
-  // The water falls behind the ring, the jet rises in front of it.
-  fountain: () => glyph("M50,30 C50,18 14,22 8,84 M50,30 C50,18 86,22 92,84") + ring(colors.fountain) + glyph("M50,96 L50,30"),
+  // Two chevrons, one above the other: what is drawn up, flowing upward.
+  deepwell: () => ring(colors.deepwell) + glyph([30, 54].map((y) => `M34,${y + 16} L50,${y} L66,${y + 16}`).join(" ")),
+  // The Algiz rune, a jet that opens upward, over the ring.
+  fountain: () => ring(colors.fountain) + glyph("M50,91 L50,9 M22,22 L50,50 L78,22"),
   cascade: () => ring(colors.cascade) + glyph("M30,13 L66,50 L30,87"),
   liquefy: () => {
     // A drop: its ring runs from Aquifer's color, at the bottom, to Cascade's, at the top.

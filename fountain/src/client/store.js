@@ -247,6 +247,8 @@ export class ClientStore {
     this.refusals = []; // { tx, reason, at }: the client's refused transactions
     this.removeTransactionEndListener = this.world.onTransactionEnd(() => this.transactionEnded());
     this.recovered = null; // what the application kept across a reload, from saveState(local)
+    this.database = null; // the identity of the server's database, from welcome
+    this.otherDatabase = false; // the server's database is not the one this store knew: what it has is not to be kept
     if (recover !== null) this.recover(recover);
   }
 
@@ -261,11 +263,18 @@ export class ClientStore {
    * `createClientStore({ recover: state })`, takes it up (code-versions.md V3).
    */
   saveState(local = null) {
+    // Told to reload because the database is another, or an earlier copy of the one it knew
+    // (restored from a backup): its subscriptions, transactions and commit name objects of that
+    // one, and are dropped. The application's own state is kept; ids in it may mean other objects.
+    if (this.otherDatabase) {
+      return JSON.parse(JSON.stringify({ format: 1, client: this.client, token: this.token, generation: this.generation, database: this.database, lastCommit: 0, nextTx: this.nextTx, nextSub: this.nextSub, refusals: 0, subscriptions: [], pending: [], local }));
+    }
     return JSON.parse(JSON.stringify({
       format: 1,
       client: this.client,
       token: this.token,
       generation: this.generation,
+      database: this.database,
       lastCommit: this.lastCommit,
       nextTx: this.nextTx,
       nextSub: this.nextSub,
@@ -299,6 +308,7 @@ export class ClientStore {
    */
   recover(state) {
     if (state === null || typeof(state) !== "object" || state.format !== 1) throw new Error("Not a saved state of a client store.");
+    this.database = typeof(state.database) === "string" ? state.database : null;
     this.lastCommit = state.lastCommit || 0;
     this.nextTx = state.nextTx || 1;
     this.nextSub = state.nextSub || 1;
@@ -361,6 +371,7 @@ export class ClientStore {
     this.closedWith = null;
     const hello = { type: "hello", protocol: PROTOCOL, code: this.code, classes: this.signature(), client: this.client };
     if (this.token !== null) hello.token = this.token;
+    if (this.database !== null) hello.database = this.database;
     if (this.subscriptions.size > 0 || this.held.size > 0) {
       hello.resume = {
         commit: this.lastCommit,
@@ -1178,6 +1189,7 @@ export class ClientStore {
           this.held.delete(id);
         }
         this.connectionId = message.connection;
+        this.database = message.database === undefined ? null : message.database;
         this.lastCommit = Math.max(this.lastCommit, message.commit);
         this.methods = message.methods;
         for (const name of message.methods) {
@@ -1201,6 +1213,10 @@ export class ClientStore {
       case "reload":
       case "refused":
         if (message.tx !== undefined) return this.refusedTransaction(message);
+        if (message.type === "reload" && message.reason === "database") {
+          this.database = message.database;
+          this.otherDatabase = true;
+        }
         this.closedWith = message;
         return;
       case "volatile":

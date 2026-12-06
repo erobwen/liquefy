@@ -1,5 +1,6 @@
 import assert from "assert";
 import { WebSocket as NodeSocket } from "ws";
+import { createServer } from "node:net";
 import { Synchronized, synchronized, registerClasses } from "@liquefy/deepwell";
 import { Session } from "../index.js";
 import { createClientStore } from "../client/store.js";
@@ -155,6 +156,23 @@ describe("the WebSocket transport", function () {
     await until(() => world.fountain.connections.size === 1, "the connection");
     await new Promise((resolve) => socket.once("close", resolve));
     await until(() => world.fountain.connections.size === 0, "the server to close its connection");
+  });
+
+  it("gives up an attempt to connect that neither opens nor closes, and tries again", async function () {
+    // A server that takes the connection and never answers the handshake.
+    const silent = createServer(() => {});
+    const held = [];
+    silent.on("connection", (socket) => held.push(socket));
+    await new Promise((resolve) => silent.listen(0, "127.0.0.1", resolve));
+    running.push(async () => {
+      for (const socket of held) socket.destroy();
+      await new Promise((resolve) => silent.close(resolve));
+    });
+    const store = clientStore();
+    const transport = connectWebSocket(store, "ws://127.0.0.1:" + silent.address().port + "/fountain", { minDelay: 10, maxDelay: 20, connectTimeout: 50 });
+    running.push(async () => transport.close());
+    await until(() => held.length >= 3, "three attempts", 3000);
+    assert.notEqual(transport.status.state, "open");
   });
 
   it("takes a connection as lost when it hears nothing, on the client", async function () {

@@ -108,6 +108,7 @@ export class PlainClient {
     this.closedWith = null;
     const hello = { type: "hello", protocol: PROTOCOL, code: this.code, classes: this.classes, client: this.client };
     if (this.token !== null) hello.token = this.token;
+    if (this.database !== undefined) hello.database = this.database; // the server's database, as welcome named it
     if (this.subscriptions.size > 0 || this.saved.size > 0) hello.resume = this.resumeState();
     send(hello);
   }
@@ -255,6 +256,7 @@ export class PlainClient {
         this.session = message.session;
         this.connection = message.connection; // its connection object (presence.md)
         this.methods = message.methods;
+        this.database = message.database;
         this.lastCommit = Math.max(this.lastCommit, message.commit);
         for (const [sub, subscription] of this.subscriptions) {
           subscription.answered = false;

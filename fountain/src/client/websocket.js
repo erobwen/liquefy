@@ -16,6 +16,7 @@ export function connectWebSocket(store, url, {
   maxDelay = 10000,
   heartbeat = 15000, // how often the client pings (protocol T3)
   timeout = 2 * heartbeat, // how long it waits to hear anything before it takes the connection as lost
+  connectTimeout = 10000, // how long an attempt to connect may take before it is given up, and tried again
 } = {}) {
   if (typeof(WebSocket) !== "function") throw new Error("connectWebSocket() needs a WebSocket: this environment has none; give one as { WebSocket }.");
   const status = store.world.observable({ state: "connecting", attempts: 0, closedWith: null });
@@ -23,6 +24,7 @@ export function connectWebSocket(store, url, {
   let stopped = false;
   let retry = null;
   let beat = null;
+  let opening = null;
   let heard = 0;
 
   function open() {
@@ -30,8 +32,13 @@ export function connectWebSocket(store, url, {
     status.state = "connecting";
     const current = new WebSocket(url);
     socket = current;
+    // An attempt can hang, neither opening nor closing: one made while the server restarts did,
+    // every time, with Node's WebSocket (2026-12-06). Nothing else would end it.
+    opening = setTimeout(() => lost(current), connectTimeout);
     current.onopen = () => {
       if (socket !== current) return;
+      clearTimeout(opening);
+      opening = null;
       status.state = "open";
       status.attempts = 0;
       heard = Date.now();
@@ -58,6 +65,8 @@ export function connectWebSocket(store, url, {
     socket = null;
     clearInterval(beat);
     beat = null;
+    clearTimeout(opening);
+    opening = null;
     try {
       current.close();
     } catch (error) {

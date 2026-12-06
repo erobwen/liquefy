@@ -79,6 +79,7 @@ The client opens the connection and sends:
   "classes": "sha256 of the registered class names and versions",
   "client": "k3f9...",
   "token": "session token, if the client has one",
+  "database": "the server's database, as an earlier welcome named it",
   "resume": { ... }
 }
 ```
@@ -88,6 +89,7 @@ The client opens the connection and sends:
 - `classes`: a digest of the registered class names and versions (data model C1, C5), so that the server can tell cheaply whether the client's classes match its own. The session's class is not part of it (section 4.3).
 - `client`: the client identity.
 - `token`: a session token from an earlier sign-in, if the client has one.
+- `database`: the identity of the server's database, from the last `welcome` the client had, if it had one.
 - `resume`: present when the client is reconnecting (section 11).
 
 ## 4.2 Welcome, reload, refused
@@ -97,10 +99,10 @@ The server answers with exactly one of:
 - **`welcome`**: the connection is open.
 
   ```json
-  { "type": "welcome", "commit": 18240, "session": "v81", "methods": ["signIn", "signOut", "publish"] }
+  { "type": "welcome", "database": "9c41e0b27d5a83f6c2e1d4a0", "commit": 18240, "session": "v81", "methods": ["signIn", "signOut", "publish"] }
   ```
 
-  `commit` is the server's latest commit. `session` is the identity of the session object. `methods` are the names of the session's remote methods (section 9).
+  `database` is the identity of the server's database (L3). `commit` is the server's latest commit. `session` is the identity of the session object. `methods` are the names of the session's remote methods (section 9).
 
 - **`reload`**: the client's code is too old, or its classes do not match. The client should reload, and reconnect with new code (whitepaper section 8.6). The server closes the connection.
 
@@ -108,10 +110,15 @@ The server answers with exactly one of:
   { "type": "reload", "reason": "classes" }
   ```
 
+  With reason `database`, the server's database is not the one the client knew (L3), and the message carries `database`, the identity of the server's.
+
 - **`refused`**: the token is invalid, the client is over a limit, or the server is shutting down. The server closes the connection.
 
 **L1. Nothing before welcome.** The client sends nothing but `hello` until it has received `welcome`. The server sends nothing but the answer to `hello` before `welcome`.
 *Maintained by:* both stores. *Verified:* the simulator, with a protocol checker on every channel.
+
+**L3. A client of another database starts over.** Commit numbers and identities belong to a database. One restored from a backup has an earlier commit, and hands out again the commit numbers and identities that the database went on to hand out after the copy, to other objects. A client that resumed with what it had would keep records the server takes to be current, and send writes to objects that are now others. So each database has an identity, which a backup takes anew when it is opened (Aquifer's `db.backup(path)`), and `welcome` names it. A client that names another in `hello`, or resumes from a commit later than the server's latest, is answered `reload` with reason `database`. The client drops its subscriptions, its pending transactions and its commit, and connects again as new.
+*Maintained by:* the server's `hello`; the client store's `saveState` after such a reload. *Verified by:* `codeVersions.test.js`, with a database on LMDB restored from a backup made while it ran. A copy of a stopped database's files keeps its identity: then only the commit tells, and a client that had not passed the copy's commit resumes.
 
 ## 4.3 The session
 

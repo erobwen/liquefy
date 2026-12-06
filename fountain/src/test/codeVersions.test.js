@@ -3,6 +3,10 @@ import { Synchronized, synchronized, registerClasses, model } from "@liquefy/dee
 import { Session, Presence } from "../index.js";
 import { createClientStore } from "../client/store.js";
 import { server, link, pump, cut } from "./harness.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LmdbStore } from "@liquefy/aquifer/src/store/LmdbStore.js";
 
 // The server's classes. A note is at version 1: version 0 kept its text as `body`.
 class Shelf extends Synchronized {
@@ -211,5 +215,66 @@ describe("code versions", function () {
     assert.equal(model.identityOf(made) !== undefined, true);
     assert.deepEqual(texts(after.session.home), ["first", "second", "from old code"]);
     converged(world, { store: after, channel: after.channel });
+  });
+
+  it("tells a client to start over when the database is restored from a backup", async function () {
+    const directory = mkdtempSync(join(tmpdir(), "fountain-restore-"));
+    try {
+      const live = new LmdbStore(join(directory, "db"), { noSync: true });
+      const world = server({ store: live, Session: VersionSession, selectors, code: "1" });
+      stocked(world);
+      const reloads = [];
+      const before = await member(world, { onReload: (store) => reloads.push(store.saveState({ page: "shelf" })) });
+      assert.equal(before.store.database, world.well.db.identity, "welcome names the database");
+      await world.well.db.backup(join(directory, "backup"));
+      // Written after the backup: lost with the restore.
+      before.shelf.notes[0].text = "after the backup";
+      pump([before.channel]);
+      assert.deepEqual(before.store.pending, []);
+      const kept = before.store.saveState(); // as a reload before the restore would have kept it
+      cut(before.channel);
+      world.fountain.close();
+      world.well.close();
+      await live.close();
+
+      // The database is restored from the backup, and the server started on it.
+      const copy = new LmdbStore(join(directory, "backup"), { noSync: true });
+      const restored = server({ store: copy, Session: VersionSession, selectors, code: "1" });
+      assert.notEqual(restored.well.db.identity, world.well.db.identity);
+      before.channel = link(restored, before.store);
+      pump([before.channel]);
+      assert.deepEqual(before.store.closedWith, { type: "reload", reason: "database", database: restored.well.db.identity });
+      assert.equal(restored.fountain.connections.size, 0);
+      // What it saves for the reload names nothing of the database it knew.
+      assert.equal(reloads.length, 1);
+      assert.deepEqual([reloads[0].subscriptions, reloads[0].pending, reloads[0].lastCommit, reloads[0].local], [[], [], 0, { page: "shelf" }]);
+      assert.equal(reloads[0].database, restored.well.db.identity);
+
+      // A state saved before it knew of databases, ahead of the restored one's commits, is told the same.
+      const old = clientStore({ code: "1", recover: { ...kept, database: undefined } });
+      pump([link(restored, old)]);
+      assert.equal(old.closedWith && old.closedWith.reason, "database");
+
+      // Reloaded, it starts over: signed in by its token, which the backup has, it subscribes again.
+      // The restored database is read from disk as it is asked for, so the selection arrives gradually.
+      const after = clientStore({ code: "1", recover: reloads[0] });
+      const channel = link(restored, after);
+      pump([channel]);
+      assert.equal(after.closedWith, null);
+      let arrived = false;
+      after.subscribe(after.session.home, "notes", () => { arrived = true; });
+      for (let turn = 0; !arrived && turn < 200; turn++) {
+        pump([channel]);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      assert.ok(arrived, "the subscription's action ran");
+      assert.deepEqual(texts(after.session.home), ["first", "second"]);
+      converged(restored, { store: after, channel });
+      restored.fountain.close();
+      restored.well.close();
+      await copy.close();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

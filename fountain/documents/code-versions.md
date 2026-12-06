@@ -41,6 +41,8 @@ Where the state is kept, and how the page is reloaded, is the application's. The
 **V2. A deploy tells the clients that are connected.** `fountain.setCode(code)` makes `code` the version clients must state. Every open connection whose client stated another version is sent `reload`, with reason `code`, and closed. Its subscriptions end and its presence ends, as with any closing. The client store calls its `onReload(store)`.
 *Verified by:* a test that deploys while a client is connected, and connects clients of the old code and the new.
 
+A client of a database other than the one it knew, such as one restored from a backup, is also told to reload at `hello`, with reason `database` (protocol L3). Then `saveState` keeps the client identity, the token and `local`, and no subscriptions, transactions or commit, which name objects of the database it knew. Ids the application keeps in `local` may name other objects in this one.
+
 A deploy that changes the server's code restarts the server. Its clients lose their connections, reconnect, and are told at `hello` (V1).
 
 ---

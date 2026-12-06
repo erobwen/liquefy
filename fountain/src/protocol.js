@@ -219,6 +219,15 @@ export class ServerConnection {
     if (message.protocol !== PROTOCOL) return refuse("refused", "protocol");
     if (fountain.code !== null && message.code !== fountain.code) return refuse("reload", "code");
     if (message.classes !== classesDigest() && !classesCompatible(message.classes)) return refuse("reload", "classes");
+    // A client that knew another database, or this one at a commit it has not reached, would
+    // resume with commit numbers and ids that mean other things here: a database restored from
+    // a backup hands them out again. It starts over, as a reload does (protocol section 4.2).
+    const database = fountain.well.db.identity;
+    const ahead = message.resume && typeof(message.resume.commit) === "number" && message.resume.commit > fountain.well.lastCommit;
+    if ((typeof(message.database) === "string" && message.database !== database) || ahead) {
+      this.send({ type: "reload", reason: "database", database });
+      return this.close();
+    }
     let session;
     if (message.token !== undefined && message.token !== null) {
       session = fountain.sessionForToken(message.token);
@@ -234,7 +243,7 @@ export class ServerConnection {
     // What changes of the locks on what the client holds (whitepaper 3.12).
     fountain.onLocks(this.view, (locks) => { if (this.phase === "open") this.send(locks); });
     this.lastCommit = fountain.well.lastCommit;
-    this.send({ type: "welcome", commit: this.lastCommit, session: model.identityOf(session), connection: model.identityOf(this.view.connection), methods: fountain.remoteMethods(session.constructor) });
+    this.send({ type: "welcome", database, commit: this.lastCommit, session: model.identityOf(session), connection: model.identityOf(this.view.connection), methods: fountain.remoteMethods(session.constructor) });
     fountain.takeDeliveries(this.view); // the session, in a volatile message (protocol section 4.3)
     if (message.resume) this.resume(message.resume);
   }

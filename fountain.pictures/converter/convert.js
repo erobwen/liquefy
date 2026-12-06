@@ -10,7 +10,7 @@
  * it take at least that long, as a real converter on a large file does.
  */
 
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { readImage, writeImage, operate, FORMATS, OPERATIONS, ImageError } from "./images.js";
 
@@ -45,6 +45,11 @@ const wait = Math.max(0, Number(options.delay) - (Date.now() - started));
 setTimeout(() => {
   mkdirSync(output, { recursive: true });
   const file = options.name + "." + format;
-  writeFileSync(join(output, file), bytes);
+  // Written aside and renamed into place: a file under the result's name is whole, also when two
+  // conversions write the same one, as an old one still running and a new one in a directory
+  // claimed again do.
+  const aside = join(output, "." + file + "." + process.pid + ".tmp");
+  writeFileSync(aside, bytes);
+  renameSync(aside, join(output, file));
   process.stdout.write(JSON.stringify({ file, width: result.width, height: result.height, bytes: bytes.length }) + "\n");
 }, wait);

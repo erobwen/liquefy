@@ -44,7 +44,9 @@ between batches, to watch them work.
 ## How it is made
 
 - `shared/classes.js` - the model, the same on both sides: a library, pictures and conversions
-  (both nodes, each owning a work directory), thumbnails, and the counts every client shows. And
+  (both nodes, each owning a work directory: a picture's with a fresh name, a conversion's named
+  for what it is, `ppm-gray` inside its source's, claimed with Deepwell's `files.claim`, so that a
+  node has one conversion of each kind), thumbnails, and the counts every client shows. And
   the selectors: the library (its counts, its import and its verification, not its pictures), a
   page of pictures with their jobs and thumbnails, and one node with everything converted from it.
 - `server.js` - the session's methods, each answered at once (import, verify, browse, search,

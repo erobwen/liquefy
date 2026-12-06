@@ -158,6 +158,13 @@ describe("the picture library", function () {
     assert.equal(conversion.file, "result.ppm");
     assert.equal(conversion.width, picture.width);
 
+    // Its directory is named for what it is, inside the picture's, and a second conversion of the
+    // same kind is not made: the one there is converted already.
+    const pictureDirectory = server.files.pathOf(serverNamed("lantern-00002").work);
+    assert.equal(server.files.pathOf(serverNamed("lantern-00002").conversions[0].work), join(pictureDirectory, "ppm-gray"));
+    assert.equal(await client.store.session.convert("ppm", "gray", picture), 0);
+    assert.equal(picture.conversions.length, 1);
+
     // A conversion of a conversion: its directory is inside its source's.
     assert.equal(await client.store.session.convert("bmp", "half", conversion), 1);
     const second = conversion.conversions[0];
@@ -167,6 +174,28 @@ describe("the picture library", function () {
     const secondDirectory = server.files.pathOf(serverPicture.conversions[0].conversions[0].work);
     assert.ok(secondDirectory.startsWith(server.files.pathOf(serverPicture.conversions[0].work)));
     assert.ok(existsSync(join(secondDirectory, "result.bmp")));
+    node.release();
+  });
+
+  it("gives a conversion made again the directory of the one removed, and converts it anew", async function () {
+    const picture = named("orchard-00004");
+    const node = client.store.subscribe(picture, "node");
+    await client.store.session.convert("pgm", "invert", picture);
+    const first = picture.conversions[0];
+    await until(() => first.job && first.job.state === "done", "the conversion");
+    const directory = server.files.pathOf(serverNamed("orchard-00004").conversions[0].work);
+    assert.equal(await client.store.session.remove(first), 1);
+    // Made again before the collector has reclaimed the first: the same directory, with its result.
+    assert.equal(await client.store.session.convert("pgm", "invert", picture), 1);
+    const second = picture.conversions[0];
+    assert.notEqual(second, first);
+    assert.equal(second.file, null, "what is in the directory counts for nothing until it is converted");
+    await until(() => second.job && second.job.state === "done", "the conversion made again");
+    assert.equal(server.files.pathOf(serverNamed("orchard-00004").conversions[0].work), directory);
+    // Once the first is reclaimed, the directory stays: the second has it.
+    await server.work.settled();
+    assert.ok(existsSync(join(directory, "result.pgm")));
+    assert.deepEqual(readdirSync(directory).filter((name) => name.endsWith(".tmp")), [], "nothing left written aside");
     node.release();
   });
 

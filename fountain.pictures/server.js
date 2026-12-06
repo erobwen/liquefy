@@ -91,12 +91,23 @@ function pathSource(root, tags, prefix) {
   return { index: smallest === null ? root.pictures : smallest.pictures, filter };
 }
 
-/** Makes a conversion of a node, at once, and queues the job that fills it in. */
+/** A node's conversion to a format, with an operation, if it has one: it has one of each at most. */
+function conversionOf(node, format, operation) {
+  return [...node.conversions].find((each) => each.format === format && each.operation === operation);
+}
+
+/**
+ * Makes a conversion of a node, at once, and queues the job that fills it in. Its directory is
+ * named for what it is, "ppm-gray" inside its source's, and claimed (Deepwell's files.claim): a
+ * conversion removed and made again, while its directory is not yet deleted, has the same one,
+ * with what is in it. What is there counts for nothing until the job has written the result's
+ * name into the conversion, and the job writes over it.
+ */
 function makeConversion(fountain, node, format, operation) {
   const { files } = contexts.get(fountain);
   const library = fountain.well.root.library;
   const conversion = new Conversion(node, format, operation);
-  conversion.work = files.inside(node.work, format + "-" + operation);
+  conversion.work = files.claim(node.work, format + "-" + operation);
   node.conversions.push(conversion);
   conversion.job = fountain.enqueue(new Job("convert", { target: conversion }));
   library.stats.queued++;
@@ -126,20 +137,26 @@ function settleBatch(fountain, batch) {
 
 /** A batch's part in one original: the conversion it expects of it is made, or found there. */
 function expectConversion(fountain, batch, picture) {
-  let conversion = [...picture.conversions].find((each) => each.format === batch.format && each.operation === batch.operation);
+  let conversion = conversionOf(picture, batch.format, batch.operation);
   batch.total++;
   if (conversion === undefined) {
     conversion = makeConversion(fountain, picture, batch.format, batch.operation);
     conversion.madeBy = batch;
     batch.made++;
-  } else if (!busy(conversion) && conversion.file === null) {
-    // It failed, or was cancelled: it is tried again.
-    conversion.job = fountain.enqueue(new Job("convert", { target: conversion }));
-    fountain.well.root.library.stats.queued++;
+  } else {
+    retryConversion(fountain, conversion);
   }
   if (!conversion.batches) conversion.batches = synchronized([]); // one from before there were batches
   if (batch.conversions.add(conversion)) conversion.batches.push(batch);
   if (busy(conversion)) batch.pending++;
+}
+
+/** A conversion that failed, or was cancelled, is tried again. False if it is converting, or converted. */
+function retryConversion(fountain, conversion) {
+  if (busy(conversion) || conversion.file !== null) return false;
+  conversion.job = fountain.enqueue(new Job("convert", { target: conversion }));
+  fountain.well.root.library.stats.queued++;
+  return true;
 }
 
 /** A conversion that is removed is missing from the batches that expected it, which hold it no more. */
@@ -428,7 +445,11 @@ class PicturesSession extends Session {
     return this.fountain.query(this, this.fountain.well.root.picturesByName, range, { maxLimit: PAGE_SIZE });
   }
 
-  /** Converts each node to a format, with an operation: a new conversion under it, at once, and a job that fills it in. */
+  /**
+   * Converts each node to a format, with an operation: a new conversion under it, at once, and a
+   * job that fills it in. A node has one conversion of each kind, in a directory named for it: one
+   * that is there is not made again, and is tried again if it failed. How many were queued.
+   */
   convert(format, operation, ...nodes) {
     signedInOnly(this);
     if (!FORMATS.includes(format)) throw new RemoteError("No format \"" + format + "\".");
@@ -438,7 +459,9 @@ class PicturesSession extends Session {
       // A conversion is converted further once its own result is there.
       if (node instanceof Conversion && node.file === null) continue;
       if (!(node instanceof Picture) && !(node instanceof Conversion)) continue;
-      makeConversion(this.fountain, node, format, operation);
+      const existing = conversionOf(node, format, operation);
+      if (existing !== undefined && !retryConversion(this.fountain, existing)) continue;
+      if (existing === undefined) makeConversion(this.fountain, node, format, operation);
       queued++;
     }
     return queued;

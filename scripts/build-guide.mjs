@@ -2,7 +2,8 @@
 // landing page, which it copies too, so that the guide can be looked at without building the
 // demos:
 //
-//   npm run build:guide        then open site/index.html, or site/guide/index.html
+//   npm run build:guide        into site/
+//   npm start                  the same, served at http://localhost:5180, and built again on changes
 //
 // build-site.mjs runs it as part of the site. The documents stay where they are, in markdown,
 // beside the code they describe; this makes pages of those listed below, in that order, with

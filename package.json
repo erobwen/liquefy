@@ -32,6 +32,7 @@
     "fountain.pictures"
   ],
   "scripts": {
+    "start": "node scripts/serve-site.mjs",
     "test": "npm test --workspaces --if-present",
     "build": "npm run build -w @liquefy/causality -w @liquefy/cascade.reactive",
     "demo": "npm start -w @liquefy/cascade-demo",

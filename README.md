@@ -155,6 +155,7 @@ the root, links every package to the others:
 ```console
 npm install
 npm test                  # every package's tests
+npm start                 # the landing page and the guide, at http://localhost:5180, rebuilt as you edit
 npm run demo              # the Cascade demo, at http://localhost:5173
 npm run fountain:demo      # the full stack's demo, at http://localhost:5190
 npm run build:guide       # the landing page and the guide, into site/

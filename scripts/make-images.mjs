@@ -1,0 +1,270 @@
+// Makes the logos of Liquefy and its parts, and the illustrations of the landing page, into
+// landing/images/:
+//
+//   node scripts/make-images.mjs
+//
+// One family, after Cascade's: a thick ring with a coral glyph that breaks out of it, and wide
+// letters of even strokes. Each part has a ring of its own color, from deep (Aquifer, under
+// ground) to light (Cascade, on the screen), and a glyph that says what it does to the data:
+//
+//   Aquifer   water, under ground                 stores
+//   Deepwell  a shaft, and what is drawn up it    lifts it up as objects
+//   Fountain  a jet, that falls on every side     serves it to every client
+//   Cascade   forward (Cascade's own)             renders it, step by step
+//
+// Liquefy's mark is a drop, its ring running through all four colors, with a shine.
+//
+// The letters are drawn here, as strokes, so that the logos depend on no font.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const out = join(dirname(fileURLToPath(import.meta.url)), "..", "landing", "images");
+mkdirSync(out, { recursive: true });
+
+export const colors = {
+  aquifer: "#8b93ff",
+  deepwell: "#5fd4c4",
+  fountain: "#7ee0f0",
+  cascade: "#95d8f8",
+  coral: "#ff9595",
+  ink: "#02141c", // the outline that cuts a glyph out of its ring
+};
+
+/*------------------------------------------------------------------
+ *  Icons, in a box of 100
+ *-----------------------------------------------------------------*/
+
+const RING = 31;
+const STROKE = 10.5;
+const CUT = 3.2;
+
+/** A glyph cut out of what is under it: drawn in ink, wider, then in coral. */
+function glyph(d, { color = colors.coral, cap = "round" } = {}) {
+  const common = `fill="none" stroke-linecap="${cap}" stroke-linejoin="round" d="${d}"`;
+  return `<path ${common} stroke="${colors.ink}" stroke-width="${STROKE + 2 * CUT}"/>` +
+    `<path ${common} stroke="${color}" stroke-width="${STROKE}"/>`;
+}
+
+function ring(color) {
+  return `<circle cx="50" cy="50" r="${RING}" fill="none" stroke="${color}" stroke-width="${STROKE}"/>`;
+}
+
+/** A sine-like wave across the box, at height y. */
+function wave(y, amplitude, x0 = 4, x1 = 96, periods = 1.5) {
+  const steps = Math.round(periods * 2);
+  const w = (x1 - x0) / steps;
+  let d = `M${x0},${y}`;
+  for (let i = 0; i < steps; i++) {
+    const up = i % 2 === 0 ? -1 : 1;
+    d += ` q${w / 2},${up * amplitude * 2} ${w},0`;
+  }
+  return d;
+}
+
+const icons = {
+  aquifer: () => ring(colors.aquifer) + glyph(wave(54, 4.5, 4, 96, 2)),
+  deepwell: () => ring(colors.deepwell) + glyph("M50,97 L50,28") + glyph("M33,44 L50,27 L67,44"),
+  // The water falls behind the ring, the jet rises in front of it.
+  fountain: () => glyph("M50,30 C50,18 14,22 8,84 M50,30 C50,18 86,22 92,84") + ring(colors.fountain) + glyph("M50,96 L50,30"),
+  cascade: () => ring(colors.cascade) + glyph("M30,13 L66,50 L30,87"),
+  liquefy: () => {
+    // A drop: its ring runs from Aquifer's color, at the bottom, to Cascade's, at the top.
+    const drop = "M50,10 C50,10 20,44 20,62 A30,30 0 0 0 80,62 C80,44 50,10 50,10 Z";
+    return `<defs><linearGradient id="liquefy-drop" x1="0" y1="1" x2="0" y2="0">` +
+      `<stop offset="0" stop-color="${colors.aquifer}"/><stop offset="0.35" stop-color="${colors.deepwell}"/>` +
+      `<stop offset="0.65" stop-color="${colors.fountain}"/><stop offset="1" stop-color="${colors.cascade}"/></linearGradient></defs>` +
+      `<path d="${drop}" fill="none" stroke="url(#liquefy-drop)" stroke-width="${STROKE}" stroke-linejoin="round"/>` +
+      glyph("M36,58 C36,70 42,76 50,78");
+  },
+};
+
+/*------------------------------------------------------------------
+ *  Letters: centerlines in a box 10 high, stroked
+ *-----------------------------------------------------------------*/
+
+const H = 10;
+const S = 2.1; // stroke
+const t = S / 2;
+const y0 = t, y1 = H - t, ym = H / 2;
+const R = (y1 - y0) / 2; // the round of C, D, O and U: a half circle
+const r = (ym - y0) / 2 + t / 2; // the round of the bowls of P, R and S
+
+/** Each letter: its width, and its centerlines. */
+const letters = {
+  A: (w = 12.5) => [w, `M${t},${y1} L${w / 2},${y0} L${w - t},${y1} M${w / 2 - (w / 2 - t) * 0.6},${y0 + (y1 - y0) * 0.6} L${w / 2 + (w / 2 - t) * 0.6},${y0 + (y1 - y0) * 0.6}`],
+  C: (w = 12) => [w, `M${w - t},${y0} L${t + R},${y0} A${R},${R} 0 0 0 ${t + R},${y1} L${w - t},${y1}`],
+  D: (w = 12) => [w, `M${t},${y0} L${w - t - R},${y0} A${R},${R} 0 0 1 ${w - t - R},${y1} L${t},${y1} Z`],
+  E: (w = 10.5) => [w, `M${w - t},${y0} L${t},${y0} L${t},${y1} L${w - t},${y1} M${t},${ym} L${w - t - 1.2},${ym}`],
+  F: (w = 10.5) => [w, `M${w - t},${y0} L${t},${y0} L${t},${y1} M${t},${ym} L${w - t - 1.2},${ym}`],
+  I: () => [S, `M${t},${y0} L${t},${y1}`],
+  L: (w = 10) => [w, `M${t},${y0} L${t},${y1} L${w - t},${y1}`],
+  N: (w = 12) => [w, `M${t},${y1} L${t},${y0} L${w - t},${y1} L${w - t},${y0}`],
+  O: (w = 13) => [w, `M${t + R},${y0} L${w - t - R},${y0} A${R},${R} 0 0 1 ${w - t - R},${y1} L${t + R},${y1} A${R},${R} 0 0 1 ${t + R},${y0} Z`],
+  P: (w = 11) => [w, `M${t},${y1} L${t},${y0} L${w - t - r},${y0} A${r},${r} 0 0 1 ${w - t - r},${ym + t / 2} L${t},${ym + t / 2}`],
+  Q: (w = 13) => [w, letters.O(w)[1] + ` M${w - t - R * 0.55},${y1 - R * 0.55} L${w + 0.6},${y1 + 0.9}`],
+  R: (w = 11) => [w, letters.P(w)[1] + ` M${w - t - r - 0.6},${ym + t / 2} L${w - t},${y1}`],
+  S: (w = 11) => [w, `M${w - t},${y0} L${t + r},${y0} A${r},${r} 0 0 0 ${t + r},${ym} L${w - t - r},${ym} A${r},${r} 0 0 1 ${w - t - r},${y1} L${t},${y1}`],
+  T: (w = 11) => [w, `M${t},${y0} L${w - t},${y0} M${w / 2},${y0} L${w / 2},${y1}`],
+  U: (w = 12) => [w, `M${t},${y0} L${t},${y1 - R} A${R},${R} 0 0 0 ${t + R},${y1} L${w - t - R},${y1} A${R},${R} 0 0 0 ${w - t},${y1 - R} L${w - t},${y0}`],
+  W: (w = 16) => [w, `M${t},${y0} L${w * 0.27},${y1} L${w / 2},${y0 + 1.5} L${w * 0.73},${y1} L${w - t},${y0}`],
+  Y: (w = 12) => [w, `M${t},${y0} L${w / 2},${ym} L${w - t},${y0} M${w / 2},${ym} L${w / 2},${y1}`],
+};
+
+/** A word: its width, and its paths, from x. Letters are spaced as Cascade's are, widely. */
+function word(text, x = 0, gap = 6.5) {
+  let d = "";
+  for (const char of text) {
+    const [w, path] = letters[char]();
+    d += `<path transform="translate(${x.toFixed(2)},0)" d="${path}"/>`;
+    x += w + gap;
+  }
+  return { width: x - gap, d };
+}
+
+/*------------------------------------------------------------------
+ *  Files
+ *-----------------------------------------------------------------*/
+
+function svg(width, height, body, title) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="${title}"><title>${title}</title>${body}</svg>\n`;
+}
+
+const names = { liquefy: "Liquefy", aquifer: "Aquifer", deepwell: "Deepwell", fountain: "Fountain", cascade: "Cascade" };
+
+for (const [key, name] of Object.entries(names)) {
+  writeFileSync(join(out, `${key}-icon.svg`), svg(100, 100, icons[key](), name));
+  // The lockup: the icon, then the name, in the ring's color (Liquefy's in Cascade's).
+  const scale = 4.2; // letters 42 high beside an icon of 100
+  const text = word(name.toUpperCase());
+  const color = key === "liquefy" ? colors.cascade : colors[key];
+  const width = Math.ceil(100 + 28 + text.width * scale + 8);
+  const body = icons[key]() +
+    `<g transform="translate(128,29) scale(${scale})" fill="none" stroke="${color}" stroke-width="${S}" stroke-linejoin="round" stroke-linecap="butt">${text.d}</g>`;
+  writeFileSync(join(out, `${key}-logo.svg`), svg(width, 100, body, name));
+}
+
+
+/*------------------------------------------------------------------
+ *  Illustrations: on a dark card of their own, so that they read on any page
+ *-----------------------------------------------------------------*/
+
+const FONT = `font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"`;
+const MONO = `font-family="ui-monospace, 'Cascadia Code', Consolas, monospace"`;
+const TEXT = "#e6eef6";
+const SOFT = "#a9bccf";
+const CARD = "#1c2a38";
+
+function escape(text) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function icon(key, x, y, size) {
+  return `<g transform="translate(${x},${y}) scale(${size / 100})">${icons[key]()}</g>`;
+}
+
+function text(x, y, content, { size = 16, color = SOFT, weight = 400, anchor = "start", font = FONT, extra = "" } = {}) {
+  return `<text x="${x}" y="${y}" ${font} font-size="${size}" font-weight="${weight}" fill="${color}" text-anchor="${anchor}" ${extra}>${escape(content)}</text>`;
+}
+
+function illustration(width, height, title, description, body) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-labelledby="title description">` +
+    `<title id="title">${escape(title)}</title><desc id="description">${escape(description)}</desc>` +
+    `<rect width="${width}" height="${height}" rx="18" fill="${CARD}"/>${body}</svg>\n`;
+}
+
+function arrowHead(x, y, direction, color, size = 14) {
+  const d = direction === "up" ? `M${x - size},${y + size} L${x},${y} L${x + size},${y + size}`
+    : direction === "down" ? `M${x - size},${y - size} L${x},${y} L${x + size},${y - size}`
+    : direction === "right" ? `M${x - size},${y - size} L${x},${y} L${x - size},${y + size}`
+    : `M${x + size},${y - size} L${x},${y} L${x + size},${y + size}`;
+  return `<path d="${d}" fill="none" stroke="${color}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>`;
+}
+
+/** The water cycle: the four layers, objects rising piece by piece, writes falling back. */
+function waterCycle() {
+  const layers = [
+    ["cascade", "Cascade", "in the browser", ["Renders the objects a client holds, and changes only what changed.", "Each object says whether it has arrived, is saved, or is worked on."]],
+    ["fountain", "Fountain", "on the server", ["Each client is sent what its subscriptions select, and every change", "to it as it is made. Users, sessions, and who may read and write what."]],
+    ["deepwell", "Deepwell", "objects", ["Your own classes, persistent: loaded as they are read, and let go", "when nothing holds them. Indexed, migrated lazily, changed in transactions."]],
+    ["aquifer", "Aquifer", "on disk", ["Records on LMDB, in transactions. Nothing is ever deleted: what can", "no longer be reached is collected in the background, files and all."]],
+  ];
+  const x = 30, w = 690, h = 118, gap = 16, top = 30;
+  let body = "";
+  layers.forEach(([key, name, where, lines], i) => {
+    const y = top + i * (h + gap);
+    const color = colors[key];
+    body += `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${color}" fill-opacity="0.08" stroke="${color}" stroke-opacity="0.45" stroke-width="1.5"/>`;
+    body += icon(key, x + 22, y + 19, 80);
+    body += text(x + 128, y + 44, name, { size: 24, weight: 700, color });
+    body += text(x + w - 22, y + 44, where.toUpperCase(), { size: 13, weight: 600, extra: `letter-spacing="2"`, anchor: "end" });
+    body += text(x + 128, y + 74, lines[0], { size: 15.5 });
+    body += text(x + 128, y + 97, lines[1], { size: 15.5 });
+  });
+  const bottom = top + 4 * h + 3 * gap;
+  // Reads rise, through every color; writes fall back, in coral.
+  body += `<defs><linearGradient id="rise" gradientUnits="userSpaceOnUse" x1="0" y1="${bottom}" x2="0" y2="${top}"><stop offset="0" stop-color="${colors.aquifer}"/><stop offset="0.4" stop-color="${colors.deepwell}"/><stop offset="0.7" stop-color="${colors.fountain}"/><stop offset="1" stop-color="${colors.cascade}"/></linearGradient></defs>`;
+  const up = 790, down = 890;
+  body += `<path d="M${up},${bottom - 6} L${up},${top + 6}" stroke="url(#rise)" stroke-width="8" stroke-linecap="round"/>` + arrowHead(up, top + 4, "up", colors.cascade, 16);
+  body += `<path d="M${down},${top + 6} L${down},${bottom - 6}" stroke="${colors.coral}" stroke-width="8" stroke-linecap="round"/>` + arrowHead(down, bottom - 4, "down", colors.coral, 16);
+  const middle = (top + bottom) / 2;
+  body += text(up + 26, middle, "Objects rise, piece by piece, as they are asked for", { size: 15, color: TEXT, anchor: "middle", extra: `transform="rotate(-90 ${up + 26} ${middle})"` });
+  body += text(down - 26, middle, "Writes fall back, as small transactions", { size: 15, color: TEXT, anchor: "middle", extra: `transform="rotate(90 ${down - 26} ${middle})"` });
+  return illustration(960, bottom + 30, "The water cycle: the four parts of Liquefy",
+    "Four layers, from the screen down to the disk. Cascade, in the browser, renders the objects a client holds. Fountain, on the server, sends each client what its subscriptions select, and every change to it. Deepwell makes the application's own classes persistent, loading objects as they are read. Aquifer stores records on LMDB and collects what can no longer be reached. Objects rise through the layers piece by piece, as they are asked for; writes fall back as small transactions.",
+    body);
+}
+
+/** Objects, not endpoints: the usual round trip, and the shared objects that replace it. */
+function objectsNotEndpoints() {
+  let body = "";
+  // The usual way: down through the layers of an API, and back up through as many.
+  const lx = 40;
+  body += text(lx, 50, "The usual way", { size: 22, weight: 700, color: TEXT });
+  const down = ["component state", "fetch(\"/api/albums/7\")", "route and controller", "query, through the ORM", "the database"];
+  const back = ["serialize to JSON", "parse, cache, invalidate", "set state, render again"];
+  const box = (x, y, label, mono = false) => `<rect x="${x}" y="${y}" width="190" height="40" rx="8" fill="#253546" stroke="#3a5068"/>` +
+    text(x + 95, y + 26, label, { size: mono ? 13 : 14.5, color: TEXT, anchor: "middle", font: mono ? MONO : FONT });
+  down.forEach((label, i) => {
+    const y = 76 + i * 62;
+    body += box(lx, y, label, i === 1);
+    if (i < down.length - 1) body += `<path d="M${lx + 95},${y + 42} L${lx + 95},${y + 58}" stroke="${SOFT}" stroke-width="2.5"/>` + arrowHead(lx + 95, y + 60, "down", SOFT, 6);
+  });
+  back.forEach((label, i) => {
+    const y = 76 + 62 + (back.length - 1 - i) * 62 + 31;
+    body += box(lx + 230, y, label);
+    if (i < back.length - 1) body += `<path d="M${lx + 325},${y - 2} L${lx + 325},${y - 18}" stroke="${SOFT}" stroke-width="2.5"/>` + arrowHead(lx + 325, y - 20, "up", SOFT, 6);
+  });
+  const lastBack = 76 + 62 + 2 * 62 + 31;
+  body += `<path d="M${lx + 192},${76 + 4 * 62 + 20} C${lx + 260},${76 + 4 * 62 + 20} ${lx + 325},${lastBack + 80} ${lx + 325},${lastBack + 44}" fill="none" stroke="${SOFT}" stroke-width="2.5"/>` + arrowHead(lx + 325, lastBack + 42, "up", SOFT, 6);
+  body += `<path d="M${lx + 325},${76 + 62 + 29} L${lx + 325},${96 + 4} L${lx + 194},${96 + 4}" fill="none" stroke="${SOFT}" stroke-width="2.5"/>` + arrowHead(lx + 194, 100, "left", SOFT, 6);
+  body += text(lx, 430, "And again for every other user who should see it,", { size: 14.5 });
+  body += text(lx, 452, "by polling, or a socket of its own.", { size: 14.5 });
+
+  // With Liquefy: the same objects, on both sides.
+  const rx = 500;
+  body += `<path d="M470,40 L470,450" stroke="#3a5068" stroke-width="1.5" stroke-dasharray="4 6"/>`;
+  body += text(rx, 50, "With Liquefy", { size: 22, weight: 700, color: colors.cascade });
+  const graph = (cx, cy, label, color) => {
+    const nodes = [[0, 0], [-46, 56], [0, 66], [46, 56]];
+    let g = nodes.slice(1).map(([nx, ny]) => `<path d="M${cx},${cy} L${cx + nx},${cy + ny}" stroke="${color}" stroke-opacity="0.6" stroke-width="3"/>`).join("");
+    g += nodes.map(([nx, ny], i) => `<circle cx="${cx + nx}" cy="${cy + ny}" r="${i === 0 ? 15 : 11}" fill="${CARD}" stroke="${color}" stroke-width="4"/>`).join("");
+    return g + text(cx, cy + 108, label, { size: 14.5, color: SOFT, anchor: "middle" });
+  };
+  body += graph(590, 110, "in the browser", colors.cascade);
+  body += graph(830, 110, "on the server", colors.deepwell);
+  body += `<path d="M640,132 L780,132" stroke="${colors.coral}" stroke-width="4" stroke-linecap="round"/>` + arrowHead(782, 132, "right", colors.coral, 9) + arrowHead(638, 132, "left", colors.coral, 9);
+  body += text(710, 116, "the same objects", { size: 14, color: TEXT, anchor: "middle" });
+  body += `<rect x="${rx}" y="268" width="420" height="58" rx="10" fill="#101a24" stroke="#3a5068"/>`;
+  body += text(rx + 22, 304, "album.title = \"Summer\";", { size: 19, color: TEXT, font: MONO });
+  body += text(rx, 364, "That is the whole round trip. It is answered at once,", { size: 15.5, color: TEXT });
+  body += text(rx, 388, "saved on the server, and seen by everyone who holds", { size: 15.5, color: TEXT });
+  body += text(rx, 412, "the album: no endpoint, no JSON, no cache, no polling.", { size: 15.5, color: TEXT });
+  return illustration(960, 480, "Objects, not endpoints",
+    "On the left, the usual way to change something: component state, a fetch to an API, a route and a controller, a query through an ORM, the database, and back through serializing to JSON, parsing, caching and invalidating, and rendering again, repeated for every other user by polling. On the right, Liquefy: the browser and the server hold the same objects, and the whole round trip is one line, album.title = \"Summer\", answered at once, saved on the server, and seen by everyone who holds the album.",
+    body);
+}
+
+writeFileSync(join(out, "the-water-cycle.svg"), waterCycle());
+writeFileSync(join(out, "objects-not-endpoints.svg"), objectsNotEndpoints());
+console.log("Logos and illustrations written to", out);

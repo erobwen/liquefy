@@ -148,6 +148,22 @@ describe("the WebSocket transport", function () {
     assert.equal(world.fountain.connections.size, 0);
   });
 
+  it("drops a socket that has more than maxBuffered bytes sent and not yet taken", async function () {
+    const world = await listening({ maxBuffered: 10000 });
+    const socket = new NodeSocket(world.url);
+    await new Promise((resolve) => socket.once("open", resolve));
+    socket.send(JSON.stringify({ type: "hello", protocol: 1, code: "1", classes: clientStore().signature(), client: "slow" }));
+    await until(() => world.fountain.connections.size === 1, "the connection");
+    socket._socket.pause(); // the client reads nothing more, and asks on: the answers pile up
+    const ping = JSON.stringify({ type: "ping" });
+    for (let round = 0; round < 200 && world.fountain.connections.size > 0; round++) {
+      for (let i = 0; i < 1000; i++) socket.send(ping);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await until(() => world.fountain.connections.size === 0, "the server to drop the socket");
+    socket.terminate();
+  });
+
   it("closes a socket that does not answer its pings (T3)", async function () {
     const world = await listening({ heartbeat: 50 });
     const socket = new NodeSocket(world.url, { autoPong: false });

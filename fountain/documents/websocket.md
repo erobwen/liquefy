@@ -27,8 +27,8 @@ Attached to an HTTP server, the server's side takes the upgrades to its path onl
 
 # 2. Rules
 
-**WS1. One socket is one connection.** Each WebSocket the server accepts is a connection of the protocol (`fountain.connect`), and each message is one protocol message, as JSON text. A message that is binary, or not JSON, is answered with `protocolError`, and the connection is closed. A message larger than `maxMessage`, a megabyte by default, closes the socket.
-*Verified by:* a test that sends text that is not JSON.
+**WS1. One socket is one connection.** Each WebSocket the server accepts is a connection of the protocol (`fountain.connect`), and each message is one protocol message, as JSON text. A message that is binary, or not JSON, is answered with `protocolError`, and the connection is closed. A message larger than `maxMessage`, a megabyte by default, closes the socket. A socket with more than `maxBuffered` bytes sent and not yet taken, 64 megabytes by default, is dropped: a client that does not read is not buffered for without end. It resumes when it connects again (WS4).
+*Verified by:* a test that sends text that is not JSON, and one with a limit of a few bytes.
 
 **WS2. Closing goes both ways.** When the socket closes, the connection closes: its subscriptions end and its presence ends. When the server closes the connection, after `reload`, `refused` or `protocolError`, the socket is closed, after what was sent before it.
 *Verified by:* the tests of a deploy and of a message that is not JSON.

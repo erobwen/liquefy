@@ -379,6 +379,9 @@ const NOT_REMOTE = new Set(["constructor", "mayCreateUsers", "maySubscribe", "si
 
 let registered = false;
 
+/** How many transactions that wrote volatile objects only are remembered, and temporary identities of what they made. */
+const VOLATILE_RECORDS = 100000;
+
 
 function isServerOnly(object) {
   return !isPart(object) && Object.getPrototypeOf(object).constructor?.serverOnly === true;
@@ -452,7 +455,7 @@ function referencesIn(value, into) {
 }
 
 export class Fountain {
-  constructor({ well, Session: SessionClass = Session, superUser, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true } = {}) {
+  constructor({ well, Session: SessionClass = Session, superUser, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true, maxSubscriptions = 1000 } = {}) {
     if (!well) throw new Error("createFountain() needs a Deepwell store: { well }.");
     if (SessionClass !== Session && !(SessionClass.prototype instanceof Session)) throw new Error("A Fountain's session class extends Session.");
     if (!registered) {
@@ -477,6 +480,7 @@ export class Fountain {
     this.tokenLifetime = tokenLifetime;
     this.now = now;
     this.code = code; // the application's code version, which clients must have (protocol section 4.1)
+    this.maxSubscriptions = maxSubscriptions; // how many subscriptions one connection may have (protocol section 6.1)
     // Gradual delivery (whitepaper 8.18, observation.md D10): when more than `threshold`
     // objects join a session at once, their records are sent `batch` at a time, in turns of
     // their own, and the rest are announced meanwhile. A client's subscription is computed
@@ -552,6 +556,10 @@ export class Fountain {
     this.writingClient = null;
     this.spliceHistory = new SpliceHistory(well.lastCommit);
     this.refused = new Map();
+    // Transactions that wrote volatile objects only, and the temporary identities of what they
+    // made, kept in memory instead of stored (O1): tx → record, and client and temp → identity.
+    this.volatileApplied = new Map();
+    this.volatileTemps = new Map();
     this.removeCheck = well.checkWrites((write) => this.checkWrite(write));
     // Queries (queries.md): computed again in the transactions that touch them, before they are stored.
     this.queries = new Queries(this);
@@ -860,21 +868,36 @@ export class Fountain {
     this.closeView(connection.view);
     // A session that no connection uses any more is made anew from its token, if one comes back.
     const state = stateOf(session);
-    if ([...state.views].every((view) => view === state.view)) {
-      for (const [hash, live] of this.liveSessions) if (live === session) this.liveSessions.delete(hash);
-      this.queries.sessionEnded(session); // its queries end with its last connection (queries.md Q8)
-    }
+    if ([...state.views].every((view) => view === state.view)) this.endConnectedSession(session);
+  }
+
+  /**
+   * Ends a session that connections made, when none uses it any more: it is forgotten, with
+   * its own view, which would otherwise be kept, with what it holds, for as long as the Fountain.
+   */
+  endConnectedSession(session) {
+    for (const [hash, live] of this.liveSessions) if (live === session) this.liveSessions.delete(hash);
+    this.queries.sessionEnded(session); // its queries end with its last connection (queries.md Q8)
+    this.closeView(stateOf(session).view);
   }
 
   /**
    * The session for a token a client presents (protocol section 4.3): the one its connections
-   * share, if it has one, or one made anew for the token's user. Null if the token is not good.
+   * share, if it has one, or one made anew for the token's user. Null if the token is not good:
+   * unknown, expired, or its user disabled, also while connections share a session made from it.
    */
   sessionForToken(token) {
-    const live = this.liveSessions.get(tokenHash(token));
-    if (live !== undefined && live.user !== null) return live;
+    const hash = tokenHash(token);
+    const live = this.liveSessions.get(hash);
+    if (live !== undefined && live.user !== null) {
+      const found = this.state.tokens.get(hash)[0];
+      if (found !== undefined && found.expires > this.now() && !found.account.user.disabled) return live;
+      this.liveSessions.delete(hash); // its connections keep it until they close; no new one joins
+    }
     const session = this.createSession();
-    return this.call(session, "resume", [token]) === true ? session : null;
+    if (this.call(session, "resume", [token]) === true) return session;
+    this.endConnectedSession(session);
+    return null;
   }
 
   /** The object with an identity, stored or volatile, or null. It may be loaded. */
@@ -903,7 +926,21 @@ export class Fountain {
 
   /** What a transaction was answered, if it was applied or refused before, or null (O1). */
   appliedTransaction(tx) {
-    return this.state.applied.get(tx)[0] || null;
+    return this.volatileApplied.get(tx) || this.state.applied.get(tx)[0] || null;
+  }
+
+  /**
+   * Records, in memory, a transaction that wrote volatile objects only: `{ tx, client, commit,
+   * created, refused }`, with the temporary identities of the presence objects it made. Nothing
+   * stored changed, and after a restart what it names is gone, so it is not stored (O1). The
+   * oldest are forgotten past a bound: a transaction is sent again soon, or not at all.
+   */
+  rememberVolatileApplied(record) {
+    this.volatileApplied.set(record.tx, { ...record, volatile: true });
+    for (const [temp, id] of Object.entries(record.created)) this.volatileTemps.set(record.client + "\u0000" + temp, id);
+    for (const table of [this.volatileApplied, this.volatileTemps]) {
+      while (table.size > VOLATILE_RECORDS) table.delete(table.keys().next().value);
+    }
   }
 
   /**
@@ -918,6 +955,8 @@ export class Fountain {
 
   /** The identity given to an object a client made, by its temporary identity, or null (W2). */
   tempIdentity(client, temp) {
+    const volatile = this.volatileTemps.get(client + "\u0000" + temp);
+    if (volatile !== undefined) return volatile;
     const entry = this.state.temps.get([client, temp])[0];
     return entry === undefined || entry.id === null ? null : entry.id;
   }
@@ -1664,7 +1703,9 @@ export class Fountain {
       if (account && account.password) await Promise.all([check(present, account.password), hash(next)]);
     } else if (name === "createUser") {
       const [fields] = args;
-      if (fields && typeof(fields) === "object") await hash(fields.password);
+      // Only for a session that may make users: the method refuses the others at once, and a
+      // hash costs the server, which an anonymous client should not be able to make it spend.
+      if (fields && typeof(fields) === "object" && session.mayCreateUsers() === true) await hash(fields.password);
     }
     return () => {
       for (const [stored, password] of checks) this.passwordChecks.get(stored)?.delete(password);

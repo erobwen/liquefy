@@ -13,7 +13,7 @@
 
 import { WebSocketServer, WebSocket } from "ws";
 
-export function serveWebSockets(fountain, { server, port, path = "/fountain", heartbeat = 30000, maxMessage = 1 << 20 } = {}) {
+export function serveWebSockets(fountain, { server, port, path = "/fountain", heartbeat = 30000, maxMessage = 1 << 20, maxBuffered = 64 << 20 } = {}) {
   if (server === undefined && port === undefined) throw new Error("serveWebSockets() takes an HTTP server to attach to, { server }, or a port, { port }.");
   // Attached to an HTTP server, it takes the upgrades to its path only, and leaves the rest to
   // whoever else listens, such as a development server's own socket.
@@ -28,8 +28,15 @@ export function serveWebSockets(fountain, { server, port, path = "/fountain", he
   sockets.on("connection", (socket) => {
     alive.set(socket, true);
     // As text: the records a commit sends to many connections are serialized once for all.
+    // A client that does not read what it is sent is not buffered for without end: past
+    // maxBuffered bytes unsent, its socket is dropped, and it resumes when it connects again.
     const connection = fountain.connect((text) => {
-      if (socket.readyState === WebSocket.OPEN) socket.send(text);
+      if (socket.readyState !== WebSocket.OPEN) return;
+      if (socket.bufferedAmount > maxBuffered) {
+        socket.terminate();
+        return;
+      }
+      socket.send(text);
     }, { text: true });
     // The server closes the connection after reload, refused and protocolError; the socket follows.
     connection.onClose = () => {

@@ -14,10 +14,16 @@
 import { createHash } from "node:crypto";
 import { model } from "@liquefy/deepwell";
 import { recordReferences } from "./observation.js";
-import { applyTransaction, createdIds, resolveTemps, ABSENT } from "./transactions.js";
+import { applyTransaction, appliedAnswer, createdIds, resolveTemps, ABSENT } from "./transactions.js";
 import { isPart } from "./selections.js";
 
 export const PROTOCOL = 1;
+
+/** A client identity: letters, digits, "_" and "-", at most 64 of them, so that no dot is in it (section 2). */
+export const CLIENT_IDENTITY = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** How many messages of a client wait while one of its calls is prepared, before the connection is closed. */
+const MAX_WAITING = 1000;
 
 /** The key under which a connection gives its view: see index.js. */
 const VIEW = Symbol.for("fountain.view");
@@ -167,6 +173,11 @@ export class ServerConnection {
   receive(message) {
     if (this.phase === "closed") return;
     if (this.preparing) {
+      // A client that sends on and on while a password is hashed is not waited for without end.
+      if (this.waiting.length >= MAX_WAITING) {
+        this.send({ type: "protocolError", message: "Too many messages while a call is prepared." });
+        return this.close();
+      }
       this.waiting.push(message);
       return;
     }
@@ -228,6 +239,10 @@ export class ServerConnection {
     if ((typeof(message.database) === "string" && message.database !== database) || ahead) {
       this.send({ type: "reload", reason: "database", database });
       return this.close();
+    }
+    // A client identity names records the server stores (O1): a short plain string (section 2).
+    if (message.client !== undefined && message.client !== null && !(typeof(message.client) === "string" && CLIENT_IDENTITY.test(message.client))) {
+      return refuse("refused", "client");
     }
     let session;
     if (message.token !== undefined && message.token !== null) {
@@ -414,6 +429,7 @@ export class ServerConnection {
     const refuse = (reason) => this.send({ type: "subscribeRefused", sub, reason });
     if (typeof(message.selector) !== "string" || !fountain.selectors.has(message.selector)) return refuse("selector");
     if (fountain.subscription(this.view, sub) !== undefined) return refuse("sub");
+    if (this.view.subscriptions.size >= fountain.maxSubscriptions) return refuse("limit");
     let start;
     try {
       start = this.known(message.start);
@@ -546,8 +562,7 @@ export class ServerConnection {
       if (typeof(tx) !== "string") continue;
       const before = this.fountain.appliedTransaction(tx);
       if (before === null || before.client !== this.client) continue;
-      if (before.refused !== null) this.send({ type: "refused", tx, reason: before.refused.reason, at: before.refused.at, current: [] });
-      else this.send({ type: "commit", commit: this.fountain.appliedCommit(before), tx, created: { ...before.created } });
+      this.send(appliedAnswer(this.fountain, before));
     }
     // What the client knew as stubs it may still name, as far as it knows them; the server
     // tells it again what it needs.

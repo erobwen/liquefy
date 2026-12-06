@@ -29,10 +29,10 @@ Not covered: how the server evaluates selectors and authorization (it is enough 
 
 - **Connection.** One WebSocket between one client (a browser tab) and the server. It belongs to a session (whitepaper section 4.1).
 - **Session.** A sign-in. Several connections, in several tabs, can belong to one session.
-- **Client identity.** A random string that a client chooses once per tab and keeps across reconnections, for example in `sessionStorage`. It names the client's transactions across connections.
+- **Client identity.** A random string that a client chooses once per tab and keeps across reconnections, for example in `sessionStorage`. It names the client's transactions across connections. It is at most 64 letters, digits, `_` and `-`: no dot, so that a transaction identity names one client. A `hello` with any other is refused, with reason `client`.
 - **Stored object** and **volatile object.** A stored object has a record in Aquifer. A volatile object is synchronized but never stored: a session, a connection, a presence object (section 12).
 - **Commit.** A transaction applied by the server that changed stored objects. Commits are numbered by one counter for the whole server, increasing, never reused. Changes to volatile objects are not commits and have no number.
-- **Client transaction.** The writes a client makes in one Cascade transaction, sent as one message (whitepaper section 3.8). It is named by a **transaction identity** that the client chooses: its client identity, a dot, and a counter.
+- **Client transaction.** The writes a client makes in one Cascade transaction, sent as one message (whitepaper section 3.8). It is named by a **transaction identity** that the client chooses: its client identity, a dot, and a counter of at most 15 digits.
 - **Temporary identity.** The name of an object that a client has made and the server has not yet named: `t` followed by the object's local id ([data model](../../deepwell/documents/data-model.md) section 1). It is unique for the lifetime of the client identity, and never reused.
 - **Subscription.** A selector and a starting object, held by a connection, with options. Named by a **subscription number** chosen by the client, unique within the connection.
 - **Subscription forest.** A selection is a shallow tree: its starting object is the root, and its members are under it (whitepaper section 3.4). A connection's selections together are its forest. Its roots are what the session refers to and what session methods have returned.
@@ -112,7 +112,7 @@ The server answers with exactly one of:
 
   With reason `database`, the server's database is not the one the client knew (L3), and the message carries `database`, the identity of the server's.
 
-- **`refused`**: the token is invalid, the client is over a limit, or the server is shutting down. The server closes the connection.
+- **`refused`**: the token is invalid (also one past its lifetime while other connections still use the session made from it), the client identity is not one (section 2), the client is over a limit, or the server is shutting down. The server closes the connection.
 
 **L1. Nothing before welcome.** The client sends nothing but `hello` until it has received `welcome`. The server sends nothing but the answer to `hello` before `welcome`.
 *Maintained by:* both stores. *Verified:* the simulator, with a protocol checker on every channel.
@@ -197,7 +197,7 @@ The server answers with a `selection`, or with:
 { "type": "subscribeRefused", "sub": 7, "reason": "start" }
 ```
 
-The session may refuse a selector or a starting object (whitepaper section 4.5), and the server refuses a starting object that the user may not read, and a part (an array or a classless object) that the server did not give the session (user-model.md S1).
+The session may refuse a selector or a starting object (whitepaper section 4.5), and the server refuses a starting object that the user may not read, and a part (an array or a classless object) that the server did not give the session (user-model.md S1). A connection has at most `maxSubscriptions` subscriptions (an option of the Fountain, a thousand by default); one more is refused with reason `limit`.
 
 ## 6.2 The selection message
 
@@ -522,7 +522,9 @@ The server runs the method synchronously, in one transaction, and answers:
 **O1. At most once, and answered the same.** The server applies each transaction identity at most once. A transaction that arrives again, on the same or another connection, is answered as it was the first time: with its commit number and its `created` map, or with its refusal.
 *Maintained by:* the server's table of applied transactions. *Verified:* the simulator, which resends transactions after cutting connections.
 
-The table is stored. An entry holds the transaction identity, the commit number or the refusal, and the `created` map. It is written in the same Aquifer transaction as the commit, so that a crash cannot apply a transaction without recording it, or record it without applying it. The `created` maps are also what resolves temporary identities in later transactions (W2).
+The table is stored. An entry holds the transaction identity, the commit number or the refusal, and the `created` map. It is written in the same Aquifer transaction as the commit, so that a crash cannot apply a transaction without recording it, or record it without applying it. The `created` maps are also what resolves temporary identities in later transactions (W2). A refusal is stored with where it was, `at`, each name in it no longer than 256 characters (a longer one is stored as null), so that what a client sends cannot make the entry large.
+
+A transaction that writes only volatile objects, and makes only presence objects, such as a cursor's move, changed nothing stored: its entry, and the temporary identities of what it made, are kept in memory only, the latest hundred thousand of them. After a restart, what it named is gone, and sent again it is refused, with reason `missing`.
 
 An answer given again is the short form: `{ "type": "commit", "commit": 18241, "tx": "...", "created": {...} }` without changes. The changes reach the client through the resumed subscriptions (section 11).
 

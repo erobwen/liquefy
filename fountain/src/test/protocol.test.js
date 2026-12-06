@@ -700,3 +700,126 @@ describe("protocol: passwords hashed off the server's thread", function () {
     assert.equal(channel.connection.phase, "closed");
   });
 });
+
+describe("protocol: what a client can make the server keep", function () {
+
+  /** A connection of raw messages: what it is sent goes to `sent`. */
+  function raw(world, client = "raw1", token = null) {
+    const sent = [];
+    const connection = world.fountain.connect((message) => sent.push(JSON.parse(JSON.stringify(message))));
+    connection.receive({ type: "hello", protocol: PROTOCOL, classes: classesDigest(), client, token });
+    return { connection, sent };
+  }
+
+  it("keeps nothing of a connection once it closes, nor of a hello with a token that is not good", function () {
+    const world = started();
+    stocked(world.fountain, world.well);
+    const { client, channel } = connectClient(world);
+    pump([channel]);
+    const token = signIn(client, channel, "alice", "a");
+    const views = world.fountain.views.size;
+    for (let i = 0; i < 20; i++) {
+      raw(world, "anon" + i).connection.close();
+      const refused = raw(world, "bad" + i, "not a token");
+      assert.equal(refused.sent.at(-1).reason, "token");
+      raw(world, "tok" + i, token).connection.close();
+    }
+    assert.equal(world.fountain.views.size, views, "no view is left behind");
+    channel.connection.close();
+    assert.ok(world.fountain.views.size < views, "and the signed-in client's go with its connection");
+  });
+
+  it("refuses a token past its lifetime, also while a connection uses the session made from it", function () {
+    let time = 1000;
+    const world = started(undefined, { now: () => time, tokenLifetime: 500 });
+    stocked(world.fountain, world.well);
+    const { client, channel } = connectClient(world);
+    pump([channel]);
+    const token = signIn(client, channel, "alice", "a");
+    const first = raw(world, "first", token);
+    assert.equal(first.sent[0].type, "welcome");
+    time += 1000;
+    const late = raw(world, "late", token);
+    assert.deepEqual([late.sent[0].type, late.sent[0].reason], ["refused", "token"]);
+    assert.equal(first.connection.phase, "open", "the connection that has it goes on");
+  });
+
+  it("refuses a client identity that is not a short plain string, and a transaction identity that is not its own", function () {
+    const world = started();
+    for (const client of ["a.b", "x".repeat(65), "with space"]) {
+      assert.deepEqual(raw(world, client).sent.map((message) => [message.type, message.reason]), [["refused", "client"]]);
+    }
+    const { connection, sent } = raw(world, "abc");
+    connection.receive({ type: "transaction", tx: "abc.1.2", writes: [] });
+    assert.equal(sent.at(-1).type, "protocolError");
+  });
+
+  it("stores no more of a refusal than names, whatever the transaction names", function () {
+    const world = started();
+    const { connection, sent } = raw(world, "junk");
+    const session = sent[0].session; // which it holds, and may not write
+    connection.receive({ type: "transaction", tx: "junk.1", writes: [{ id: { junk: "x".repeat(100000) } }] });
+    connection.receive({ type: "transaction", tx: "junk.2", writes: [{ id: session, set: { ["k".repeat(100000)]: 1 } }] });
+    assert.deepEqual(sent.filter((message) => message.type === "refused").map((message) => message.at), [{ id: null }, { id: session, field: null }]);
+    const stored = world.fountain.appliedTransaction("junk.1");
+    assert.deepEqual(stored.refused.at, { id: null });
+    assert.ok(JSON.stringify(world.store.get("o/" + id(stored))).length < 1000, "stored small");
+    assert.equal(world.fountain.appliedTransaction("junk.2").volatile, true, "a write to the session only: kept in memory");
+  });
+
+  it("keeps the record of a transaction that writes volatile objects only in memory, and answers it the same when sent again", function () {
+    const world = started();
+    const { client, channel } = connectClient(world);
+    pump([channel]);
+    const list = client.objects.get(client.connection).presence.$ref;
+    const commit = world.well.lastCommit;
+    let made;
+    const tx = client.transaction((t) => {
+      made = t.create({ $class: "Fountain.Presence", $version: 0, at: null, user: null });
+      t.insert(list, [made], { after: null });
+    });
+    const message = channel.toServer.at(-1);
+    pump([channel]);
+    client.transaction((t) => t.set(made.$temp, { at: "moved" })); // named by its temporary identity, before or after the answer
+    pump([channel]);
+    assert.equal(world.well.lastCommit, commit, "nothing was stored");
+    assert.deepEqual(client.refusals, []);
+    const presence = [...world.fountain.volatileApplied.values()].find((record) => record.tx === tx);
+    assert.ok(presence, "remembered in memory");
+    assert.equal(world.fountain.state.applied.get(tx).length, 0, "and not stored");
+    // Sent again, as after a cut: answered as before, and not applied twice.
+    const answers = [];
+    const again = world.fountain.connect((answer) => answers.push(answer));
+    again.receive({ type: "hello", protocol: PROTOCOL, classes: classesDigest(), client: client.client });
+    again.receive(message);
+    assert.deepEqual(answers.at(-1).type, "volatile");
+    assert.deepEqual(answers.at(-1).created, presence.created);
+    assert.equal(world.fountain.connections.size, 2);
+  });
+
+  it("refuses a subscription past the limit of a connection", function () {
+    const world = started(undefined, { maxSubscriptions: 2 });
+    const { shelf } = stocked(world.fountain, world.well);
+    const { client, channel } = connectClient(world);
+    pump([channel]);
+    signIn(client, channel, "alice", "a");
+    const refusals = [];
+    const receive = client.receive.bind(client);
+    client.receive = (message) => { if (message.type === "subscribeRefused") refusals.push(message.reason); receive(message); };
+    for (let sub = 1; sub <= 3; sub++) client.subscribe(sub, "shelf", id(shelf));
+    pump([channel]);
+    assert.deepEqual(refusals, ["limit"]);
+  });
+
+  it("does not hash a password for a session that may not make users", async function () {
+    const world = started(undefined, { asyncPasswords: true });
+    const session = world.fountain.createSession();
+    const forget = await world.fountain.prepareCall(session, "createUser", [{ name: "eve", password: "pw" }]);
+    assert.equal(world.fountain.passwordHashes.size, 0);
+    forget();
+    const admin = world.fountain.sessionFor(world.fountain.superUser);
+    const done = await world.fountain.prepareCall(admin, "createUser", [{ name: "eve", password: "pw" }]);
+    assert.equal(world.fountain.passwordHashes.size, 1, "but does for one that may");
+    done();
+  });
+});

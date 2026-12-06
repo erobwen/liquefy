@@ -142,6 +142,66 @@ function unescapeKey(key) {
 }
 
 /**
+ * The short answer to a transaction applied or refused before (O1): as it was answered, from
+ * its record, stored or, for one that wrote volatile objects only, in memory.
+ */
+export function appliedAnswer(fountain, before) {
+  const tx = before.tx;
+  if (before.refused !== null) return { type: "refused", tx, reason: before.refused.reason, at: before.refused.at, current: [] };
+  if (before.volatile === true && before.commit === null) return { type: "volatile", tx, created: { ...before.created }, objects: [], changes: [], left: [] };
+  return { type: "commit", commit: fountain.appliedCommit(before), tx, created: { ...before.created } };
+}
+
+/** The counter of a transaction identity, after the client identity and a dot. */
+const COUNTER = /^[0-9]{1,15}$/;
+
+/** How long a name a client gives may be that the server stores: a temporary identity, or where a refusal was. */
+const MAX_NAME = 256;
+
+/**
+ * Where a transaction was refused, as stored with its refusal (O1): the identity, temporary
+ * identity and field the client named, each a string no longer than a name, or null.
+ */
+function boundedAt(at) {
+  if (at === null || typeof(at) !== "object") return null;
+  const result = {};
+  for (const key of ["id", "create", "field"]) {
+    if (!(key in at)) continue;
+    const value = at[key];
+    result[key] = typeof(value) === "string" && value.length <= MAX_NAME ? value : null;
+  }
+  return result;
+}
+
+/**
+ * Whether a transaction writes volatile objects only (identities beginning with "v"), and makes
+ * only objects of volatile classes: presence. Its record is kept in memory, not stored.
+ */
+function writesOnlyVolatile(message, identityOfTemp) {
+  const creates = Array.isArray(message.create) ? message.create : [];
+  const writes = Array.isArray(message.writes) ? message.writes : [];
+  const made = new Set();
+  for (const record of creates) {
+    if (record === null || typeof(record) !== "object" || typeof(record.$class) !== "string") return false;
+    if (record.$class === ARRAY_CLASS || record.$class === OBJECT_CLASS) return false;
+    let entry = null;
+    try { entry = model.classByName(record.$class); } catch (error) { return false; }
+    if (!entry || entry.Class.volatile !== true) return false;
+    made.add(record.temp);
+  }
+  for (const write of writes) {
+    const id = write !== null && typeof(write) === "object" ? write.id : undefined;
+    if (typeof(id) !== "string") return false;
+    if (id.startsWith("v") || made.has(id)) continue;
+    // What an earlier transaction made, named by its temporary identity: a volatile object if
+    // the identity it was given is one.
+    const given = id.startsWith("t") ? identityOfTemp(id) : null;
+    if (typeof(given) !== "string" || !given.startsWith("v")) return false;
+  }
+  return true;
+}
+
+/**
  * Whether a key names a member of an object's class, or of Object or Array, that a field of the
  * name would hide: a method, such as `canWrite`, `canRead` or `constructor`, or an accessor. A
  * client writes fields only (user-model.md Z7). A plain value on the prototype, a default, may
@@ -208,15 +268,17 @@ export function applyTransaction(connection, message) {
   const view = connection.view;
   const client = connection.client;
   const tx = message.tx;
-  if (typeof(tx) !== "string" || client === null || !tx.startsWith(client + ".")) {
+  if (typeof(tx) !== "string" || client === null || !tx.startsWith(client + ".") || !COUNTER.test(tx.slice(client.length + 1))) {
     throw new Error("A transaction's identity is the client identity, a dot and a counter.");
   }
+  // A transaction that writes only volatile objects, such as a cursor's, is recorded in memory,
+  // not stored: after a restart, what it names is gone, and it would be refused (O1).
+  const volatileOnly = writesOnlyVolatile(message, (temp) => fountain.tempIdentity(client, temp));
 
   // Applied already: answered as before (O1), in the short form.
   const before = fountain.appliedTransaction(tx);
   if (before !== null) {
-    if (before.refused !== null) connection.send({ type: "refused", tx, reason: before.refused.reason, at: before.refused.at, current: [] });
-    else connection.send({ type: "commit", commit: fountain.appliedCommit(before), tx, created: { ...before.created } });
+    connection.send(appliedAnswer(fountain, before));
     return;
   }
 
@@ -284,7 +346,7 @@ export function applyTransaction(connection, message) {
       const creates = Array.isArray(message.create) ? message.create : [];
       for (const record of creates) {
         at = { create: record.temp };
-        if (typeof(record.temp) !== "string" || created.has(record.temp)) throw new Refusal("value", at, "A temporary identity is a string, used once.");
+        if (typeof(record.temp) !== "string" || record.temp.length > MAX_NAME || created.has(record.temp)) throw new Refusal("value", at, "A temporary identity is a short string, used once.");
         const name = record.$class;
         const entry = name === ARRAY_CLASS || name === OBJECT_CLASS ? null : model.classByName(name);
         if (entry !== null && (entry.Class.serverOnly === true || (entry.Class.volatile === true && entry.Class.presence !== true))) throw new Refusal("value", at, "A client cannot make an object of that class.");
@@ -374,14 +436,17 @@ export function applyTransaction(connection, message) {
         throw new Refusal("gated", gatedAt, "A field no longer holds the value its writer saw (whitepaper 3.10).");
       }
     });
-    fountain.recordApplying(tx, client, created);
+    if (!volatileOnly) fountain.recordApplying(tx, client, created);
     });
   } catch (error) {
     connection.currentTx = null;
     const reason = reasonOf(error);
+    // Where it was refused, as the client named it, and no larger than a name: it is stored.
+    const where = boundedAt(at);
     fountain.noteRefused(client, arrays);
-    fountain.recordApplied(tx, client, null, {}, null, { reason, at });
-    connection.send({ type: "refused", tx, reason, at, current: currentValues(connection, written, changedArrays) });
+    if (volatileOnly) fountain.rememberVolatileApplied({ tx, client, commit: null, created: Object.freeze({}), refused: Object.freeze({ reason, at: where }) });
+    else fountain.recordApplied(tx, client, null, {}, null, { reason, at: where });
+    connection.send({ type: "refused", tx, reason, at: where, current: currentValues(connection, written, changedArrays) });
     return;
   }
 
@@ -402,6 +467,7 @@ export function applyTransaction(connection, message) {
   connection.currentTx = null;
   const ids = createdIds(created);
   const commit = well.lastCommit !== commitBefore ? well.lastCommit : null;
+  if (volatileOnly) fountain.rememberVolatileApplied({ tx, client, commit, created: Object.freeze(ids), refused: null });
   if (!answer.answered) {
     // Nothing the client holds changed in a way it was sent: the short answer.
     if (commit !== null) connection.send({ type: "commit", commit, tx, created: ids, changes: [], objects: [], stubs: {}, joined: {}, left: {} });

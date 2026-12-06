@@ -129,6 +129,37 @@ describe("objects over records: writing and reading back", function () {
     assert.strictEqual(early.deref(), undefined);
     assert.strictEqual(well.root.holder.loose.deref(), undefined);
   });
+
+  it("finds a target that is stored but freed from memory, through a weak reference made before it was stored (V4)", async function () {
+    if (typeof(global.gc) !== "function") this.skip(); // run with --expose-gc
+    let well = openWell();
+    transaction(() => { well.root.holder = new Chapter(); well.root.weakly = new Chapter(); });
+    well = reopen(well); // what the root refers to is read from records, and not kept by it
+    const weakly = well.root.weakly;
+    const id = (() => {
+      const holder = well.root.holder;
+      let target;
+      transaction(() => {
+        target = new Chapter();
+        target.title = "Target";
+        weakly.loose = weak(target); // made while the target is local: it knows no identity yet
+        holder.target = target;
+      });
+      return model.identityOf(target);
+    })();
+    let freed = false;
+    for (let attempt = 0; attempt < 20 && !freed; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      global.gc();
+      const entry = well.objects.get(id);
+      freed = entry === undefined || entry.deref() === undefined;
+    }
+    assert.ok(freed, "the target was freed from memory");
+    assert.equal(weakly.loose.id, id, "given the identity it was written with");
+    assert.equal(weakly.loose.deref().title, "Target", "found again from its record");
+    weakly.title = "written again"; // the reference is encoded again with the record
+    assert.equal(reopen(well).root.weakly.loose.deref().title, "Target");
+  });
 });
 
 describe("persistence by reachability (data model O2)", function () {

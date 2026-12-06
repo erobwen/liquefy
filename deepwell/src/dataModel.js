@@ -382,7 +382,9 @@ export function createDataModel(world) {
       case "reference": return { $ref: identify(value, false) };
       case "weak": {
         const target = value.localTarget && value.localTarget.deref();
-        const id = value.id !== undefined ? value.id : (target !== undefined ? identify(target, true) : undefined);
+        // The reference itself goes along, so that the object layer can give it the identity it
+        // is written with, once that is stored: its target may be let go before it is read again.
+        const id = value.id !== undefined ? value.id : (target !== undefined ? identify(target, true, value) : undefined);
         if (id === undefined) throw new DataModelError("A weak reference whose target is gone, and that never had an identity, cannot be encoded.");
         return { $weak: id };
       }

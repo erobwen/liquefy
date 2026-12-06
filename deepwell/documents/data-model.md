@@ -126,7 +126,7 @@ Numbers include `NaN`, `Infinity`, `-Infinity`, and `-0`, which JSON cannot repr
 
 **V4. A weak reference does not keep its target alive.** `weak(object)` makes a weak reference, with the interface of JavaScript's `WeakRef`: `deref()` returns the target while it exists, and `undefined` after the collector has reclaimed it. A field that holds one holds a weak reference (Aquifer's `weak`).
 
-It is a class of the object layer's own, not JavaScript's `WeakRef`, which is cleared by the JavaScript engine rather than by Aquifer. It holds the target's identity, not the target, and `deref()` looks the identity up: in the identity map, and on the server, if the object is not in memory, in Aquifer. It therefore does not keep its target in memory either.
+It is a class of the object layer's own, not JavaScript's `WeakRef`, which is cleared by the JavaScript engine rather than by Aquifer. It holds the target's identity, not the target, and `deref()` looks the identity up: in the identity map, and on the server, if the object is not in memory, in Aquifer. It therefore does not keep its target in memory either. One made to an object before the object is stored holds it through a JavaScript `WeakRef` until then, and is given the identity it is written with when the transaction that stores it commits: the object may be freed from memory before anything reads the reference again.
 
 On the server, a weak reference whose target has been reclaimed dereferences to `undefined` from the moment of reclamation. A client is told of the reclamation ([protocol](../../fountain/documents/protocol.md) section 8.1), and from then on its weak references to the target dereference to `undefined` as well.
 

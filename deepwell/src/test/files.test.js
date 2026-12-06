@@ -301,6 +301,38 @@ describe("directories at chosen paths", function () {
     assert.deepEqual(checkIntegrity(store), []);
   });
 
+  it("gives the same object for a path after the one it made was freed from memory, and keeps the directory", async function () {
+    if (typeof(global.gc) !== "function") this.skip(); // run with --expose-gc
+    well.atomic(() => { well.root.one = new Conversion("gif"); well.root.two = new Conversion("gif"); });
+    // Opened again, so that what the root refers to is read from records, and not kept by it.
+    well.close();
+    well = open({ store, releaseRetry: 0 });
+    files = fileRoot(well, join(base, "work"));
+    const id = (() => {
+      const one = well.root.one;
+      well.atomic(() => { one.directory = files.claim(null, "shared"); });
+      files.ensure(one.directory);
+      return well.model.identityOf(one.directory);
+    })();
+    let freed = false;
+    for (let attempt = 0; attempt < 20 && !freed; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      global.gc();
+      const entry = well.objects.get(id);
+      freed = entry === undefined || entry.deref() === undefined;
+    }
+    assert.ok(freed, "the directory object was freed from memory");
+    // The registry's weak reference was written before the directory had an identity: it was
+    // given it, and finds the directory by it.
+    well.atomic(() => { well.root.two.directory = files.claim(null, "shared"); });
+    assert.equal(well.model.identityOf(well.root.two.directory), id, "the same object");
+    well.atomic(() => { delete well.root.two; });
+    collect();
+    assert.equal(await well.releaseAll(), 0, "nothing is released while one still refers to it");
+    assert.ok(existsSync(files.pathOf(well.root.one.directory)));
+    assert.deepEqual(checkIntegrity(store), []);
+  });
+
   it("gives the same object again while it is on its way out, which rescues it", async function () {
     const picture = original("harbour");
     const first = converted(picture, "gif", "one");

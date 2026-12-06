@@ -622,10 +622,15 @@ export class Well {
     }
 
     let commit;
+    // The weak references written before they knew their target's identity, with the identity
+    // they were written with: given it once it is stored, so that they find the target by it
+    // after the target is let go (data model V4).
+    let naming = [];
     try {
       this.db.transaction((tx) => {
+      naming = [];
       for (const object of created) newIds.set(object, tx.create({}));
-      const identify = (object, isWeak) => {
+      const identify = (object, isWeak, reference) => {
         if (this.isVolatile(object)) throw new DataModelError("A stored object cannot refer to a volatile object (design section 2).");
         const id = this.model.identityOf(object) ?? newIds.get(object);
         if (id === undefined) {
@@ -633,6 +638,7 @@ export class Well {
             ? "A weak reference to an object that is not stored cannot be written: nothing keeps that object."
             : "An object refers to an object that is not stored.");
         }
+        if (reference !== undefined) naming.push([reference, id]);
         return id;
       };
       const identityOf = (object) => this.model.identityOf(object) ?? newIds.get(object);
@@ -654,6 +660,10 @@ export class Well {
     }
     this.lastCommit = commit.commit;
     for (const object of created) this.adoptAs(object, newIds.get(object));
+    for (const [reference, id] of naming) {
+      if (reference.knownId === undefined) reference.knownId = id;
+      reference.resolve ??= this.resolve;
+    }
     const change = { commit: this.lastCommit, created, changed, events, volatileCreated, volatileChanged, migration };
     for (const listener of this.commitListeners) listener(change);
   }

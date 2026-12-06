@@ -54,6 +54,7 @@
       .points li { margin: 0 0 10px; }
       .points strong { color: var(--text); }
       .aside { max-width: 760px; color: var(--text-soft); }
+      pre + figure { margin-top: 24px; }
       figcaption { margin-top: 10px; font-size: 15px; color: var(--text-soft); }
 
       /* The header */
@@ -243,6 +244,46 @@
           <figcaption>
             Each client holds only what its subscription selects. Where two selections overlap, a write from one
             reaches the other. <a href="guide/fountain/selections.html">Selections</a> in the guide.
+          </figcaption>
+        </figure>
+      </section>
+
+      <section aria-labelledby="parallel">
+        <h2 id="parallel">JavaScript in parallel, on shared objects</h2>
+        <p class="lead">
+          JavaScript runs one thread per process. Liquefy takes long work off the server with worker clients: a worker
+          thread or a child process that connects to the server with the same protocol a browser uses. It subscribes to
+          the part of the data it works on, works on its own copy at full speed, and writes what it finds. Every other
+          client, a browser or another worker, sees the result grow as it is written.
+        </p>
+        <ul class="points">
+          <li><strong>The same protocol, the same rules.</strong> A worker signs in as a user made for the work, and
+            reads and writes only what that user may. The server checks its transactions as it checks any
+            client's.</li>
+          <li><strong>No shared memory, and no locks to get wrong.</strong> Each worker holds a copy of its part, kept
+            current by its subscription, and its writes are transactions, applied once and in order. A worker that must
+            not be disturbed can lock what it works on against other writers.</li>
+          <li><strong>Progress needs no code.</strong> A job starts a worker, and cancelling the job stops it. Its
+            progress is what it writes, in the application's own objects, which anyone may watch.</li>
+          <li><strong>The server stays responsive.</strong> In the picture library, a worker reads, decodes and checksums
+            3,000 originals in 3.8 seconds, while the server keeps other clients waiting 12 ms at most. On the server's
+            own thread, the same work held it for 86 ms at a time.</li>
+        </ul>
+        <pre><code><span class="comment">// on the server: a worker, in a thread of its own, signed in as a user made for the work</span>
+const worker = fountain.fork("./matcher.js", { user: matcher, give: { left, right, result }, thread: true });
+
+<span class="comment">// matcher.js: a client store, connected to the server that started it</span>
+const { given } = connectParent(store);
+store.subscribe(given.left, "table", () =&gt; { <span class="comment">/* match rows, push pairs into given.result */</span> });</code></pre>
+        <figure>
+          <div class="diagram" tabindex="0" role="region" aria-label="The worker clients diagram, scrollable">
+            <img src="images/worker-clients.svg" width="960" height="494"
+              alt="Three workers, two threads and a process, each with a copy of one part of the server's input, write what they find into a result on the server, which publishes it to a browser that watches it grow, six of ten so far." />
+          </div>
+          <figcaption>
+            Workers are clients like any other: they subscribe to their part, and write in transactions. Today they run
+            as threads or processes beside the server; over a WebSocket, the same worker could run on another machine.
+            <a href="guide/fountain/workers.html">Worker clients</a> in the guide.
           </figcaption>
         </figure>
       </section>

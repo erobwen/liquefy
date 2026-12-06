@@ -319,6 +319,70 @@ function publishSubscribe() {
     body);
 }
 
+/**
+ * Worker clients: each copies the part of the input it works on, and writes what it finds into a
+ * result on the server, which a browser watches grow.
+ */
+function workerClients() {
+  const found = 6, cells = 10;
+  const cell = (x, y, size, filled) => filled
+    ? `<rect x="${x}" y="${y}" width="${size}" height="${size}" rx="4" fill="${colors.coral}"/>`
+    : `<rect x="${x + 1}" y="${y + 1}" width="${size - 2}" height="${size - 2}" rx="4" fill="none" stroke="${SOFT}" stroke-opacity="0.6" stroke-width="1.5" stroke-dasharray="3 3"/>`;
+  const node = (x, y, color, r = 9) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${CARD}" stroke="${color}" stroke-width="3.5"/>`;
+  const line = (x0, y0, x1, y1, color) => `<path d="M${x0},${y0} L${x1},${y1}" stroke="${color}" stroke-opacity="0.55" stroke-width="3"/>`;
+  const part = (x, y, color) => line(x, y, x - 20, y + 40, color) + line(x, y, x + 20, y + 40, color) + node(x, y, color) + node(x - 20, y + 40, color) + node(x + 20, y + 40, color);
+  let body = "";
+
+  // The server: the input, in three parts, and the result, as far as it has grown.
+  body += `<rect x="330" y="40" width="300" height="362" rx="14" fill="${colors.fountain}" fill-opacity="0.07" stroke="${colors.fountain}" stroke-opacity="0.45" stroke-width="1.5"/>`;
+  body += text(480, 70, "The server", { size: 18, weight: 700, color: colors.fountain, anchor: "middle" });
+  body += text(352, 104, "the input", { size: 13, color: SOFT });
+  const groups = [400, 480, 560];
+  for (const gx of groups) {
+    body += line(480, 116, gx, 160, colors.fountain);
+    body += `<rect x="${gx - 37}" y="146" width="74" height="76" rx="10" fill="none" stroke="${colors.cascade}" stroke-width="2" stroke-dasharray="5 4"/>`;
+  }
+  body += node(480, 116, colors.fountain, 10);
+  for (const gx of groups) body += part(gx, 162, colors.fountain);
+  body += text(352, 262, "the result, as it grows", { size: 13, color: SOFT });
+  for (let i = 0; i < cells; i++) body += cell(352 + i * 26, 274, 22, i < found);
+  body += text(480, 386, "checks each write, saves it, publishes it", { size: 13.5, anchor: "middle" });
+
+  // The workers: each a client, with a copy of its part, and what it found so far.
+  const workers = [["worker 1", "a thread", 3], ["worker 2", "a thread", 2], ["worker 3", "a process", 1]];
+  workers.forEach(([name, kind, mine], i) => {
+    const y = 40 + i * 126;
+    body += `<rect x="30" y="${y}" width="210" height="110" rx="14" fill="${colors.cascade}" fill-opacity="0.07" stroke="${colors.cascade}" stroke-opacity="0.45" stroke-width="1.5"/>`;
+    body += text(46, y + 26, name, { size: 15, weight: 700, color: colors.cascade });
+    body += text(224, y + 26, kind, { size: 12.5, anchor: "end" });
+    body += part(82, y + 50, colors.cascade);
+    for (let c = 0; c < 3; c++) body += cell(130 + c * 24, y + 62, 18, c < mine);
+    const mid = y + 55;
+    body += `<path d="M326,${mid - 12} L250,${mid - 12}" stroke="${SOFT}" stroke-width="2.5" stroke-linecap="round"/>` + arrowHead(248, mid - 12, "left", SOFT, 6);
+    body += `<path d="M244,${mid + 12} L320,${mid + 12}" stroke="${colors.coral}" stroke-width="3.5" stroke-linecap="round"/>` + arrowHead(322, mid + 12, "right", colors.coral, 7);
+  });
+  body += text(285, 74, "its part", { size: 12, color: SOFT, anchor: "middle" });
+  body += text(285, 124, "what it finds", { size: 12, color: TEXT, anchor: "middle" });
+
+  // A browser, or any other client, that watches the result.
+  body += `<rect x="720" y="40" width="210" height="362" rx="14" fill="${colors.cascade}" fill-opacity="0.07" stroke="${colors.cascade}" stroke-opacity="0.45" stroke-width="1.5"/>`;
+  body += text(825, 70, "a browser", { size: 18, weight: 700, color: colors.cascade, anchor: "middle" });
+  body += text(825, 176, "the result", { size: 13, color: SOFT, anchor: "middle" });
+  for (let i = 0; i < cells; i++) body += cell(732 + i * 19, 188, 16, i < found);
+  body += `<rect x="740" y="232" width="170" height="10" rx="5" fill="#101a24" stroke="#3a5068"/><rect x="740" y="232" width="${170 * found / cells}" height="10" rx="5" fill="${colors.coral}"/>`;
+  body += text(825, 266, `${found} of ${cells}, live`, { size: 14, color: TEXT, anchor: "middle" });
+  body += text(825, 386, "watches it grow, as it is written", { size: 13.5, anchor: "middle" });
+  body += `<path d="M636,285 L712,285" stroke="${colors.coral}" stroke-width="3.5" stroke-linecap="round"/>` + arrowHead(714, 285, "right", colors.coral, 7);
+  body += text(675, 271, "publishes", { size: 12, color: TEXT, anchor: "middle" });
+
+  body += text(480, 440, "Each worker copies the part it works on, and writes what it finds, in transactions. The server checks", { size: 15, color: TEXT, anchor: "middle" });
+  body += text(480, 464, "and saves each one, and publishes it: every client that watches the result sees it grow.", { size: 15, color: TEXT, anchor: "middle" });
+  return illustration(960, 494, "Worker clients",
+    "Three workers, two threads and a process, on the left; the server in the middle; a browser on the right. The server stores an input in three parts, and each worker holds a copy of one part, which it subscribed to. Each writes what it finds into a result on the server, six of ten cells so far. The server checks and saves each write, and publishes it to the browser, which watches the result grow, six of ten, live.",
+    body);
+}
+
+writeFileSync(join(out, "worker-clients.svg"), workerClients());
 writeFileSync(join(out, "the-water-cycle.svg"), waterCycle());
 writeFileSync(join(out, "publish-subscribe.svg"), publishSubscribe());
 writeFileSync(join(out, "objects-not-endpoints.svg"), objectsNotEndpoints());

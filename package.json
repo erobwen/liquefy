@@ -41,7 +41,8 @@
     "release:check": "node scripts/publish-new-versions.mjs --dry-run",
     "aquifer:visualizer": "npm start -w @liquefy/aquifer.visualizer",
     "fountain:demo": "npm start -w @liquefy/fountain.demo",
-    "fountain:pictures": "npm start -w @liquefy/fountain.pictures"
+    "fountain:pictures": "npm start -w @liquefy/fountain.pictures",
+    "build:guide": "node scripts/build-guide.mjs"
   },
   "repository": {
     "type": "git",
@@ -59,5 +60,8 @@
     "temporal signals",
     "front end",
     "framework"
-  ]
+  ],
+  "devDependencies": {
+    "marked": "^18.4.0"
+  }
 }

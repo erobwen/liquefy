@@ -1,6 +1,6 @@
 // Builds the site for GitHub Pages into ./site: the landing page of Liquefy at
-// its root (landing/), the Cascade demo under cascade/, and the Flow demo, kept
-// for its history, under flow/.
+// its root (landing/), the guide under guide/ (build-guide.mjs), the Cascade
+// demo under cascade/, and the Flow demo, kept for its history, under flow/.
 //
 //   npm run build:site                       (served from /liquefy/)
 //   SITE_BASE=/ npm run build:site           (served from the domain's root)
@@ -21,6 +21,7 @@ import { execSync } from "node:child_process";
 import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildGuide } from "./build-guide.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const site = join(root, "site");
@@ -47,8 +48,8 @@ for (const demo of demos) {
   cpSync(join(root, demo.dir, "dist"), join(site, demo.path), { recursive: true });
 }
 
-// The landing page, with its images (made by scripts/make-images.mjs).
-cpSync(join(root, "landing"), site, { recursive: true });
+// The landing page, with its images (made by scripts/make-images.mjs), and the guide.
+buildGuide(site);
 
 // The demo an address belongs to: the one with the longest path it's in.
 const byLongestPath = [...demos].sort((a, b) => b.path.length - a.path.length);

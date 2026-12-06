@@ -410,6 +410,47 @@ describe("authorization", function () {
     assert.equal(alice.name, "Alice A.");
     assert.equal(admin.user.disabled, false);
   });
+
+  it("refuses a field that would hide a member of the class, such as canWrite (Z7)", function () {
+    const { fountain, well } = setUp();
+    const { alice, aliceSession, admin, document } = library(fountain, well);
+    document.isPublic = true;
+    fountain.call(aliceSession, "share", [document]);
+    fountain.subscribe(aliceSession, document, selectDocument);
+    fountain.call(admin, "share", [document]);
+    fountain.subscribe(admin, document, selectDocument);
+    for (const session of [aliceSession, admin]) {
+      for (const key of ["canWrite", "canRead", "constructor", "toString"]) {
+        assert.throws(() => fountain.as(session, () => { document[key] = 0; }), /members of the object's class/);
+      }
+      // A classless object has only Object's members.
+      for (const key of ["constructor", "toString", "hasOwnProperty"]) {
+        assert.throws(() => fountain.as(session, () => { document.settings[key] = 0; }), /members of the object's class/);
+      }
+    }
+    assert.equal(Object.prototype.hasOwnProperty.call(document, "canWrite"), false);
+    // Her own user: the class's deny-list stands.
+    fountain.subscribe(aliceSession, alice, {});
+    assert.throws(() => fountain.as(aliceSession, () => { alice.canWrite = 0; }), /members of the object's class/);
+    assert.throws(() => fountain.as(aliceSession, () => { alice.disabled = true; }), AuthorizationError);
+  });
+
+  it("does not let a part of what a session holds be a root, which would open it to writes (S1)", function () {
+    const { fountain, well } = setUp();
+    const { aliceSession, bobSession, document } = library(fountain, well);
+    document.isPublic = true; // Bob may read it, but only Alice may write it
+    fountain.call(bobSession, "share", [document]);
+    fountain.subscribe(bobSession, document, selectDocument);
+    assert.equal(fountain.knows(bobSession, document.paragraphs), true);
+    assert.throws(() => fountain.subscribe(bobSession, document.paragraphs, {}), /part only where the server gave it/);
+    assert.throws(() => fountain.as(bobSession, () => { document.paragraphs.push("Bob's"); }), AuthorizationError);
+    // A part the server gives is a root, as before.
+    well.root.home = synchronized({ notes: synchronized([]) });
+    aliceSession.home = well.root.home;
+    fountain.subscribe(aliceSession, aliceSession.home, { Object: (object, selection) => selection.add(object.notes) });
+    fountain.as(aliceSession, () => { aliceSession.home.notes.push("mine"); });
+    assert.deepEqual([...aliceSession.home.notes], ["mine"]);
+  });
 });
 
 describe("subscriptions of a session", function () {

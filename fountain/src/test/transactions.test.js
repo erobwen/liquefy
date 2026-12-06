@@ -132,6 +132,33 @@ describe("client writes: the transaction message", function () {
     assert.deepEqual(alice.client.refusals, [], "the second and third resolved the temporary identity (W2)");
   });
 
+  it("refuses an earlier temporary identity of an object the client no longer knows of (Z4)", function () {
+    const world = started();
+    const { board } = stocked(world);
+    const alice = member(world, "alice", "a");
+    let made;
+    alice.client.transaction((t) => {
+      made = t.create({ $class: "TxCard", $version: 0, owner: null, text: "new", isPublic: true, count: 0 });
+      t.insert(id(board.cards), [made], { after: null });
+    });
+    pump([alice.channel]);
+    const card = board.cards.find((each) => each.text === "new");
+    // The server takes it out of everything she holds.
+    transaction(() => {
+      board.cards.splice(board.cards.indexOf(card), 1);
+      world.well.root.elsewhere = card;
+    });
+    pump([alice.channel]);
+    const before = board.cards.length;
+    alice.client.transaction((t) => {
+      const wrapper = t.create({ $class: "TxCard", $version: 0, owner: null, text: "wrapper", isPublic: true, count: 0, link: made });
+      t.insert(id(board.cards), [wrapper], { after: null });
+    });
+    pump([alice.channel]);
+    assert.equal(board.cards.length, before, "nothing was stored");
+    assert.equal(alice.client.refusals.at(-1).reason, "missing");
+  });
+
   it("removes an element by its identity, and inserts by anchors", function () {
     const world = started();
     const { board, bobCard, aliceCard } = stocked(world);

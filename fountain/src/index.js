@@ -24,7 +24,7 @@ import { AuthenticationError, DEFAULT_SCRYPT, hashPassword, verifyPassword, hash
 import { ChangeSet, ALL, recordReads, touches, makeDelivery, applyDelivery, clientRecord } from "./observation.js";
 import { isPart, withParts, wholeSelection } from "./selections.js";
 import { ServerConnection, PROTOCOL, classesDigest } from "./protocol.js";
-import { transactionClasses, AppliedTransaction, TempIdentity, AppliedByTx, TempsByClient, SpliceHistory } from "./transactions.js";
+import { transactionClasses, AppliedTransaction, TempIdentity, AppliedByTx, TempsByClient, SpliceHistory, isMemberKey } from "./transactions.js";
 import { Job, JobsBySequence, JobRunner, jobClasses, runProcess } from "./jobs.js";
 
 export { AuthenticationError, jwtVerifier, ChangeSet, ALL, applyDelivery, ServerConnection, PROTOCOL, classesDigest, Job, runProcess, Query };
@@ -381,7 +381,7 @@ let registered = false;
 
 
 function isServerOnly(object) {
-  return !isPart(object) && object.constructor.serverOnly === true;
+  return !isPart(object) && Object.getPrototypeOf(object).constructor?.serverOnly === true;
 }
 
 /** The identities that an encoded value refers to. */
@@ -984,6 +984,18 @@ export class Fountain {
   /** Makes an object a root that a client may name: a session's method returned it (whitepaper section 4.5). */
   give(target, object) {
     stateOf(viewOf(target).session).given.add(object);
+  }
+
+  /**
+   * Whether the server gave a session an object as a root: the session's own fields refer to it,
+   * a method granted it, or a method returned it. Not what the session knows of through what it
+   * holds.
+   */
+  gave(target, object) {
+    const session = viewOf(target).session;
+    const state = stateOf(session);
+    if (state.grants.has(object) || state.given.has(object)) return true;
+    return Object.keys(session).some((key) => session[key] === object);
   }
 
   /*------------------------------------------------------------------
@@ -1711,6 +1723,7 @@ export class Fountain {
       const roots = this.rootsHolding(target, object);
       if (roots.length === 0) return false;
       if (this.isSuperUser(user)) return true;
+      // A part that is a root is one the server gave the session (S1), and open.
       return roots.some((root) => isPart(root) || (!isServerOnly(root) && !(root instanceof Session)
         && (typeof(root.canWrite) !== "function" || root.canWrite(user) === true)));
     }
@@ -1768,6 +1781,7 @@ export class Fountain {
     const lock = this.locks.get(object);
     if (lock !== undefined && lock.view !== session) throw new LockedError("The object is locked by another client.");
     if (!this.holds(session, object)) refuse("A client can write only to an object that it holds (user-model.md Z3).");
+    if (key !== undefined && isMemberKey(object, key)) refuse("A client writes fields, not members of the object's class such as \"" + String(key) + "\" (user-model.md Z7).");
     if (!this.mayWrite(session, object, key, value)) {
       refuse("The user may not write " + (key === undefined ? "this object" : "\"" + String(key) + "\"") + " (user-model.md Z2).");
     }
@@ -1825,6 +1839,9 @@ export class Fountain {
       throw new Error("A subscription's selector is the name of a registered selector, or a table of rules by class name.");
     }
     if (!this.knows(state, start)) throw new AuthorizationError("A client can subscribe only from an object that it knows of (user-model.md S1).");
+    if (isPart(start) && !this.gave(state, start)) {
+      throw new AuthorizationError("A subscription starts from a part only where the server gave it, not from a part of what the session holds (user-model.md S1).");
+    }
     if (!this.mayRead(state, start)) throw new AuthorizationError("The user may not read the object to subscribe from (user-model.md S2).");
     if (session.maySubscribe(entry.name, start) !== true) throw new AuthorizationError("The session does not allow this subscription (selections.md N2).");
     const sub = options.sub === undefined ? state.nextSub++ : options.sub;

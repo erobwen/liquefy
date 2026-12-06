@@ -147,9 +147,9 @@ class Document extends Synchronized {
 
 **Z3. A client writes only what it holds.** A write as a user to an object that the session does not hold is refused, whatever the object's methods would say.
 
-**Z4. A client refers only to what it knows of, or has made.** A write as a user whose value refers to a stored object, directly or inside a map, a set or a weak reference, is refused unless the session knows of that object. An object the client made itself, which is not yet stored, may be referred to.
-*Why:* otherwise a client could write a guessed identity into an object of its own, and be sent the object as a part of it (whitepaper section 4.2).
-*Verified by:* a test that tries, through a field and through an array.
+**Z4. A client refers only to what it knows of, or has made.** A write as a user whose value refers to a stored object, directly or inside a map, a set or a weak reference, is refused unless the session knows of that object. An object the client made itself, which is not yet stored, may be referred to. One it made in an earlier transaction, named by its temporary identity, is a stored object like any other: referred to while the session knows of it.
+*Why:* otherwise a client could write a guessed identity into an object of its own, and be sent the object as a part of it (whitepaper section 4.2); or keep a temporary identity of what it made, and refer to the object after the server had taken it out of the client's reach.
+*Verified by:* a test that tries, through a field and through an array, and one through an earlier temporary identity, inside an object the client makes.
 
 **Z5. Reading is asked when a selection is made.** `mayRead(session, object)` is, in this order: false for a server-only class; for a session, whether it is this one; true for the super user; true for an object the session was granted; `canRead(user)` for a class that defines it; and true otherwise. A part is read as a part of what it was reached through: it is asked nothing itself.
 On the server, code reads what it likes: `canRead` governs what is delivered, not what server code can see.
@@ -159,6 +159,10 @@ On the server, code reads what it likes: `canRead` governs what is delivered, no
 
 **Z6. A client's transaction is made whole or not at all.** If one write of `fountain.as(session, action)` is refused, every write that `action` made is undone.
 *Verified by:* a test.
+
+**Z7. A client writes fields, not members of the class.** A write as a user, or a field of an object a client makes, whose name is a method or an accessor of the object's class, or of `Object` or `Array` (such as `canWrite`, `canRead`, `constructor` or `toString`), is refused, for the super user too. A plain value on the prototype, a default, may be written over.
+*Why:* a field of that name would hide the method: a stored `canWrite: 0` is not a function, so the object would be open to everyone, and a `constructor` field would change what the object is taken to be.
+*Maintained by:* `checkWrite`, and the server's making of a client's objects. *Verified by:* a test of the security methods, of `Object`'s own on a classless object, and of a user's own object.
 
 The authorization methods are asked against the state before the write. They are the application's code, and must not write.
 
@@ -174,7 +178,8 @@ subscription.selection;   // the objects the session holds through it
 subscription.release();
 ```
 
-**S1. A subscription starts from what the session knows of.** The roots of what a client holds come from the server: an object the session's own fields refer to, an object a method of the session granted, or an object that something the session already holds refers to.
+**S1. A subscription starts from what the session knows of.** The roots of what a client holds come from the server: an object the session's own fields refer to, an object a method of the session granted, or an object that something the session already holds refers to. A part (an array or a classless object) is a start only where the server gave it: the session's fields refer to it, or a method granted or returned it. A part of what the session holds is not, since a part that is a root is written under no one's `canWrite` (Z2.5).
+*Verified by:* a test that subscribes from an array of a document the user may read but not write.
 
 **S2. A subscription starts from what the user may read.**
 

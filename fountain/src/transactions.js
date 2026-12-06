@@ -141,6 +141,21 @@ function unescapeKey(key) {
   return key.startsWith("$$") ? key.slice(1) : key;
 }
 
+/**
+ * Whether a key names a member of an object's class, or of Object or Array, that a field of the
+ * name would hide: a method, such as `canWrite`, `canRead` or `constructor`, or an accessor. A
+ * client writes fields only (user-model.md Z7). A plain value on the prototype, a default, may
+ * be written over.
+ */
+export function isMemberKey(object, key) {
+  if (typeof(key) !== "string") return true;
+  for (let prototype = Object.getPrototypeOf(object); prototype !== null; prototype = Object.getPrototypeOf(prototype)) {
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, key);
+    if (descriptor !== undefined) return !("value" in descriptor) || typeof(descriptor.value) === "function";
+  }
+  return false;
+}
+
 /** A value with its temporary identities as references the decoder can be given. */
 function withTemps(encoded) {
   if (encoded === null || typeof(encoded) !== "object") return encoded;
@@ -221,6 +236,8 @@ export function applyTransaction(connection, message) {
     const id = fountain.tempIdentity(client, temp);
     const object = id === null ? null : fountain.objectFor(id);
     if (object === null || object === undefined) throw new Refusal("missing", at, "A temporary identity that names nothing the server made.");
+    // What it made earlier, the client refers to as to any stored object: while it knows of it (Z4).
+    if (!fountain.knows(view, object)) throw new Refusal("missing", at, "A temporary identity of an object the client no longer knows of (user-model.md Z4).");
     return object;
   };
   const resolve = (id) => {
@@ -243,7 +260,7 @@ export function applyTransaction(connection, message) {
     const keys = Object.keys(encoded);
     if (keys.length === 1 && keys[0] === "$temp") {
       const made = created.has(encoded.$temp) ? null : fountain.tempIdentity(client, String(encoded.$temp));
-      return { $ref: made === null ? " " : made };
+      return { $ref: made === null ? "\u0000" : made };
     }
     const result = {};
     for (const key of keys) result[key] = wasOf(encoded[key]);
@@ -252,7 +269,7 @@ export function applyTransaction(connection, message) {
   const gate = (target, write, key) => {
     if (gatedAt !== null || write.was === null || typeof(write.was) !== "object" || !Object.prototype.hasOwnProperty.call(write.was, key)) return;
     const value = target[unescapeKey(key)];
-    const current = value === undefined ? ABSENT : model.encodeValue(value, { identify: (object) => model.identityOf(object) ?? " " });
+    const current = value === undefined ? ABSENT : model.encodeValue(value, { identify: (object) => model.identityOf(object) ?? "\u0000" });
     if (stable(current) !== stable(wasOf(write.was[key]))) gatedAt = at;
   };
 
@@ -282,6 +299,8 @@ export function applyTransaction(connection, message) {
         }
         for (const key of Object.keys(record)) {
           if (key === "temp" || key === "$class" || key === "$version") continue;
+          at = { create: record.temp, field: unescapeKey(key) };
+          if (isMemberKey(object, unescapeKey(key))) throw new Refusal("authorization", at, "A client writes fields, not members of the object's class (user-model.md Z7).");
           object[unescapeKey(key)] = decode(record[key]);
         }
         // An object made by older code, in a transaction recovered across a reload, is migrated

@@ -197,7 +197,7 @@ The server answers with a `selection`, or with:
 { "type": "subscribeRefused", "sub": 7, "reason": "start" }
 ```
 
-The session may refuse a selector or a starting object (whitepaper section 4.5), and the server refuses a starting object that the user may not read.
+The session may refuse a selector or a starting object (whitepaper section 4.5), and the server refuses a starting object that the user may not read, and a part (an array or a classless object) that the server did not give the session (user-model.md S1).
 
 ## 6.2 The selection message
 

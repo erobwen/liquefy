@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { model } from "@liquefy/deepwell";
 import { recordReferences } from "./observation.js";
 import { applyTransaction, createdIds, resolveTemps, ABSENT } from "./transactions.js";
+import { isPart } from "./selections.js";
 
 export const PROTOCOL = 1;
 
@@ -420,6 +421,8 @@ export class ServerConnection {
       return refuse("missing");
     }
     if (!fountain.mayRead(this.view, start)) return refuse("start");
+    // A part is a start only where the server gave it (user-model.md S1).
+    if (isPart(start) && !fountain.gave(this.view, start)) return refuse("start");
     if (this.view.session.maySubscribe(message.selector, start) !== true) return refuse("selector");
 
     const lock = message.lock === undefined || message.lock === null ? null : message.lock;

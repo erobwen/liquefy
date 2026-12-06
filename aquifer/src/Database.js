@@ -220,24 +220,35 @@ export class Database {
     return this.store.get(keys.versionKey(id)) ?? 0;
   }
 
-  /** Reads an object's fields from committed state, or undefined if it does not exist. */
+  /**
+   * Reads an object's fields from committed state, or undefined if it does not exist. One that is
+   * being reclaimed counts as gone already, as it does in a transaction (`exists`, §10.3).
+   */
   get(id) {
-    const record = this.store.get(keys.objectKey(id));
-    if (id === ROOT && record) delete record[PINS_FIELD];
-    return record;
+    return this.getMany([id]).get(id);
   }
 
   /**
    * Reads many objects in one call, from committed state: a Map from each id that exists to its
    * fields. An id with no object is left out. The layer above asks for a whole round of a
    * selection this way, so that a store that has to wait for a read waits once for all of them.
+   *
+   * An object in a cohort that is being reclaimed is left out: its cohort is deleted over several
+   * steps, and what it refers to may be gone already. Found by the full-stack simulation, where a
+   * selection that grew a slice at a time read a folder whose items had been deleted. When no
+   * cohort is active, which is most of the time, nothing more is read.
    */
   getMany(ids) {
     const records = new Map();
+    let gc = undefined; // made when a cohort is active
     for (const id of ids) {
       if (records.has(id)) continue;
-      const record = this.get(id);
-      if (record !== undefined) records.set(id, record);
+      const record = this.store.get(keys.objectKey(id));
+      if (record === undefined) continue;
+      if (gc === undefined) gc = this.store.first("k/") === undefined ? null : new GcState(this.store, this.options);
+      if (gc !== null && id !== ROOT && gc.isDead(id)) continue;
+      if (id === ROOT) delete record[PINS_FIELD];
+      records.set(id, record);
     }
     return records;
   }

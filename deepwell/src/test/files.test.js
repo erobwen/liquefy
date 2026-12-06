@@ -333,6 +333,25 @@ describe("directories at chosen paths", function () {
     assert.ok(!existsSync(path));
   });
 
+  it("deletes a chosen path's directory, and gives the path to a new object, after the store is opened again", async function () {
+    // Opened again, the path's entry names its object by identity only, and finds it gone by
+    // looking it up: found by the full-stack simulation, where a claim then gave null, and a
+    // release kept the directory as though something still stood for its path.
+    original("harbour");
+    converted(well.root.harbour, "gif", "one");
+    const path = files.pathOf(well.root.one.directory);
+    well.close();
+    well = open({ store, releaseRetry: 0 });
+    files = fileRoot(well, join(base, "work"));
+    well.atomic(() => { delete well.root.one; });
+    collect();
+    assert.equal(await well.releaseAll(), 1);
+    assert.ok(!existsSync(path), "nothing stands for the path: its directory is deleted");
+    const again = converted(well.root.harbour, "gif", "two");
+    assert.ok(again.directory instanceof Directory, "a new object for the path");
+    assert.equal(files.pathOf(again.directory), path);
+  });
+
   it("deletes a chosen path's directory at once for a claim that follows, and leaves it whole until then", async function () {
     const waiting = [];
     files = fileRoot(well, join(base, "work"), { remove: (path) => new Promise((resolve) => waiting.push(() => rm(path, { recursive: true, force: true }).then(resolve))) });

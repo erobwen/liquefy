@@ -543,19 +543,22 @@ When a connection is lost, the client keeps its objects, its pending transaction
   "commit": 18234,
   "subscriptions": [ { "sub": 7, "selector": "document", "start": "n123", "options": { "gated": true } } ],
   "held": ["n123", "n124", "n130"],
-  "stubs": ["n99"]
+  "stubs": ["n99"],
+  "pending": ["c7f2.41"]
 }
 ```
 
-- `commit`: the last commit received.
+- `commit`: the last commit whose changes the client has: what it holds is as of this commit. A `welcome` does not move it while subscriptions are being resumed, nor does any message before the last resumed `selection`: a client cut off before then resumes from the same commit again.
 - `subscriptions`: its subscriptions, to be made again.
 - `held`: the identities of the stored objects it holds.
 - `stubs`: the identities of the stubs it knows, and of the targets of its weak references.
+- `pending`: the identities of its transactions that were sent and not answered.
 
 After `welcome`, it sends its pending transactions again, in order, with the same transaction identities and temporary identities.
 
 ## 11.2 What the server does
 
+1. Answers, in the short form, each transaction in `resume.pending` that this client sent and that was applied or refused (O1), before anything else.
 1. Makes the subscriptions in `resume.subscriptions`.
 2. Sends one `selection` message for each, at one commit, with its complete membership. `objects` holds the record of every member that the client does not hold according to `held`, or that has changed since `resume.commit`. This covers an object that joined a selection while the client was away without itself having changed, such as a paragraph moved into the document.
 3. Lists, in the first of those messages, under `reclaimed`, the identities in `held` and `stubs` that no longer exist.
@@ -569,6 +572,9 @@ This requires the commit that last changed each object, which Aquifer keeps (dat
 
 **R1. After reconnecting, the client converges.** Once the server has answered the resumed subscriptions and the resent transactions, and no further changes are in flight, the client's held objects equal the server's (P1).
 *Maintained by:* both stores. *Verified:* the simulator, which cuts connections at random points, and restarts the server.
+
+**R2. What a client made is named before records of it arrive.** The resumed selections may hold records of objects that a transaction of the client made, if the server applied it and its answer was lost. The client learns their identities first, from the answers of step 1, so that the records fill the client's own objects, which the application holds, and no second object is made for one identity (data model O4, O5).
+*Maintained by:* the server's `resume`, and the client store's `hello`. *Verified by:* `clientStore.test.js`, and the full-stack simulation (`simulation.js`), which found both this and the rule for `commit` above.
 
 ---
 

@@ -534,6 +534,18 @@ export class ServerConnection {
     const known = [...held, ...(Array.isArray(resume.stubs) ? resume.stubs : [])];
     this.reclaimed = known.filter((id) => !isVolatileId(id) && db.lastChanged(id) === undefined);
     const context = { held, commit: typeof(resume.commit) === "number" ? resume.commit : -1 };
+    // The client's transactions that were applied, and whose answers it did not get: answered
+    // first, in the short form, so that the objects they made are named before records of them
+    // arrive in the selections, and fill the client's own objects (R2). Found by the full-stack
+    // simulation: answered after the selections, the client had made new objects for those
+    // records, and its own, named late, replaced them with what had changed meanwhile lost.
+    for (const tx of Array.isArray(resume.pending) ? resume.pending : []) {
+      if (typeof(tx) !== "string") continue;
+      const before = this.fountain.appliedTransaction(tx);
+      if (before === null || before.client !== this.client) continue;
+      if (before.refused !== null) this.send({ type: "refused", tx, reason: before.refused.reason, at: before.refused.at, current: [] });
+      else this.send({ type: "commit", commit: this.fountain.appliedCommit(before), tx, created: { ...before.created } });
+    }
     // What the client knew as stubs it may still name, as far as it knows them; the server
     // tells it again what it needs.
     // A locked subscription is taken up with its lock, if that is still to be had (L5).

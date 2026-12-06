@@ -40,6 +40,13 @@ export class Selection extends Set {
   }
 }
 
+/** Whether an object was stored, and has been reclaimed since: it has lost its identity. */
+function isReclaimed(well, object) {
+  if (well.model.identityOf(object) !== undefined) return false;
+  const info = well.model.infoOf(object);
+  return info !== undefined && info !== null && info.formerId !== undefined;
+}
+
 /** The application of a table of rules to one object, shared by the loads that use the table. */
 class Application {
   constructor(well, rules, object) {
@@ -64,7 +71,11 @@ class Application {
       let needs = null;
       well.inRule++;
       try {
-        if (rule) rule(object, selection);
+        // An object the collector has reclaimed gives nothing: it was unreachable, and what it
+        // refers to may be gone. A load that grows a slice at a time can come to it afterwards,
+        // from a slice before; found by the full-stack simulation, where the rule then read a
+        // folder whose items no longer existed.
+        if (rule && !isReclaimed(well, object)) rule(object, selection);
       } catch (error) {
         if (!(error instanceof NotLoaded)) throw error;
         needs = error.id;

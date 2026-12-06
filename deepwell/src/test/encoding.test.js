@@ -120,7 +120,7 @@ describe("encoding values (data model 8.2, E2, E3)", function () {
     const decoded = decodeValue(encoded);
     assert.ok(decoded instanceof model.WeakReference);
     assert.equal(decoded.id, "n1");
-    assert.equal(decoded.deref(), undefined);
+    assert.strictEqual(decoded.deref(), undefined);
     model.resolveWeak = (id) => byId.get(id);
     try {
       assert.strictEqual(decoded.deref(), objects[0]);

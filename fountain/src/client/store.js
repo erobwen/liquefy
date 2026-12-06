@@ -378,6 +378,9 @@ export class ClientStore {
         subscriptions: [...this.subscriptions.values()].map((subscription) => this.subscriptionForm(subscription)),
         held: [...this.held].filter((id) => !isVolatileId(id)),
         stubs: [...this.objects.keys()].filter((id) => !this.held.has(id) && !isVolatileId(id)),
+        // Its transactions not yet answered: those the server applied are answered before the
+        // selections, which may hold records of what they made (protocol R2).
+        pending: this.pending.filter((pending) => !pending.unsent && typeof(pending.message.tx) === "string").map((pending) => pending.message.tx),
       };
     }
     send(hello);
@@ -1162,6 +1165,17 @@ export class ClientStore {
     for (const subscription of this.subscriptions.values()) if (subscription.members.has(id)) subscription.waiting--;
   }
 
+  /**
+   * The client has what a commit says. Not while a subscription is being resumed: what it holds
+   * is as of the commit it resumed from until the last resumed selection has come, and a client
+   * that loses this connection meanwhile resumes from that commit again (protocol section 11.1).
+   * Found by the full-stack simulation: a client cut off after `welcome` resumed from the
+   * welcome's commit, and the server, taking it to have the changes up to it, did not send them.
+   */
+  advanceCommit(commit) {
+    if (this.resuming.size === 0) this.lastCommit = Math.max(this.lastCommit, commit);
+  }
+
   handle(message) {
     switch (message.type) {
       case "welcome": {
@@ -1190,7 +1204,6 @@ export class ClientStore {
         }
         this.connectionId = message.connection;
         this.database = message.database === undefined ? null : message.database;
-        this.lastCommit = Math.max(this.lastCommit, message.commit);
         this.methods = message.methods;
         for (const name of message.methods) {
           if (!(name in this.SessionClass.prototype)) {
@@ -1203,6 +1216,7 @@ export class ClientStore {
           subscription.answered = false;
           this.resuming.add(sub);
         }
+        this.advanceCommit(message.commit);
         // Pending transactions are sent again, in order; the server takes up the resumed
         // subscriptions first, since they came with hello (protocol section 11.1).
         for (const pending of this.pending) if (!pending.unsent) this.send(pending.message);
@@ -1239,7 +1253,7 @@ export class ClientStore {
         subscription.selecting = message.selecting === true;
         this.resuming.delete(message.sub);
         for (const id of message.reclaimed || []) this.drop(id);
-        this.lastCommit = Math.max(this.lastCommit, message.commit);
+        this.advanceCommit(message.commit);
         this.settleMembership();
         if (this.lockStates.size > 0) this.settleLocks();
         return;
@@ -1298,7 +1312,7 @@ export class ClientStore {
         }
         for (const id of message.reclaimed || []) this.drop(id);
         if (message.tx !== undefined) this.confirmed(message);
-        this.lastCommit = Math.max(this.lastCommit, message.commit);
+        this.advanceCommit(message.commit);
         this.settleMembership();
         if (this.lockStates.size > 0) this.settleLocks();
         return;
@@ -1310,7 +1324,7 @@ export class ClientStore {
       case "at":
       case "pong":
         for (const id of message.reclaimed || []) this.drop(id);
-        this.lastCommit = Math.max(this.lastCommit, message.commit);
+        this.advanceCommit(message.commit);
         return;
       case "result":
       case "error": {
@@ -1444,6 +1458,21 @@ export class ClientStore {
           this.setSaved(object, key, value);
           this.noteSaved(object, key);
         } else object[key] = value;
+      }
+      // It left every selection while writes to it were pending, which took its fields away
+      // (leaveHeld): a field with a pending write shows what the application wrote last, again.
+      // Found by the full-stack simulation, where the field stayed missing once the write was
+      // confirmed.
+      const sync = this.syncOf(object);
+      if (sync && sync.left) {
+        for (const key of saved ? saved.keys() : []) {
+          const later = [...this.pending].reverse().find((pending) => pending.fields.has(object) && pending.fields.get(object).has(key));
+          if (later === undefined) continue;
+          const value = this.lastWritten(object, key, later);
+          if (value === undefined) delete object[key];
+          else object[key] = value;
+        }
+        sync.left = false;
       }
     }
     this.held.add(id);

@@ -116,6 +116,22 @@ tabs, with each other's cursors: `npm run fountain:demo`.
 npm test -w @liquefy/fountain
 ```
 
+The full-stack simulation (`src/test/simulation.js`) runs a Fountain on Deepwell on Aquifer,
+in memory or on LMDB, with three client stores on channels that lose and interleave messages,
+a server that restarts, and the collector working between everything. Its model is a tree of
+folders and notes, with links in cycles, notes that one user alone may write or read, and
+folders that own claimed directories. Whenever every message has been delivered, it checks
+that each client holds exactly what the server says, that no client holds what it may not
+read, and that no refused write was stored; at the end, with the collector idle, that what is
+stored is exactly what is reachable, and the directories on disk exactly those of stored
+Directory objects. A failure names its seed, the last actions and the messages the client got:
+
+```console
+cd fountain
+node tools/simulate.js --seeds 1-500            # a sweep
+node tools/simulate.js --seeds 282 --kind memory   # one run again
+```
+
 ## Documents
 
 The design is in [the whitepaper](whitepaper.md), which lists the decisions

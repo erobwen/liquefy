@@ -184,7 +184,9 @@ export function createDataModel(world) {
         return id !== undefined && identityOf(target) === undefined ? undefined : target;
       }
       const resolve = this.resolve || model.resolveWeak;
-      return id !== undefined && resolve ? resolve(id) : undefined;
+      // The object layer answers null for an object that is gone; a weak reference answers
+      // undefined, as JavaScript's WeakRef does (data model V4).
+      return (id !== undefined && resolve ? resolve(id) : undefined) ?? undefined;
     }
   }
 

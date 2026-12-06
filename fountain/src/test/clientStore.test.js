@@ -266,6 +266,27 @@ describe("the client store: writing", function () {
     assert.equal(await result, "ANYONE'S");
     assert.equal(card.text, "ANYONE'S");
   });
+
+  it("shows its own write again on an object that left every selection while the write was pending, and came back", async function () {
+    // Found by the full-stack simulation (simulation.js): the object became a stub, and when its
+    // record came again, the written field stayed missing, also once the write was confirmed.
+    const world = started();
+    stocked(world);
+    const alice = await member(world, "alice", "a");
+    const card = alice.board.cards[2];
+    for (const subscription of [...alice.store.subscriptions.values()]) subscription.release();
+    alice.store.subscribe(alice.store.session.home, "board");
+    card.text = "written while away";
+    const next = random(3);
+    for (let i = 0; i < 1000 && (alice.channel.toServer.length > 0 || alice.channel.toClient.length > 0); i++) {
+      // The release first, so that the card leaves before the write is confirmed.
+      if (alice.channel.toServer.length > 0 && (alice.channel.toClient.length === 0 || next() < 0.3)) alice.channel.connection.receive(alice.channel.toServer.shift());
+      else alice.store.receive(alice.channel.toClient.shift());
+    }
+    assert.equal(alice.store.world.meta(card).sync.loaded, "loaded");
+    assert.equal(card.text, "written while away");
+    assert.deepEqual(alice.store.view(), world.fountain.clientView(alice.channel.connection));
+  });
 });
 
 describe("the client store: reconnecting", function () {
@@ -284,6 +305,45 @@ describe("the client store: reconnecting", function () {
     assert.equal(world.well.root.board.cards[2].text, "written while away");
     assert.deepEqual([...alice.board.tags], ["a", "b", "while away"]);
     assert.equal(alice.store.pending.length, 0);
+    assert.deepEqual(alice.store.view(), world.fountain.clientView(channel.connection));
+  });
+
+  it("resumes from the commit it has, not from the welcome's, when it is cut off again before the selections come", async function () {
+    // Found by the full-stack simulation (simulation.js): the client took the welcome's commit
+    // as its own, and resumed from it, and the server did not send what had changed before it.
+    const world = started();
+    const { shared } = stocked(world);
+    const alice = await member(world, "alice", "a");
+    cut(alice.channel);
+    transaction(() => { shared.text = "changed while away"; });
+    const first = link(world, alice.store);
+    first.connection.receive(first.toServer.shift()); // hello
+    alice.store.receive(first.toClient.shift()); // welcome, and nothing after it
+    cut(first);
+    const second = link(world, alice.store);
+    pump([second]);
+    assert.equal(alice.board.cards[2].text, "changed while away");
+    assert.deepEqual(alice.store.view(), world.fountain.clientView(second.connection));
+  });
+
+  it("has what it made named before records of it arrive, when the answer was lost", async function () {
+    // Found by the full-stack simulation: the resumed selection held records of what the
+    // client had made, before the answer that named its objects; it made objects of its own for
+    // them, and its own objects, named afterwards, took their place without what had changed.
+    const world = started();
+    const { board } = stocked(world);
+    const alice = await member(world, "alice", "a");
+    const card = new alice.store.Card(null, "made by alice");
+    alice.board.cards.push(card);
+    alice.channel.connection.receive(alice.channel.toServer.shift()); // applied; its answer is lost
+    cut(alice.channel);
+    transaction(() => { board.cards.at(-1).text = "changed by the server"; });
+    const channel = link(world, alice.store);
+    pump([channel]);
+    assert.equal(alice.store.pending.length, 0);
+    assert.notEqual(alice.store.model.identityOf(card), undefined, "her own object is named");
+    assert.equal(alice.board.cards.at(-1), card, "and it is the one in the board");
+    assert.equal(card.text, "changed by the server");
     assert.deepEqual(alice.store.view(), world.fountain.clientView(channel.connection));
   });
 });

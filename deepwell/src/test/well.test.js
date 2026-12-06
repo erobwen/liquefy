@@ -280,8 +280,8 @@ describe("reclaimed records (data model O3)", function () {
     assert.ok(loose.deref());
     delete well.root.target;
     well.workUntilIdle();
-    assert.equal(loose.deref(), undefined);
-    assert.equal(reopen(well).root.loose.deref(), undefined);
+    assert.strictEqual(loose.deref(), undefined);
+    assert.strictEqual(reopen(well).root.loose.deref(), undefined);
   });
 
   it("keeps Aquifer's invariants, and stores exactly what is reachable", function () {

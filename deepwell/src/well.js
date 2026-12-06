@@ -374,12 +374,23 @@ export class Well {
     if (stored > entry.version) {
       give(new DataModelError("Object " + id + " is stored under version " + stored + " of class \"" + entry.name + "\", which is newer than the registered version " + entry.version + "."));
     }
-    const saved = { changed: this.changed, noted: this.noted, events: this.events, journal: this.indexes.state.journal, computing: this.indexes.state.computing };
+    // The migration is a transaction of its own, stored at once, inside the one that loaded the
+    // object: everything that transaction has gathered is set aside, so that the migration's
+    // commit stores nothing of it, neither its writes, nor what they did to indexes, nor what is
+    // to be told when it is stored, and is given back afterwards.
+    const indexState = this.indexes.state;
+    const saved = {
+      changed: this.changed, noted: this.noted, events: this.events, storingHooks: this.storingHooks,
+      journal: indexState.journal, computing: indexState.computing, dirty: indexState.dirty, dirtySources: indexState.dirtySources,
+    };
     this.changed = new Set([object]); // written back even if no field changed: the version did
     this.noted = new Set();
     this.events = [];
-    this.indexes.state.journal = [];
-    this.indexes.state.computing = 0; // a load made by a key still migrates what it loads (design section 8)
+    this.storingHooks = [];
+    indexState.journal = [];
+    indexState.computing = 0; // a load made by a key still migrates what it loads (design section 8)
+    indexState.dirty = new Set();
+    indexState.dirtySources = new Set();
     this.skipChecks++;
     this.migrating++;
     const suspendedBefore = this.suspendFlush; // more than zero if this load was made by a migration
@@ -406,8 +417,15 @@ export class Well {
       this.changed = saved.changed;
       this.noted = saved.noted;
       this.events = saved.events;
-      this.indexes.state.journal = saved.journal;
-      this.indexes.state.computing = saved.computing;
+      this.storingHooks = saved.storingHooks;
+      indexState.journal = saved.journal;
+      indexState.computing = saved.computing;
+      // What the migration left unsettled, as when it ran while indexes were settling, is
+      // settled with the transaction around it.
+      for (const member of indexState.dirty) saved.dirty.add(member);
+      for (const source of indexState.dirtySources) saved.dirtySources.add(source);
+      indexState.dirty = saved.dirty;
+      indexState.dirtySources = saved.dirtySources;
     }
   }
 

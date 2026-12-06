@@ -1,6 +1,6 @@
 import assert from "assert";
 import { MemoryStore, ROOT, ref } from "@liquefy/aquifer";
-import { open, load, transaction, Synchronized, synchronized, model, DataModelError } from "../index.js";
+import { open, load, transaction, Synchronized, synchronized, Index, model, DataModelError } from "../index.js";
 
 const runs = { constructed: 0, migrated: [] };
 
@@ -56,7 +56,18 @@ class Shelf extends Synchronized {
   };
 }
 
-const classes = { MigBook: Book, MigAuthor: Author, MigOrphan: Orphan, MigFragile: Fragile, MigStamped: Stamped, MigShelf: Shelf };
+// An indexed object of the current version, and its index.
+class Item extends Synchronized {
+  constructor(title) {
+    super();
+    this.title = title;
+  }
+}
+class ByTitle extends Index {
+  keyOf(item) { return item.title; }
+}
+
+const classes = { MigBook: Book, MigAuthor: Author, MigOrphan: Orphan, MigFragile: Fragile, MigStamped: Stamped, MigShelf: Shelf, MigItem: Item, MigByTitle: ByTitle };
 
 const wells = [];
 function openWell(store = new MemoryStore(), options = {}) {
@@ -181,6 +192,51 @@ describe("migrations (design section 8)", function () {
     assert.equal(well.root.book.title, "Kept", "and is undone in memory");
     assert.equal(well.root.book.author.name, "Anna", "while the migration is not undone");
     assert.ok(!("note" in well.root));
+  });
+
+  it("store nothing of what the transaction that loaded the object did to indexes", function () {
+    const { store } = withOldRecords((create) => ({ book: oldBook(create, "Old"), other: oldBook(create, "Other") }));
+    let well = openWell(store);
+    transaction(() => {
+      well.root.byTitle = new ByTitle();
+      well.root.item = new Item("a");
+      well.root.byTitle.add(well.root.item);
+    });
+    const { item, byTitle } = well.root;
+    assert.throws(() => well.atomic(() => {
+      item.title = "b";
+      well.root.book.title; // loads the book, which migrates and is stored at once
+      throw new Error("The transaction fails.");
+    }), /fails/);
+    assert.equal(item.title, "a");
+    assert.equal(byTitle.filedKeyOf(item), "a", "filed under its key, not the failed transaction's");
+    assert.deepEqual(byTitle.check(), []);
+    // And when the transaction is stored, it moves the member itself.
+    transaction(() => {
+      item.title = "c";
+      well.root.other.title;
+    });
+    assert.equal(byTitle.filedKeyOf(item), "c");
+    well.close();
+    wells.splice(wells.indexOf(well), 1);
+    well = openWell(store);
+    assert.equal(well.root.byTitle.filedKeyOf(well.root.item), "c");
+    assert.deepEqual(well.root.byTitle.check(), []);
+  });
+
+  it("leave what is to be told when the transaction that loaded the object is stored to that transaction", function () {
+    const { store } = withOldRecords((create) => ({ book: oldBook(create, "Old") }));
+    const well = openWell(store);
+    const seen = [];
+    let made;
+    transaction(() => {
+      made = new Item("new");
+      well.root.made = made;
+      well.whenStoring((identityOf) => seen.push(identityOf(made)));
+      well.root.book.title; // migrates the book, in a commit of its own
+    });
+    assert.deepEqual(seen, [model.identityOf(made)], "told once, with the identity the transaction gave it");
+    assert.notEqual(seen[0], undefined);
   });
 
   it("are not asked about by the checks before writes: they are no user's writes", function () {

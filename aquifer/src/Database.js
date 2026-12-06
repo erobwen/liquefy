@@ -28,6 +28,8 @@
  *   tombstone(id, fields), db.tombstones(),      what to keep of a reclaimed object, written
  *   db.clearTombstone(id)                        in the transaction that deletes it
  *   db.collector.backlog()                       how much collector work is pending
+ *   db.identity, db.backup(path)                 which database this is; a copy, which is
+ *                                                another database once it is opened
  */
 
 import { MemoryStore } from "./store/MemoryStore.js";
@@ -49,6 +51,12 @@ const PIN_FANOUT = 64;
  * Two levels of 64, so that a bucket stays small however many objects are pinned: a pin rewrites
  * its bucket, and with one level of 64 buckets, each held a sixty-fourth of everything pinned.
  */
+function newIdentity() {
+  const bytes = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 function pinPlace(id) {
   let hash = 0x811c9dc5;
   for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 0x01000193);
@@ -74,6 +82,13 @@ export class Database {
     this.options = options;
     this.store = store;
     store.transaction((tx) => {
+      // The database's identity: made with it, and made anew when a backup of it is opened, so
+      // that what remembers commit numbers and ids of one database can tell it from another, or
+      // from an earlier copy of itself, which would hand them out again (see backup()).
+      if (tx.get("meta/database") === undefined || tx.get("meta/backup")) {
+        tx.put("meta/database", newIdentity());
+        if (tx.get("meta/backup")) tx.delete("meta/backup");
+      }
       if (tx.has(keys.objectKey(ROOT))) {
         // A store made before cohorts had keys for the scheduler is given them, once (K1).
         if (!tx.get("meta/cohortKeys")) {
@@ -124,7 +139,23 @@ export class Database {
     });
     /** The commit number of the last application transaction run through this object. */
     this.lastCommit = this.commit();
+    /** This database's identity, a string: another for every database, and for every backup of it opened. */
+    this.identity = store.get("meta/database");
     this.clearPins();
+  }
+
+  /**
+   * Copies the database, as it is at its last commit, into the directory `path`, while it runs.
+   * The copy is marked as a backup: opened, it takes a new identity (`db.identity`), so that a
+   * database restored from it is not taken for the one it was copied from. That one has gone on
+   * to hand out commit numbers and ids that the copy will hand out again, to other objects.
+   *
+   * Only a store that can copy itself does it (LmdbStore). A copy made otherwise, of the files of
+   * a stopped database, keeps the identity of the database.
+   */
+  backup(path) {
+    if (typeof(this.store.backup) !== "function") throw new Error("This store cannot back up its database.");
+    return this.store.backup(path, { "meta/backup": true });
   }
 
   /**

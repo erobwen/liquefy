@@ -43,6 +43,41 @@ describe("A database on LMDB", () => {
     assert.deepEqual(checkIntegrity(store, { quiescent: true }), []);
   });
 
+  it("keeps its identity when opened again, and a backup of it opened has another", async () => {
+    let store = open();
+    let db = new Database({ store, options });
+    const identity = db.identity;
+    assert.match(identity, /^[0-9a-f]{24}$/);
+    let doc;
+    db.transaction((tx) => tx.set(ROOT, "doc", ref(doc = tx.create({ title: "before" }))));
+    const backupPath = join(path, "backup");
+    await db.backup(backupPath);
+    await assert.rejects(db.backup(backupPath), /already/);
+    db.transaction((tx) => tx.set(doc, "title", "after"));
+    const commit = db.lastCommit;
+    store.close();
+    stores.length = 0;
+
+    store = open();
+    assert.equal(new Database({ store, options }).identity, identity);
+    store.close();
+    stores.length = 0;
+
+    // Restored: the copy has what was committed before it was made, under another identity,
+    // and hands out the commit numbers that the database went on to hand out.
+    const copy = new LmdbStore(backupPath, { noSync: true });
+    stores.push(copy);
+    const restored = new Database({ store: copy, options });
+    assert.notEqual(restored.identity, identity);
+    assert.equal(restored.get(doc).title, "before");
+    assert.ok(restored.lastCommit < commit);
+    copy.close();
+    stores.length = 0;
+    const again = new LmdbStore(backupPath, { noSync: true });
+    stores.push(again);
+    assert.equal(new Database({ store: again, options }).identity, restored.identity, "renewed once, as it is opened first");
+  });
+
   it("continues a collection that was interrupted by closing the database", () => {
     let store = open();
     let db = new Database({ store, options });

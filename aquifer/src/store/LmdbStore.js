@@ -20,6 +20,8 @@
  */
 
 import { open } from "lmdb";
+import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 
 /** The end of the key range of a prefix: keys are ASCII, so this sorts after all of them. */
 const END = "￿";
@@ -182,6 +184,28 @@ export class LmdbStore {
     } finally {
       this.inTransaction = false;
       this.writes = null;
+    }
+  }
+
+  /**
+   * Copies the database into the directory `path` (made if missing; it must not hold a
+   * database), as it is at its last commit, while it stays open: LMDB's copy runs in a read
+   * transaction, and writes go on meanwhile. `marks`, keys and values, are then written into
+   * the copy alone. Database.backup() marks it as a backup.
+   */
+  async backup(path, marks = {}) {
+    if (this.inTransaction || this.batchTransaction !== null) throw new Error("A backup is not made inside a transaction.");
+    if (existsSync(join(path, "data.mdb"))) throw new Error(`There is a database in ${path} already.`);
+    mkdirSync(path, { recursive: true });
+    await this.db.backup(path, false);
+    if (Object.keys(marks).length === 0) return;
+    const copy = open({ path, sharedStructuresKey: Symbol.for("structures") });
+    try {
+      copy.transactionSync(() => {
+        for (const [key, value] of Object.entries(marks)) copy.putSync(key, value);
+      });
+    } finally {
+      await copy.close();
     }
   }
 

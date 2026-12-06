@@ -1,22 +1,25 @@
-![Cascade](cascade/images/menu-bar-logo.svg "Cascade")
+![Liquefy](landing/images/liquefy-logo.svg "Liquefy")
 
 # Liquefy
 
-Reactive, JavaScript-first components, one repository for all of them -
-heading for **full stack reactivity**: the same live JavaScript objects, from
-the database to the screen.
+**Full stack reactivity for JavaScript: live objects, from disk to DOM.** The
+browser and the server share the same objects, of the application's own
+classes, and every change flows to wherever it is shown, piece by piece - not
+through API calls. No API layer, no serialization code, no deletion code, no
+cache to invalidate, and no polling.
 
-- **[Cascade](#cascade)** - the front end framework, on
-  [cascade.reactive](cascade.reactive#readme), the reactive core.
-- **[Aquifer](#aquifer)** - a garbage collected JavaScript object database, the
-  first piece of the full stack. A prototype.
-- **[Deepwell](#deepwell)** - persistent JavaScript objects on top of Aquifer. In progress.
-- **[Fountain](#fountain)** - the server on top of that. In progress.
-- **[Flow](#flow)** - the generation before Cascade, kept for its history.
+Four parts, named for the path water takes from under ground to the user:
 
-**[Try the demo](https://erobwen.github.io/liquefy/cascade/)** - every page has a
-button showing its own code. (And [Flow's demo](https://erobwen.github.io/liquefy/flow/) - both
-from [erobwen.github.io/liquefy](https://erobwen.github.io/liquefy/).)
+- **[Aquifer](#aquifer)** - a garbage collected object database, on LMDB. A prototype.
+- **[Deepwell](#deepwell)** - persistent JavaScript objects of your own classes, on Aquifer. A prototype.
+- **[Fountain](#fountain)** - the server: users, sessions, rules, and the protocol that keeps every client's objects current. A prototype.
+- **[Cascade](#cascade)** - the front end framework, on temporal signals. Released, and usable on its own.
+
+**[erobwen.github.io/liquefy](https://erobwen.github.io/liquefy/)** - what it
+is, in pictures; **[the guide](https://erobwen.github.io/liquefy/guide/)** - how
+to run the examples and build on the whole stack; and
+**[the Cascade demo](https://erobwen.github.io/liquefy/cascade/)** - every page
+has a button showing its own code.
 
 ## Cascade
 
@@ -113,57 +116,36 @@ from 3.x? See [Upgrading to Cascade 4.0](cascade/docs/upgrading-to-4.md).
 ## Aquifer
 
 A JavaScript-first persistent object database with change-driven garbage
-collection: objects stay plain JavaScript objects, and whatever can no longer
-be reached is found and reclaimed incrementally, as references change, without
-ever scanning the whole database. It is a prototype, not yet published - see
-[aquifer](aquifer#readme), and [aquifer.visualizer](aquifer.visualizer#readme),
-which shows its collector at work step by step.
+collection: records and references in transactions, on LMDB. Nothing is
+deleted; whatever can no longer be reached is found and reclaimed
+incrementally, as references change, without ever scanning the whole
+database. A database is backed up while it runs. See [aquifer](aquifer#readme), and
+[aquifer.visualizer](aquifer.visualizer#readme), which shows its collector at
+work step by step.
 
 ## Deepwell
 
-The layer on top of Aquifer: it turns Aquifer's records into persistent
-JavaScript objects that server code loads, reads and writes like any others.
-Usable on its own, without clients. In progress, not yet published: objects
-over records, loading and unloading, selectors, checks before writes, volatile
-objects, migrations and indexes run and are tested - see
-[deepwell](deepwell#readme) for its design and the specification of its
-data model.
+The layer on top of Aquifer: persistent JavaScript objects of the
+application's own classes, which server code loads, reads and writes like any
+others - loaded as they are read, let go when nothing holds them, with
+indexes, lazy migrations and transactions. Usable on its own, without
+clients. See [deepwell](deepwell#readme), and
+[the data model](deepwell/documents/data-model.md).
 
 ## Fountain
 
-The server on top of Deepwell, for full stack reactivity: clients
-subscribe to persistent objects over WebSockets and stay in sync as they
-change, with users and authorization per object built in from the start.
-In progress, not yet published: the user model (users, sessions, signing in,
-the session's remote methods, authorization) observation (what each
-session is to be sent after each commit), selections, the protocol
-with writes from clients, the client store in Cascade, presence, code versions,
-and a WebSocket transport run and are tested, with [a demo](fountain.demo#readme)
-of a board edited live from several tabs (`npm run fountain:demo`) - see [fountain](fountain#readme), and the design in
-[the whitepaper](fountain/whitepaper.md).
-
-## Flow
-
-The generation before Cascade. Flow is what you get if you take all the
-capabilities of MobX + React and integrate them into one unit: components
-that build reactively, auto-observed state, minimal DOM updates and
-transition animations. Cascade now does all of that too, and its models and
-components are plain timeless observables, nearly as cheap as Flow's - so
-Flow is kept mainly for its history: the ideas in Cascade go back a long way.
-[Try its demo](https://erobwen.github.io/liquefy/flow/).
-
-Flow's reactive engine is causality, which began as a standalone library
-(published as `causalityjs`, now historical), was moved here as
-`@liquefy/causality`, and is succeeded by cascade.reactive.
-
-| Package | |
-|---|---|
-| [@liquefy/causality](causality#readme) | The reactive engine (ES6 proxies, like MobX) |
-| [@liquefy/flow.core](flow.core#readme) | The component model |
-| [@liquefy/flow.dom](flow.DOM#readme) | Rendering in the browser, and animations |
-| [@liquefy/basic-ui](flow.ui/basic#readme) | Basic widgets and layout |
-| [@liquefy/themed-ui](flow.ui/themed#readme) | Themed widgets |
-| [@liquefy/ui-material](flow.ui/material#readme) | A Material Design theme, on mdui 2 |
+The server on top of Deepwell: clients subscribe to the objects they show,
+over WebSockets, and stay in step as they change, with users and
+authorization per object built in. It has the client store for Cascade, live
+queries, presence, jobs and worker processes for long work that everyone
+follows, gated and locked subscriptions for writes that must not cross, code
+versions that reload old clients, and clients that start over when the
+database is restored from a backup. See [fountain](fountain#readme),
+the design in [the whitepaper](fountain/whitepaper.md), and two applications:
+[a board](fountain.demo#readme) edited live from several tabs
+(`npm run fountain:demo`) and [a picture library](fountain.pictures#readme)
+with batch conversions (`npm run fountain:pictures`). Start with
+[the guide](documents/getting-started.md).
 
 ## Development
 
@@ -172,10 +154,11 @@ the root, links every package to the others:
 
 ```console
 npm install
-npm test            # every package's tests
-npm run demo        # the Cascade demo, at http://localhost:5173
-npm run flow:demo   # the Flow demo
-npm run build:site  # both demos, as deployed to GitHub Pages - see .github/workflows
+npm test                  # every package's tests
+npm run demo              # the Cascade demo, at http://localhost:5173
+npm run fountain:demo      # the full stack's demo, at http://localhost:5190
+npm run build:guide       # the landing page and the guide, into site/
+npm run build:site        # the whole site, as deployed to GitHub Pages - see .github/workflows
 ```
 
 A release: bump the versions of the packages that changed (`npm run release:check`
@@ -183,8 +166,14 @@ lists what would be published), commit, and push a version tag - `git tag v1.0.1
 `git push origin main v1.0.1`. GitHub Actions tests and publishes them (see
 `.github/workflows/release.yml`).
 
-This repository is a more mature version of the experiments in
-[reactive-flow](https://github.com/erobwen/reactive-flow).
+## History
+
+Cascade has a predecessor. Its reactive core began as a standalone library,
+`causalityjs`, came here as [causality](causality#readme), and was followed by
+cascade.reactive. On causality stood **Flow**, the framework before Cascade,
+kept here for its history (`flow.*`, and [its demo](https://erobwen.github.io/liquefy/flow/),
+`npm run flow:demo`); it is not developed further. And before this repository
+came the experiments in [reactive-flow](https://github.com/erobwen/reactive-flow).
 
 ## License
 

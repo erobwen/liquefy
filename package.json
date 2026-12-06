@@ -2,7 +2,7 @@
   "name": "liquefy",
   "private": true,
   "version": "1.0.0",
-  "description": "The liquefy monorepo: Cascade, a reactive front end framework built on temporal signals - and Flow, the generation before it.",
+  "description": "Liquefy: full stack reactivity for JavaScript - Aquifer, Deepwell, Fountain and Cascade - with Flow, Cascade's predecessor, kept for its history.",
   "author": "Robert Renbris",
   "license": "ISC",
   "workspaces": [

@@ -48,6 +48,12 @@
       .diagram { overflow-x: auto; border-radius: 18px; }
       .diagram img { display: block; min-width: 680px; width: 100%; }
       .diagram:focus-visible { outline: 3px solid var(--coral); outline-offset: 3px; }
+      .diagram.screenshot { background: #fff; padding: 10px; }
+      .diagram.screenshot img { width: auto; margin: 0 auto; }
+      .points { max-width: 760px; padding-left: 20px; margin: 0 0 24px; }
+      .points li { margin: 0 0 10px; }
+      .points strong { color: var(--text); }
+      .aside { max-width: 760px; color: var(--text-soft); }
       figcaption { margin-top: 10px; font-size: 15px; color: var(--text-soft); }
 
       /* The header */
@@ -208,6 +214,77 @@
           <figcaption>
             Nothing is fetched whole. A client subscribes to what it shows; objects arrive as they are asked for, and only
             what changed is sent again.
+          </figcaption>
+        </figure>
+      </section>
+
+      <section aria-labelledby="publish">
+        <h2 id="publish">Publication and subscription, not request and response</h2>
+        <p class="lead">
+          A client does not ask for data, and ask again to see whether it changed. It subscribes to the part of the
+          objects it shows, and the server publishes to it what that part holds, and then every change to it, as it
+          is made, by whoever made it.
+        </p>
+        <ul class="points">
+          <li><strong>A subscription selects objects.</strong> It starts from one object, and a selector says what
+            it takes in: an album and its pictures, or a page of a query. The server keeps the selection current: an
+            object that comes into it is sent, one that leaves it is let go.</li>
+          <li><strong>A write is an assignment.</strong> It is made to the client's copy at once, sent to the server
+            as a small transaction, checked against the class's rules, saved, and published to every client that
+            holds the object, the writer's other tabs too.</li>
+          <li><strong>Two users see the same thing</strong> with no extra code, and a client that loses its
+            connection resumes from the last change it saw.</li>
+        </ul>
+        <figure>
+          <div class="diagram" tabindex="0" role="region" aria-label="The publication and subscription diagram, scrollable">
+            <img src="images/publish-subscribe.svg" width="960" height="494"
+              alt="ann's browser, the server and ben's browser. The server stores every object; ann's and ben's subscriptions each select a part, and both hold an album. ann writes to the album, and the server publishes the change to ben." />
+          </div>
+          <figcaption>
+            Each client holds only what its subscription selects. Where two selections overlap, a write from one
+            reaches the other. <a href="guide/fountain/selections.html">Selections</a> in the guide.
+          </figcaption>
+        </figure>
+      </section>
+
+      <section aria-labelledby="collection">
+        <h2 id="collection">Persistent garbage collection</h2>
+        <p class="lead">
+          Nothing in Liquefy is deleted. An application stops referring to an object, and Aquifer's collector finds
+          that it can no longer be reached, and removes it from disk, with the files it owned. It is a garbage
+          collector for a database far larger than memory, and it never traces the database.
+        </p>
+        <ul class="points">
+          <li><strong>Driven by changes.</strong> Each reference added or removed is recorded in the transaction
+            that makes it, and only a removed reference starts a search for garbage. A database that is not changing costs nothing
+            to keep collected.</li>
+          <li><strong>In small steps.</strong> The collector runs between the application's transactions, each step
+            a transaction of its own with a bounded amount of work, so the application never waits long for it. What
+            it costs in all follows the size of the changes, not the size of the database.</li>
+          <li><strong>A spanning tree, in regions.</strong> Reachability is certified by a spanning tree of the
+            references, kept as they change, and cut into regions that split and merge like the pages of a B-tree,
+            with regions of regions above them. Proving a large structure dead costs about its boundary, and deleting
+            it costs its regions, not its objects. Cycles across regions are collected too.</li>
+        </ul>
+        <p class="aside">
+          <strong>A first, as far as we know.</strong> Collectors for persistent object stores were built for the
+          object databases of the 1990s, but they partitioned the store and needed a global marking pass to collect
+          garbage cycles that span partitions. Keeping reachability as a spanning tree, updated with each change,
+          was shown for a heap in memory in 2025, as Arborescent GC. Aquifer brings it to disk, with regions as the
+          unit of I/O: we know of no other collector for persistent storage that collects cycles across partitions
+          without ever tracing the store. As any collector of this kind must, it has workloads that defeat it; on
+          those, it keeps its steps short and lets the garbage wait.
+        </p>
+        <figure>
+          <div class="diagram screenshot" tabindex="0" role="region" aria-label="A screenshot of the collector's visualizer, scrollable">
+            <img src="images/garbage-collector.png" width="806" height="553"
+              alt="Aquifer's visualizer: objects as nodes inside region boxes, references as arrows, and an outlined cohort of objects that a removed reference cut off from the root, some marked and some unstable." />
+          </div>
+          <figcaption>
+            Aquifer's visualizer, stepping through the collector. Objects sit in their regions, the boxes. The outlined
+            cohort is what a removed reference cut off: marked (filled) and unstable (rings), checked for another way
+            back to the root before it is reclaimed. <a href="guide/aquifer/garbage-collection.html">The garbage
+            collector</a> in the guide.
           </figcaption>
         </figure>
       </section>

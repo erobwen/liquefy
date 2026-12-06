@@ -266,6 +266,60 @@ function objectsNotEndpoints() {
     body);
 }
 
+/**
+ * Publication and subscription: the server holds every object, each client the part its
+ * subscription selects, and a write to an object two clients hold reaches the other.
+ */
+function publishSubscribe() {
+  // The server's objects, and the parts that two subscriptions select. The album is in both.
+  const at = { root: [480, 118], p: [420, 196], q: [540, 196], a: [380, 266], album: [480, 266], d: [580, 266], b: [380, 336], e: [580, 336] };
+  const edges = [["root", "p"], ["root", "q"], ["p", "a"], ["p", "album"], ["q", "album"], ["q", "d"], ["a", "b"], ["d", "e"]];
+  const ann = ["p", "a", "b", "album"], ben = ["q", "album", "d", "e"];
+  const graph = (names, dx, color) => {
+    let g = "";
+    for (const [from, to] of edges) {
+      if (!names.includes(from) || !names.includes(to)) continue;
+      g += `<path d="M${at[from][0] + dx},${at[from][1]} L${at[to][0] + dx},${at[to][1]}" stroke="${color}" stroke-opacity="0.55" stroke-width="3"/>`;
+    }
+    for (const name of names) {
+      const [x, y] = at[name];
+      const album = name === "album";
+      g += `<circle cx="${x + dx}" cy="${y}" r="${album ? 14 : 11}" fill="${album ? colors.coral : CARD}" stroke="${album ? colors.coral : color}" stroke-width="4"/>`;
+      if (album) g += text(x + dx, y + 36, "album", { size: 13.5, color: TEXT, anchor: "middle", font: MONO });
+    }
+    return g;
+  };
+  const panel = (x, w, title, where, color) =>
+    `<rect x="${x}" y="40" width="${w}" height="362" rx="14" fill="${color}" fill-opacity="0.07" stroke="${color}" stroke-opacity="0.45" stroke-width="1.5"/>` +
+    text(x + w / 2, 70, title, { size: 18, weight: 700, color, anchor: "middle" }) +
+    text(x + w / 2, 386, where, { size: 13.5, anchor: "middle" });
+  let body = "";
+  body += panel(30, 210, "ann's browser", "holds what ann's view shows", colors.cascade);
+  body += panel(330, 300, "The server", "stores every object; a subscription selects a part", colors.fountain);
+  body += panel(720, 210, "ben's browser", "holds what ben's view shows", colors.cascade);
+  // The two subscriptions, as the server sees them: they overlap in the album.
+  body += `<rect x="352" y="160" width="156" height="196" rx="12" fill="none" stroke="${colors.cascade}" stroke-width="2" stroke-dasharray="6 5"/>`;
+  body += `<rect x="452" y="160" width="156" height="196" rx="12" fill="none" stroke="${colors.cascade}" stroke-width="2" stroke-dasharray="6 5"/>`;
+  body += text(360, 154, "ann's subscription", { size: 12.5, color: colors.cascade });
+  body += text(600, 154, "ben's", { size: 12.5, color: colors.cascade, anchor: "end" });
+  body += graph(Object.keys(at), 0, colors.fountain);
+  body += graph(ann, -320, colors.cascade);
+  body += graph(ben, 320, colors.cascade);
+  // ann writes; the server saves it and publishes it to ben, who holds the album too.
+  const flow = (x0, x1, above, below) =>
+    `<path d="M${x0},228 L${x1 - 4},228" stroke="${colors.coral}" stroke-width="4" stroke-linecap="round"/>` + arrowHead(x1 - 2, 228, "right", colors.coral, 8) +
+    text((x0 + x1) / 2, 214, above, { size: 13, color: TEXT, anchor: "middle" }) +
+    text((x0 + x1) / 2, 250, below, { size: 13, color: SOFT, anchor: "middle" });
+  body += flow(246, 326, "writes", "the album");
+  body += flow(636, 716, "publishes", "the change");
+  body += text(480, 440, "ann writes to the album. The server saves the write, and publishes it to every client whose", { size: 15, color: TEXT, anchor: "middle" });
+  body += text(480, 464, "subscription holds the album: ben sees it at once. A write from ben takes the same path back.", { size: 15, color: TEXT, anchor: "middle" });
+  return illustration(960, 494, "Publication and subscription",
+    "Three panels: ann's browser, the server and ben's browser. The server stores every object of a small graph. ann's subscription selects one part of it, and ben's another, and the two overlap in one object, an album. Each browser holds copies of only the objects its subscription selects. ann writes to the album: the write goes to the server, which saves it and publishes the change to ben's browser, which holds the album too. A write from ben takes the same path back.",
+    body);
+}
+
 writeFileSync(join(out, "the-water-cycle.svg"), waterCycle());
+writeFileSync(join(out, "publish-subscribe.svg"), publishSubscribe());
 writeFileSync(join(out, "objects-not-endpoints.svg"), objectsNotEndpoints());
 console.log("Logos and illustrations written to", out);

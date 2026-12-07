@@ -142,6 +142,7 @@ export class Queries {
       } catch (thrown) {
         // Clients read it: only an error meant for them says what it is (protocol M3).
         error = thrown && thrown.isPublic === true ? String(thrown.message) : "The query could not be computed.";
+        if (thrown?.isPublic !== true) this.fountain.onError(thrown, { what: "a query could not be computed", query });
       }
     });
     // What the range is read from is always a read, also when the computation stopped early.

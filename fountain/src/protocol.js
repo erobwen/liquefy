@@ -207,8 +207,9 @@ export class ServerConnection {
       // What the server's own code threw, such as a selector, canRead or maySubscribe, is not
       // told: only what the protocol, or authorization, means for the client (M3, review of
       // 2026-12-05).
-      const message = error && error.isPublic === true ? String(error.message) : "The server could not handle the message.";
-      this.send({ type: "protocolError", message });
+      const told = error && error.isPublic === true ? String(error.message) : "The server could not handle the message.";
+      if (error?.isPublic !== true) this.fountain.onError(error, { what: "a message of type " + JSON.stringify(String(message?.type).slice(0, 64)) + " could not be handled" });
+      this.send({ type: "protocolError", message: told });
       this.close();
     }
   }

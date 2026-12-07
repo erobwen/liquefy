@@ -515,6 +515,8 @@ The server runs the method synchronously, in one transaction, and answers:
 
 **M3. A failed call writes nothing.** A method that throws commits nothing, and the error returned carries only what the method chose to put in it, not the server's internal error.
 
+The same holds for `protocolError`, which carries the message only of an error that breaks the protocol or authorization, and for a query's `error` (queries.md Q9). What the server's own code threw there, such as a selector, `canRead` or a query's filter, is given to `createFountain({ onError })` instead, as `onError(error, { what })`, and by default written to the console.
+
 **Open.** Calls are not idempotent across reconnection: a call that was sent on a lost connection may or may not have run. The proposal is that calls are not resent automatically; the promise is rejected with a connection error, and the application decides. A method that must not run twice can take an identity as an argument, and check it.
 
 **External effects.** A method registers external effects, which run after its commit (whitepaper section 4.5). They are not part of the protocol.

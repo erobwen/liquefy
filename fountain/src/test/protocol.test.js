@@ -870,13 +870,17 @@ describe("protocol: what a client is told", function () {
     const world = started();
     stocked(world.fountain, world.well);
     world.fountain.registerSelector("boom", { WireShelf: () => { throw new Error("A secret of the server's."); } });
+    const logged = [];
+    world.fountain.onError = (error, { what }) => logged.push([error.message, what]);
     const token = aliceToken(world);
     const alice = raw(world, "alice2", token);
     alice.connection.receive({ type: "subscribe", sub: 1, selector: "boom", start: alice.call("shelf").$ref });
     assert.deepEqual(alice.sent.at(-1), { type: "protocolError", message: "The server could not handle the message." });
+    assert.deepEqual(logged, [["A secret of the server's.", "a message of type \"subscribe\" could not be handled"]], "given to the server's onError");
     const other = raw(world, "other");
     other.connection.receive({ type: "nonsense" });
     assert.deepEqual(other.sent.at(-1), { type: "protocolError", message: "No message of type \"nonsense\"." });
+    assert.equal(logged.length, 1, "what breaks the protocol is the client's, and not logged");
   });
 
   it("answers a stored transaction as stored, and sends every connection its delivery, when a callback throws after the commit", function () {

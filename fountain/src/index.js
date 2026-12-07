@@ -457,8 +457,13 @@ function referencesIn(value, into) {
   return into;
 }
 
+/** How a Fountain reports, by default, an error that a client is not told of: on the console. */
+function logError(error, { what }) {
+  console.error("Fountain: " + what + ":", error);
+}
+
 export class Fountain {
-  constructor({ well, Session: SessionClass = Session, superUser, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true, maxSubscriptions = 1000 } = {}) {
+  constructor({ well, Session: SessionClass = Session, superUser, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true, maxSubscriptions = 1000, onError = logError } = {}) {
     if (!well) throw new Error("createFountain() needs a Deepwell store: { well }.");
     if (SessionClass !== Session && !(SessionClass.prototype instanceof Session)) throw new Error("A Fountain's session class extends Session.");
     if (!registered) {
@@ -484,6 +489,9 @@ export class Fountain {
     this.now = now;
     this.code = code; // the application's code version, which clients must have (protocol section 4.1)
     this.maxSubscriptions = maxSubscriptions; // how many subscriptions one connection may have (protocol section 6.1)
+    // What the server's own code threw where a client is told only that something failed (protocol
+    // M3): a query's computation, and a message the server could not handle. `onError(error, { what })`.
+    this.onError = onError;
     // Gradual delivery (whitepaper 8.18, observation.md D10): when more than `threshold`
     // objects join a session at once, their records are sent `batch` at a time, in turns of
     // their own, and the rest are announced meanwhile. A client's subscription is computed

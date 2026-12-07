@@ -211,6 +211,8 @@ describe("queries (queries.md)", function () {
 
   it("keep their result when the filter throws, and say what was thrown, if it is meant for clients (Q9)", function () {
     const world = started(10);
+    const logged = [];
+    world.fountain.onError = (error, { what, query }) => logged.push([error.message, what, query !== undefined]);
     const query = world.fountain.query(world.session, world.root.byRank, { limit: 3 }, { filter: (item) => {
       if (item.name === "boom") throw new RemoteError("Cannot filter this one.");
       if (item.name === "internal") throw new Error("A secret of the server's.");
@@ -222,6 +224,8 @@ describe("queries (queries.md)", function () {
     assert.deepEqual(names(query.items), ["item0", "item1", "item2"].map((name, i) => (i === 0 ? "boom" : name)));
     world.well.atomic(() => { world.root.items[0].name = "internal"; });
     assert.equal(query.error, "The query could not be computed.", "an error not meant for clients is not told (protocol M3)");
+    assert.deepEqual(logged.at(-1), ["A secret of the server's.", "a query could not be computed", true], "but given to the server's onError");
+    assert.ok(logged.every(([message]) => message !== "Cannot filter this one."), "what clients are told is not");
     world.well.atomic(() => { world.root.items[0].name = "fine"; });
     assert.equal(query.error, null);
   });

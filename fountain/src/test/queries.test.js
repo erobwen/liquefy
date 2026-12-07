@@ -2,7 +2,7 @@
 // items follow the data, computed again in the transactions that touch it.
 import assert from "assert";
 import { transaction, Synchronized, synchronized, registerClasses, model, Index } from "@liquefy/deepwell";
-import { Session } from "../index.js";
+import { Session, RemoteError } from "../index.js";
 import { server, link, pump, newClient, signIn, random } from "./harness.js";
 
 class QItem extends Synchronized {
@@ -209,16 +209,19 @@ describe("queries (queries.md)", function () {
     assert.deepEqual(names(query.items), ["item0", "item1", "item2"], "a stopped query is not computed");
   });
 
-  it("keep their result when the filter throws, and say what was thrown (Q9)", function () {
+  it("keep their result when the filter throws, and say what was thrown, if it is meant for clients (Q9)", function () {
     const world = started(10);
     const query = world.fountain.query(world.session, world.root.byRank, { limit: 3 }, { filter: (item) => {
-      if (item.name === "boom") throw new Error("Cannot filter this one.");
+      if (item.name === "boom") throw new RemoteError("Cannot filter this one.");
+      if (item.name === "internal") throw new Error("A secret of the server's.");
       return true;
     } });
     world.well.atomic(() => { world.root.items[0].name = "boom"; });
     assert.equal(world.root.items[0].name, "boom", "the transaction was stored");
     assert.equal(query.error, "Cannot filter this one.");
     assert.deepEqual(names(query.items), ["item0", "item1", "item2"].map((name, i) => (i === 0 ? "boom" : name)));
+    world.well.atomic(() => { world.root.items[0].name = "internal"; });
+    assert.equal(query.error, "The query could not be computed.", "an error not meant for clients is not told (protocol M3)");
     world.well.atomic(() => { world.root.items[0].name = "fine"; });
     assert.equal(query.error, null);
   });

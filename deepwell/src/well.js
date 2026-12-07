@@ -89,7 +89,7 @@ export function createWellHost(model) {
 }
 
 export class Well {
-  constructor(model, { store, classes, options = {} } = {}, onClose = () => {}) {
+  constructor(model, { store, classes, options = {}, onError = null } = {}, onClose = () => {}) {
     if (!store) throw new DataModelError("open() needs a store: Aquifer's MemoryStore or LmdbStore.");
     this.model = model;
     this.indexes = model.indexes;
@@ -106,6 +106,9 @@ export class Well {
     this.noted = new Set(); // of those, objects written only for what their records say of their indexes (noteChanged)
     this.events = [];
     this.commitListeners = [];
+    // What a commit listener throws: the commit is stored, so it is reported, not thrown out of
+    // the transaction. By default it is thrown again on its own, as an uncaught error.
+    this.onError = onError ?? ((error) => queueMicrotask(() => { throw error; }));
     this.loading = 0;
     this.resolve = (id) => this.resolveWeak(id); // what a weak reference finds by its identity
 
@@ -703,7 +706,7 @@ export class Well {
     if (created.length === 0 && storedChanged.length === 0) {
       this.writePins();
       const change = { commit: null, created, changed, events, volatileCreated, volatileChanged, migration };
-      for (const listener of this.commitListeners) listener(change);
+      this.tellCommit(change);
       return;
     }
 
@@ -751,7 +754,24 @@ export class Well {
       reference.resolve ??= this.resolve;
     }
     const change = { commit: this.lastCommit, created, changed, events, volatileCreated, volatileChanged, migration };
-    for (const listener of this.commitListeners) listener(change);
+    this.tellCommit(change);
+  }
+
+  /**
+   * Tells every commit listener of a commit. The transaction is over, and its records stored:
+   * what a listener throws neither undoes it nor keeps the listeners after it from hearing of it,
+   * and goes to `onError`. Thrown out of the transaction, it made Fountain answer a client's
+   * transaction that was stored as refused, and skip what the other connections were to be sent
+   * (review of 2026-12-05).
+   */
+  tellCommit(change) {
+    for (const listener of [...this.commitListeners]) {
+      try {
+        listener(change);
+      } catch (error) {
+        this.onError(error);
+      }
+    }
   }
 
   /*------------------------------------------------------------------
@@ -1020,7 +1040,10 @@ export class Well {
     return () => { this.flushSteps = this.flushSteps.filter((other) => other !== step); };
   }
 
-  /** Calls `listener({ commit, created, changed, events })` after each commit. Returns a remover. */
+  /**
+   * Calls `listener({ commit, created, changed, events })` after each commit. Returns a remover.
+   * What it throws goes to the `onError` the store was opened with (`tellCommit`).
+   */
   onCommit(listener) {
     this.commitListeners.push(listener);
     return () => { this.commitListeners = this.commitListeners.filter((other) => other !== listener); };

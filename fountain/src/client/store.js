@@ -410,6 +410,9 @@ export class ClientStore {
         // selections, which may hold records of what they made (protocol R2).
         pending: this.pending.filter((pending) => !pending.unsent && typeof(pending.message.tx) === "string").map((pending) => pending.message.tx),
       };
+      // How many of its refusals it has been told of: a server that restarted numbers those it
+      // answers now after them (protocol section 7.3).
+      if (this.refusalCount > 0) hello.resume.refusals = this.refusalCount;
     }
     send(hello);
   }

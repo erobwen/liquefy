@@ -396,6 +396,8 @@ For an array in a gated subscription, a change is applied only if no other clien
 
 A transaction says how many of its client's refusals the client knew of when it wrote, in `refusals` (absent for none). The rule of section 7.3, that a positional splice is refused after an earlier one of the same array was, holds for the transactions written before the client knew: one that says it knew is taken. Without this a client could never change such an array by position again, and so never force it.
 
+The server numbers a client's refusals after every one the client says it has been told of, in a transaction or in `resume.refusals`, so that the numbers go on after a restart, where the server's count starts again and the client's does not. A refusal is stored with the identities of the arrays it spliced by position: answered again from the table of applied transactions after a restart, it is noted again, with them (review of 2026-12-05).
+
 On the client, a transaction refused as gated is kept, not sent: its writes stay as local values, each field that differs from the server's is `outOfSync`, and so is each array. Later writes to a field that is out of sync join what is kept. `force` sends a field in a new transaction whose `was` is the saved value; an array is forced whole, as one change that replaces what the server has with what the client has.
 
 *Verified:* `gated.test.js`: two clients, one gated, with the other's commit held back while the first writes. No simulator writes gated yet.
@@ -555,6 +557,7 @@ When a connection is lost, the client keeps its objects, its pending transaction
 - `held`: the identities of the stored objects it holds.
 - `stubs`: the identities of the stubs it knows, and of the targets of its weak references.
 - `pending`: the identities of its transactions that were sent and not answered.
+- `refusals`: how many of its refusals it has been told of, as in a transaction (section 7.5). Absent for none.
 
 After `welcome`, it sends its pending transactions again, in order, with the same transaction identities and temporary identities.
 
@@ -563,7 +566,7 @@ After `welcome`, it sends its pending transactions again, in order, with the sam
 1. Answers, in the short form, each transaction in `resume.pending` that this client sent and that was applied or refused (O1), before anything else.
 1. Makes the subscriptions in `resume.subscriptions`.
 2. Sends one `selection` message for each, at one commit, with its complete membership. `objects` holds the record of every member that the client does not hold according to `held`, or that has changed since `resume.commit`. This covers an object that joined a selection while the client was away without itself having changed, such as a paragraph moved into the document.
-3. Lists, in the first of those messages, under `reclaimed`, the identities in `held` and `stubs` that no longer exist.
+3. Lists, in an `at` message after them, under `reclaimed`, the identities in `held` and `stubs` that the client does not know of now (user-model.md S1): those that no longer exist, and those that exist but are no longer in its reach. Which of the two is not said, since the client chooses what it names: listing only what no longer exists would tell anyone whether an identity exists (E1).
 4. Answers resent transactions as usual: from the table of applied transactions (O1), or by applying them.
 
 The client applies each `selection`: members it holds are kept or updated, objects it holds that are in none of the new memberships leave, and reclaimed identities are dropped.

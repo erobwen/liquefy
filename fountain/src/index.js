@@ -992,13 +992,32 @@ export class Fountain {
 
   /**
    * A transaction of a client was refused: the arrays it spliced by position are remembered,
-   * with which of the client's refusals it was (protocol section 7.3).
+   * with which of the client's refusals it was (protocol section 7.3). `seen` is how many of
+   * its refusals the client said it had been told of: the refusal is numbered after those, so
+   * that the numbers go on from before a restart, where the client's count does and this one
+   * starts again (review of 2026-12-05). A refusal is noted once, by its transaction `tx`: also
+   * when it is answered again from the table of applied transactions, after a restart.
    */
-  noteRefused(client, arrays) {
-    let refused = this.refused.get(client);
-    if (refused === undefined) this.refused.set(client, refused = { count: 0, arrays: new Map() });
-    refused.count++;
+  noteRefused(client, arrays, seen = 0, tx = null) {
+    const refused = this.refusalsOf(client);
+    if (tx !== null) {
+      if (refused.txs.has(tx)) return;
+      refused.txs.add(tx);
+    }
+    refused.count = Math.max(refused.count, seen) + 1;
     for (const id of arrays) refused.arrays.set(id, refused.count);
+  }
+
+  /** A client says it has been told of `count` refusals: its next is numbered after them. */
+  sawRefusals(client, count) {
+    const refused = this.refusalsOf(client);
+    refused.count = Math.max(refused.count, count);
+  }
+
+  refusalsOf(client) {
+    let refused = this.refused.get(client);
+    if (refused === undefined) this.refused.set(client, refused = { count: 0, arrays: new Map(), txs: new Set() });
+    return refused;
   }
 
   /**
@@ -1042,7 +1061,18 @@ export class Fountain {
    *-----------------------------------------------------------------*/
 
   committed(change) {
-    this.tellLocks();
+    // What the application's callbacks and the transports throw stops none of the rest: each
+    // connection is sent its delivery all the same (C1). The first is thrown at the end, and
+    // Deepwell gives it to its onError, since the commit is stored (review of 2026-12-05).
+    const errors = [];
+    const guard = (action) => {
+      try {
+        action();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
+    guard(() => this.tellLocks());
     // The splices of arrays, for transforming the positional splices of clients (protocol 7.3).
     if (change.commit !== null) {
       for (const event of change.events) {
@@ -1070,12 +1100,12 @@ export class Fountain {
       const states = this.watchers.get(object);
       if (states !== undefined) for (const state of [...states]) this.retrack(state, object);
     }
-    this.presenceChanged(change);
+    guard(() => this.presenceChanged(change));
 
     const changeSet = ChangeSet.fromCommit(change);
-    for (const listener of this.changeSetListeners) listener(changeSet);
+    for (const listener of [...this.changeSetListeners]) guard(() => listener(changeSet));
     for (const observer of [...this.observers]) {
-      if (this.observers.has(observer) && touches(changeSet, observer.reads)) observer.run(changeSet);
+      if (this.observers.has(observer) && touches(changeSet, observer.reads)) guard(() => observer.run(changeSet));
     }
 
     const states = new Set([...this.touched, ...eventsByState.keys()]);
@@ -1087,7 +1117,8 @@ export class Fountain {
       if (record === undefined) records.set(object, record = clientRecord(this.well, object));
       return record;
     };
-    for (const state of states) this.deliver(state, change.commit, eventsByState.get(state) || new Map(), recordOf);
+    for (const state of states) guard(() => this.deliver(state, change.commit, eventsByState.get(state) || new Map(), recordOf));
+    if (errors.length > 0) throw errors[0];
   }
 
   deliver(state, commit, eventsByObject, recordOf, { whole = false, unsent = 0 } = {}) {
@@ -1097,7 +1128,16 @@ export class Fountain {
     if (delivery === null) return;
     // Kept until taken only where nothing listens: a connection sends each as it is made.
     if (state.deliveryListeners.length === 0) state.outbox.push(delivery);
-    for (const listener of [...state.deliveryListeners]) listener(delivery);
+    // Every connection of the view is sent it, also when sending to one throws (C1).
+    let failed = null;
+    for (const listener of [...state.deliveryListeners]) {
+      try {
+        listener(delivery);
+      } catch (error) {
+        failed ??= error;
+      }
+    }
+    if (failed !== null) throw failed;
   }
 
   /**

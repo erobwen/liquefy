@@ -145,12 +145,35 @@ function unescapeKey(key) {
  * The short answer to a transaction applied or refused before (O1): as it was answered, from
  * its record, stored or, for one that wrote volatile objects only, in memory.
  */
+/**
+ * Notes a refusal answered from the table of applied transactions (O1) as the client's, with the
+ * arrays it spliced by position, unless it was noted already: after a restart, the server knows
+ * of it only from there (section 7.3). `seen` is how many refusals the client knows of.
+ */
+export function noteStoredRefusal(fountain, before, seen) {
+  if (before.refused === null || before.refused === undefined) return;
+  const arrays = Array.isArray(before.refused.arrays) ? before.refused.arrays : [];
+  fountain.noteRefused(before.client, arrays, seen, before.tx);
+}
+
 export function appliedAnswer(fountain, before) {
   const tx = before.tx;
   if (before.refused !== null) return { type: "refused", tx, reason: before.refused.reason, at: before.refused.at, current: [] };
   if (before.volatile === true && before.commit === null) return { type: "volatile", tx, created: { ...before.created }, objects: [], changes: [], left: [] };
   return { type: "commit", commit: fountain.appliedCommit(before), tx, created: { ...before.created } };
 }
+
+/**
+ * A message that breaks the protocol: what it says is meant for the client, which is told it
+ * in `protocolError`. What anything else throws is not (protocol M3).
+ */
+export class ProtocolError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ProtocolError";
+  }
+}
+ProtocolError.prototype.isPublic = true;
 
 /** The counter of a transaction identity, after the client identity and a dot. */
 const COUNTER = /^[0-9]{1,15}$/;
@@ -269,15 +292,19 @@ export function applyTransaction(connection, message) {
   const client = connection.client;
   const tx = message.tx;
   if (typeof(tx) !== "string" || client === null || !tx.startsWith(client + ".") || !COUNTER.test(tx.slice(client.length + 1))) {
-    throw new Error("A transaction's identity is the client identity, a dot and a counter.");
+    throw new ProtocolError("A transaction's identity is the client identity, a dot and a counter.");
   }
   // A transaction that writes only volatile objects, such as a cursor's, is recorded in memory,
   // not stored: after a restart, what it names is gone, and it would be refused (O1).
   const volatileOnly = writesOnlyVolatile(message, (temp) => fountain.tempIdentity(client, temp));
 
-  // Applied already: answered as before (O1), in the short form.
+  const seenRefusals = Number.isSafeInteger(message.refusals) && message.refusals > 0 ? message.refusals : 0; // how many of its refusals the client knew of
+
+  // Applied already: answered as before (O1), in the short form. A refusal the server has
+  // forgotten since, in a restart, is noted again, with the arrays it spliced (section 7.3).
   const before = fountain.appliedTransaction(tx);
   if (before !== null) {
+    noteStoredRefusal(fountain, before, seenRefusals);
     connection.send(appliedAnswer(fountain, before));
     return;
   }
@@ -288,7 +315,6 @@ export function applyTransaction(connection, message) {
   const arrays = new Set(); // identities of the arrays the transaction spliced by position
   const changedArrays = new Set(); // identities of every array it changed
   const gatedArrays = new Set(); // the arrays whose gate was checked
-  const seenRefusals = typeof(message.refusals) === "number" ? message.refusals : 0; // how many of its refusals the client knew of
   let gatedAt = null; // the first write whose gated check failed (G1)
   let at = null;
 
@@ -443,9 +469,12 @@ export function applyTransaction(connection, message) {
     const reason = reasonOf(error);
     // Where it was refused, as the client named it, and no larger than a name: it is stored.
     const where = boundedAt(at);
-    fountain.noteRefused(client, arrays);
-    if (volatileOnly) fountain.rememberVolatileApplied({ tx, client, commit: null, created: Object.freeze({}), refused: Object.freeze({ reason, at: where }) });
-    else fountain.recordApplied(tx, client, null, {}, null, { reason, at: where });
+    fountain.noteRefused(client, arrays, seenRefusals, tx);
+    // The arrays it spliced by position are stored with it, as identities of objects that exist,
+    // so that a restart does not forget them (section 7.3).
+    const refused = { reason, at: where, arrays: [...arrays] };
+    if (volatileOnly) fountain.rememberVolatileApplied({ tx, client, commit: null, created: Object.freeze({}), refused: Object.freeze(refused) });
+    else fountain.recordApplied(tx, client, null, {}, null, refused);
     connection.send({ type: "refused", tx, reason, at: where, current: currentValues(connection, written, changedArrays) });
     return;
   }

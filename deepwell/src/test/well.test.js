@@ -447,6 +447,20 @@ describe("change notification", function () {
     assert.equal(changes[1].events[0].type, "set");
     assert.ok(world.isObservable(changes[1].changed[0]));
   });
+
+  it("tells every listener of a stored commit, and gives what one throws to onError, not to the transaction", function () {
+    const store = new MemoryStore();
+    const errors = [];
+    const well = open({ store, classes, onError: (error) => errors.push(error) });
+    wells.push(well);
+    const heard = [];
+    well.onCommit(() => { throw new Error("A listener's bug."); });
+    well.onCommit((change) => heard.push(change.commit));
+    well.atomic(() => { well.root.title = "kept"; }); // does not throw
+    assert.deepEqual(errors.map((error) => error.message), ["A listener's bug."]);
+    assert.deepEqual(heard, [well.lastCommit], "the listener after it is told");
+    assert.equal(reopen(well).root.title, "kept");
+  });
 });
 
 describe("atomic transactions", function () {

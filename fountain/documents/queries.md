@@ -53,7 +53,7 @@ What a client sees of a query:
 | `from`, `to`, `after`, `before`, `limit`, `reverse` | The range. The client of its session may write them (Q7). |
 | `pageAfter`, `pageBefore` | Cursors to page by, within the range: the page after an entry, or the page before one. The client may write them (Q7). |
 | `stale` | Whether the index has stale members (indexes.md D3): the result may be behind. |
-| `error` | The message of what the computation threw, or null (Q9). |
+| `error` | What the computation threw, or null (Q9). |
 
 The index and the filter are not fields of the query: the client knows the query by what it gives, not by how it is made (whitepaper section 5.6).
 
@@ -86,7 +86,7 @@ The index and the filter are not fields of the query: the client knows the query
 **Q8. A query lives while it is held.** A query is computed until no subscription of its session that started from it is left, after one has, or until the session ends, or has no connection left; then it is stopped, and its reads are forgotten. A query that a session method returned and that no subscription has held yet is computed until then. Like every volatile object, a query does not outlive the connection: after reconnecting, a client asks for it again (section 6).
 *Verified by:* a test that releases the subscription and finds the query stopped, and that a write to its range then touches nothing.
 
-**Q9. A query that throws keeps its result.** When the filter, a `canRead`, or a key in an index's background work throws, the transaction that touched the query is stored all the same, the query keeps its last result, and `error` says what was thrown (whitepaper section 8.16). The next transaction that touches it computes it again.
+**Q9. A query that throws keeps its result.** When the filter, a `canRead`, or a key in an index's background work throws, the transaction that touched the query is stored all the same, the query keeps its last result, and `error` says what was thrown (whitepaper section 8.16): its message if it is meant for clients, a `RemoteError` or another error marked `isPublic`, and otherwise "The query could not be computed.", since clients read it (protocol M3). The next transaction that touches it computes it again.
 
 **Q10. The oracle.** At the end of every transaction, every live query's `items` is the result of Q1 computed from nothing, on members sorted by their keys, unless the index is stale. And a client that applies its deliveries holds the same `items` (Q6).
 *Verified by:* a fuzzer that adds, removes and writes members, changes rights, writes ranges as the session, and makes queries, and after every step compares every query with Q1 computed from nothing, and checks that the session holds every item. Releasing queries, and clients over the protocol with reconnecting, are not in it yet; a client is tested in the test of Q6.

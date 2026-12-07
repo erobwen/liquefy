@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import { model } from "@liquefy/deepwell";
 import { recordReferences } from "./observation.js";
-import { applyTransaction, appliedAnswer, createdIds, resolveTemps, ABSENT } from "./transactions.js";
+import { applyTransaction, appliedAnswer, noteStoredRefusal, createdIds, resolveTemps, ABSENT, ProtocolError } from "./transactions.js";
 import { isPart } from "./selections.js";
 
 export const PROTOCOL = 1;
@@ -152,7 +152,6 @@ export class ServerConnection {
     this.lastCommit = 0; // the last commit the client was told of
     this.answering = null; // deliveries gathered while a subscription is answered
     this.removeDeliveryListener = null;
-    this.reclaimed = null; // what resume found gone, for the first selection after it
     this.currentTx = null; // the client's transaction being applied, whose commit message is to carry it
   }
 
@@ -191,9 +190,9 @@ export class ServerConnection {
 
   take(message) {
     try {
-      if (message === null || typeof(message) !== "object" || typeof(message.type) !== "string") throw new Error("A message is an object with a type.");
+      if (message === null || typeof(message) !== "object" || typeof(message.type) !== "string") throw new ProtocolError("A message is an object with a type.");
       if (this.phase === "hello") {
-        if (message.type !== "hello") throw new Error("Nothing before hello (protocol L1).");
+        if (message.type !== "hello") throw new ProtocolError("Nothing before hello (protocol L1).");
         return this.hello(message);
       }
       switch (message.type) {
@@ -202,10 +201,14 @@ export class ServerConnection {
         case "unsubscribe": return this.unsubscribe(message);
         case "call": return this.call(message);
         case "transaction": return applyTransaction(this, message);
-        default: throw new Error("No message of type \"" + message.type + "\".");
+        default: throw new ProtocolError("No message of type \"" + String(message.type).slice(0, 64) + "\".");
       }
     } catch (error) {
-      this.send({ type: "protocolError", message: String(error && error.message) });
+      // What the server's own code threw, such as a selector, canRead or maySubscribe, is not
+      // told: only what the protocol, or authorization, means for the client (M3, review of
+      // 2026-12-05).
+      const message = error && error.isPublic === true ? String(error.message) : "The server could not handle the message.";
+      this.send({ type: "protocolError", message });
       this.close();
     }
   }
@@ -503,10 +506,6 @@ export class ServerConnection {
       selection.selecting = true;
       subscription.onSelected = () => this.send({ type: "selected", sub, commit: this.lastCommit });
     }
-    if (this.reclaimed !== null) {
-      selection.reclaimed = this.reclaimed;
-      this.reclaimed = null;
-    }
     this.send(selection);
     if (volatileObjects.length > 0) this.send({ type: "volatile", objects: volatileObjects, changes: [], left: [] });
     fountain.tellLocks(); // what is locked of what joined
@@ -548,20 +547,23 @@ export class ServerConnection {
    *-----------------------------------------------------------------*/
 
   resume(resume) {
-    const db = this.fountain.well.db;
     const held = new Set(Array.isArray(resume.held) ? resume.held : []);
-    const known = [...held, ...(Array.isArray(resume.stubs) ? resume.stubs : [])];
-    this.reclaimed = known.filter((id) => !isVolatileId(id) && db.lastChanged(id) === undefined);
+    const named = [...held, ...(Array.isArray(resume.stubs) ? resume.stubs : [])];
     const context = { held, commit: typeof(resume.commit) === "number" ? resume.commit : -1 };
     // The client's transactions that were applied, and whose answers it did not get: answered
     // first, in the short form, so that the objects they made are named before records of them
     // arrive in the selections, and fill the client's own objects (R2). Found by the full-stack
     // simulation: answered after the selections, the client had made new objects for those
     // records, and its own, named late, replaced them with what had changed meanwhile lost.
+    // The refusals it has been told of: those answered now, and those it is told of after, are
+    // numbered after them (section 7.3).
+    const seen = Number.isSafeInteger(resume.refusals) && resume.refusals > 0 ? resume.refusals : 0;
+    this.fountain.sawRefusals(this.client, seen);
     for (const tx of Array.isArray(resume.pending) ? resume.pending : []) {
       if (typeof(tx) !== "string") continue;
       const before = this.fountain.appliedTransaction(tx);
       if (before === null || before.client !== this.client) continue;
+      noteStoredRefusal(this.fountain, before, seen);
       this.send(appliedAnswer(this.fountain, before));
     }
     // What the client knew as stubs it may still name, as far as it knows them; the server
@@ -569,10 +571,19 @@ export class ServerConnection {
     // A locked subscription is taken up with its lock, if that is still to be had (L5).
     const subscriptions = Array.isArray(resume.subscriptions) ? resume.subscriptions : [];
     for (const subscription of subscriptions) this.subscribe({ type: "subscribe", ...subscription }, context);
-    if (this.reclaimed !== null && this.reclaimed.length > 0) {
-      this.send({ type: "at", commit: this.lastCommit, reclaimed: this.reclaimed });
-    }
-    this.reclaimed = null;
+    // What the client named and does not know of now is gone to it, once its subscriptions are
+    // taken up, which they are whole: what no longer exists, and what exists but is no longer in
+    // its reach. Which of the two is not said: the client chooses what it names, and listing only
+    // what no longer exists told anyone whether an identity exists, behind protected objects too
+    // (user-model.md E1, review of 2026-12-05).
+    const fountain = this.fountain;
+    const knows = (id) => {
+      if (this.view.incoming.has(id)) return true;
+      const object = fountain.well.inMemory(id);
+      return object !== undefined && fountain.knows(this.view, object);
+    };
+    const reclaimed = [...new Set(named)].filter((id) => typeof(id) === "string" && !isVolatileId(id) && !knows(id));
+    if (reclaimed.length > 0) this.send({ type: "at", commit: this.lastCommit, reclaimed });
   }
 
   /*------------------------------------------------------------------

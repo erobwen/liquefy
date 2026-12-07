@@ -140,7 +140,8 @@ export class Queries {
       try {
         result = this.result(definition);
       } catch (thrown) {
-        error = String(thrown && thrown.message ? thrown.message : thrown);
+        // Clients read it: only an error meant for them says what it is (protocol M3).
+        error = thrown && thrown.isPublic === true ? String(thrown.message) : "The query could not be computed.";
       }
     });
     // What the range is read from is always a read, also when the computation stopped early.

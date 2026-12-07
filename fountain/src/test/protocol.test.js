@@ -823,3 +823,118 @@ describe("protocol: what a client can make the server keep", function () {
     done();
   });
 });
+
+describe("protocol: what a client is told", function () {
+
+  /** A connection of raw messages: what it is sent goes to `sent`. */
+  function raw(world, client, token = null, resume = undefined) {
+    const sent = [];
+    const connection = world.fountain.connect((message) => sent.push(JSON.parse(JSON.stringify(message))));
+    const hello = { type: "hello", protocol: PROTOCOL, classes: classesDigest(), client, token };
+    if (resume !== undefined) hello.resume = resume;
+    connection.receive(hello);
+    let calls = 0;
+    const call = (method, args = []) => {
+      const number = ++calls;
+      connection.receive({ type: "call", call: number, method, args });
+      return sent.find((message) => message.type === "result" && message.call === number).value;
+    };
+    return { connection, sent, call };
+  }
+
+  /** Alice's token, from a client that signed in. */
+  function aliceToken(world) {
+    const { client, channel } = connectClient(world);
+    pump([channel]);
+    return signIn(client, channel, "alice", "a");
+  }
+
+  it("lists, on resume, what the client named and does not know of, without saying whether it exists (E1)", function () {
+    const world = started();
+    const { open, closed } = stocked(world.fountain, world.well);
+    const named = [id(open), id(closed), "n99999"];
+    const resume = (subscriptions) => ({ commit: 0, held: named, stubs: [], subscriptions, pending: [] });
+    const anonymous = raw(world, "anon", null, resume([]));
+    const told = anonymous.sent.filter((message) => message.reclaimed).flatMap((message) => message.reclaimed);
+    assert.deepEqual(told.sort(), [...named].sort(), "what exists out of its reach is listed as what does not");
+    const token = aliceToken(world);
+    const alice = raw(world, "alice1", token);
+    const shelf = alice.call("shelf").$ref;
+    alice.connection.close();
+    const back = raw(world, "alice1", token, resume([{ sub: 1, selector: "shelf", start: shelf }]));
+    assert.ok(back.sent.some((message) => message.type === "selection"));
+    assert.deepEqual(back.sent.filter((message) => message.reclaimed).flatMap((message) => message.reclaimed), ["n99999"]);
+  });
+
+  it("does not tell what the server's own code threw, only what breaks the protocol (M3)", function () {
+    const world = started();
+    stocked(world.fountain, world.well);
+    world.fountain.registerSelector("boom", { WireShelf: () => { throw new Error("A secret of the server's."); } });
+    const token = aliceToken(world);
+    const alice = raw(world, "alice2", token);
+    alice.connection.receive({ type: "subscribe", sub: 1, selector: "boom", start: alice.call("shelf").$ref });
+    assert.deepEqual(alice.sent.at(-1), { type: "protocolError", message: "The server could not handle the message." });
+    const other = raw(world, "other");
+    other.connection.receive({ type: "nonsense" });
+    assert.deepEqual(other.sent.at(-1), { type: "protocolError", message: "No message of type \"nonsense\"." });
+  });
+
+  it("answers a stored transaction as stored, and sends every connection its delivery, when a callback throws after the commit", function () {
+    const world = started();
+    const { open } = stocked(world.fountain, world.well);
+    const errors = [];
+    world.well.onError = (error) => errors.push(error);
+    const token = aliceToken(world);
+    const writer = raw(world, "writer", token);
+    const reader = raw(world, "reader", token);
+    for (const connection of [writer, reader]) connection.connection.receive({ type: "subscribe", sub: 1, selector: "shelf", start: connection.call("shelf").$ref });
+    world.fountain.onChangeSet(() => { throw new Error("A bug in the application."); });
+    const read = reader.sent.length;
+    writer.connection.receive({ type: "transaction", tx: "writer.1", base: world.well.lastCommit, writes: [{ id: id(open), set: { text: "changed" } }] });
+    assert.equal(open.text, "changed");
+    assert.equal(writer.sent.at(-1).type, "commit", "not refused: " + JSON.stringify(writer.sent.at(-1)));
+    assert.equal(world.fountain.appliedTransaction("writer.1").refused, null);
+    assert.ok(reader.sent.slice(read).some((message) => message.type === "commit"), "the other connection is sent the change");
+    assert.deepEqual(errors.map((error) => error.message), ["A bug in the application."]);
+  });
+
+  it("numbers refusals after those the client was told of, and keeps the arrays of a refusal, across a restart (7.3)", function () {
+    let world = started();
+    const { open } = stocked(world.fountain, world.well);
+    const tags = id(open.tags);
+    const token = aliceToken(world);
+    // Whole: after the restart nothing is in memory, and a gradual selection would hold the tags later.
+    const subscribed = (connection) => connection.connection.receive({ type: "subscribe", sub: 1, selector: "shelf", start: connection.call("shelf").$ref, whole: true });
+    const splice = (insert) => ({ id: tags, splice: { at: 0, remove: 0, insert: [insert] } });
+    const bad = { id: id(open), set: { canRead: 1 } }; // a field named after a method: refused (Z7)
+    const send = (connection, tx, writes, refusals) => {
+      connection.connection.receive({ type: "transaction", tx, base: world.well.lastCommit, writes, ...(refusals === undefined ? {} : { refusals }) });
+      return connection.sent.at(-1).type;
+    };
+    const restart = () => {
+      world.fountain.close();
+      world.well.close();
+      opened.splice(opened.indexOf(world), 1);
+      world = started(world.store);
+    };
+
+    // A refusal the server forgets in a restart, answered again from the table of applied transactions.
+    let alice = raw(world, "alice3", token);
+    subscribed(alice);
+    assert.equal(send(alice, "alice3.1", [splice("a"), bad]), "refused");
+    restart();
+    alice = raw(world, "alice3", token);
+    subscribed(alice);
+    assert.equal(send(alice, "alice3.1", [splice("a"), bad]), "refused", "sent again, answered from the table");
+    assert.equal(send(alice, "alice3.2", [splice("b")]), "refused", "written before it knew: its positions cannot be trusted");
+    assert.equal(send(alice, "alice3.3", [splice("c")], 1), "commit", "written knowing");
+
+    // A client told of five refusals before the restart.
+    restart();
+    const bob = raw(world, "bob3", token, { commit: world.well.lastCommit, held: [], stubs: [], subscriptions: [], pending: [], refusals: 5 });
+    subscribed(bob);
+    assert.equal(send(bob, "bob3.1", [splice("d"), bad], 5), "refused");
+    assert.equal(send(bob, "bob3.2", [splice("e")], 5), "refused", "the sixth refusal, which it did not know of");
+    assert.equal(send(bob, "bob3.3", [splice("f")], 6), "commit");
+  });
+});

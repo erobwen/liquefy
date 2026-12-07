@@ -21,6 +21,9 @@ to run the examples and build on the whole stack; and
 **[the Cascade demo](https://erobwen.github.io/liquefy/cascade/)** - every page
 has a button showing its own code.
 
+A coding agent building an application on the stack should start with
+**[AGENTS.md](AGENTS.md)**: what to read, where to start from, and what not to do.
+
 ## Cascade
 
 A reactive front end framework with an integrated state management system,

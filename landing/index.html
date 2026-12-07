@@ -6,6 +6,7 @@
     <title>Liquefy - live objects, from disk to DOM</title>
     <meta name="description" content="Liquefy is full stack reactivity for JavaScript: the browser and the server share the same objects, and every change flows to wherever it is shown, piece by piece, not through API calls. Cascade, Fountain, Deepwell and Aquifer." />
     <link rel="icon" type="image/svg+xml" href="images/liquefy-icon.svg" />
+    <link rel="alternate" type="text/markdown" href="llms.txt" title="Liquefy, for language models and coding agents" />
     <style>
       :root {
         --navy: #1f2d3b;
@@ -64,6 +65,7 @@
       .tagline { margin: 0 auto 28px; max-width: 700px; font-size: 20px; color: var(--text-soft); }
       .actions { display: flex; flex-wrap: wrap; gap: 10px; }
       header .actions { justify-content: center; }
+      header .agents { margin: 22px auto 0; max-width: 640px; font-size: 15px; color: var(--text-soft); }
       .actions a {
         display: inline-flex;
         align-items: center;
@@ -151,6 +153,11 @@
           <a href="cascade/">Try the Cascade demo</a>
           <a href="https://github.com/erobwen/liquefy">GitHub</a>
         </nav>
+        <p class="agents">
+          Building with a coding agent? Point it here: <a href="guide/agents.html">For coding agents</a>
+          says what to read, where to start from, and what an application must never do, and
+          <a href="llms.txt">llms.txt</a> lists every page of the guide as markdown.
+        </p>
       </header>
 
       <section aria-labelledby="objects">
@@ -373,10 +380,11 @@ album.pictures.splice(album.pictures.indexOf(picture), 1);    <span class="comme
               Users, sessions, rules for reading and writing, and the protocol: each client is sent what its subscriptions
               select, and every change to it, and reconnects by itself. Workers run jobs beside it.
             </p>
-            <p class="status">A prototype, in trial for internal tools.</p>
+            <p class="status">A prototype, in trial for internal tools. On npm.</p>
             <div class="actions">
               <a href="guide/fountain/">Documentation</a>
               <a href="guide/fountain/whitepaper.html">Whitepaper</a>
+              <a href="https://www.npmjs.com/package/@liquefy/fountain">npm</a>
             </div>
           </article>
           <article class="part" style="--color: var(--deepwell)">
@@ -386,9 +394,10 @@ album.pictures.splice(album.pictures.indexOf(picture), 1);    <span class="comme
               Persistent JavaScript objects of your own classes, as observables: loaded as they are read, let go when
               nothing holds them, with indexes, lazy migrations and transactions. Usable on its own, in Node.
             </p>
-            <p class="status">A prototype.</p>
+            <p class="status">A prototype. On npm.</p>
             <div class="actions">
               <a href="guide/deepwell/">Documentation</a>
+              <a href="https://www.npmjs.com/package/@liquefy/deepwell">npm</a>
             </div>
           </article>
           <article class="part" style="--color: var(--aquifer)">
@@ -398,9 +407,10 @@ album.pictures.splice(album.pictures.indexOf(picture), 1);    <span class="comme
               A garbage collected object database: records and references in transactions, on LMDB. Nothing is deleted;
               what can no longer be reached is collected, incrementally, however large it is.
             </p>
-            <p class="status">A prototype.</p>
+            <p class="status">A prototype. On npm.</p>
             <div class="actions">
               <a href="guide/aquifer/">Documentation</a>
+              <a href="https://www.npmjs.com/package/@liquefy/aquifer">npm</a>
             </div>
           </article>
         </div>
@@ -409,7 +419,7 @@ album.pictures.splice(album.pictures.indexOf(picture), 1);    <span class="comme
       <section aria-labelledby="status">
         <h2 id="status">Where it stands</h2>
         <p class="lead">
-          Cascade is released. The full stack is a working prototype: a server in one process, with tests that run its
+          Cascade is released. The full stack is a working prototype, on npm since version 0.1: a server in one process, with tests that run its
           protocol through simulated clients, and two applications built on it. It is ready to try for internal tools,
           not yet for the open internet: limits, monitoring and a track record are still to come.
         </p>

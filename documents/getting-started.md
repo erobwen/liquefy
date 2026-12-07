@@ -1,6 +1,6 @@
 # Getting started
 
-*The guide to Liquefy: how to run it, how to work with it, and where to read on. For developers who build an application on the whole stack. [Cascade](../cascade.component#readme), the front end on its own, has its documentation with its packages.*
+*The guide to Liquefy: how to run it, how to work with it, and where to read on. For developers who build an application on the whole stack. [Cascade](../cascade.component#readme), the front end on its own, has its documentation with its packages. A coding agent starts with [the page for coding agents](../AGENTS.md).*
 
 Liquefy is full stack reactivity for JavaScript. The server and its clients share objects of the application's own classes. The server stores them, a client subscribes to the part it shows and holds live copies of it, and a write on either side reaches everyone who holds the object. There is no API layer between them.
 

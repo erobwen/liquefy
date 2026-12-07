@@ -9,6 +9,10 @@
 // beside the code they describe; this makes pages of those listed below, in that order, with
 // the landing page's look. A link from one listed document to another goes to its page; a link
 // to anything else in the repository goes to GitHub.
+//
+// For coding agents, each page's markdown is served beside it (guide/building.md beside
+// guide/building.html), with its links made to work there, and llms.txt at the root of the site
+// lists them, starting with AGENTS.md: what an agent building on the stack should read first.
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync } from "node:fs";
 import { dirname, join, relative, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -25,6 +29,7 @@ const GITHUB = "https://github.com/erobwen/liquefy";
 export const sections = [
   { name: "Start", pages: [
     { src: "documents/getting-started.md", out: "index.html", title: "Getting started" },
+    { src: "AGENTS.md", out: "agents.html", title: "For coding agents" },
     { src: "documents/full-stack-guide.md", out: "building.html", title: "Building on Liquefy" },
     { src: "fountain.demo/README.md", out: "examples/demo.html", title: "The demo" },
     { src: "fountain.pictures/README.md", out: "examples/pictures.html", title: "The picture library" },
@@ -95,6 +100,44 @@ function rewrite(href, page) {
     return to + fragment;
   }
   return `${GITHUB}/${isDirectory ? "tree" : "blob"}/main/${target}${anchor ? "#" + anchor : ""}`;
+}
+
+/** A page's markdown, as served beside its page: links to other pages go to their markdown, the rest to GitHub. */
+function markdownOf(page) {
+  const text = readFileSync(join(root, page.src), "utf8");
+  return text.replace(/\]\(([^)\s]+)\)/g, (match, href) => {
+    const to = rewrite(href, page);
+    return "](" + (/^([a-z]+:|#|\/\/)/i.test(to) ? to : to.replace(/\.html(#|$)/, ".md$1")) + ")";
+  });
+}
+
+/** Where a page's markdown is served, under guide/. */
+const markdownPath = (page) => page.out.replace(/\.html$/, ".md");
+
+/**
+ * llms.txt, at the root of the site: what Liquefy is, and every page of the guide, as markdown,
+ * for a language model or a coding agent given the address of the site.
+ */
+function llmsTxt() {
+  const lines = [
+    "# Liquefy",
+    "",
+    "> Full stack reactivity for JavaScript: the browser and the server share the same objects, of the application's own classes, and every change flows to wherever it is shown. No API layer, no serialization code, no deletion code, no cache, no polling. Cascade (the front end) is released; Fountain (the server), Deepwell (persistent objects) and Aquifer (storage) are prototypes, on npm since 0.1.",
+    "",
+    "Liquefy is not in any model's training data: read these pages rather than guess from other frameworks. An agent building an application on the stack starts with \"For coding agents\", which says what to read, in what order, which example to start from, and what an application must never do.",
+    "",
+  ];
+  for (const section of sections) {
+    lines.push(`## ${section.name}`, "");
+    for (const page of section.pages) {
+      if (page.group) continue;
+      if (page.src) lines.push(`- [${page.title}](guide/${markdownPath(page)})`);
+      else lines.push(`- [${page.title}](${page.href.startsWith("../") ? page.href.slice(3) : page.href})`);
+    }
+    lines.push("");
+  }
+  lines.push("## Source", "", `- [The repository](${GITHUB}): the code, the tests, and the two example applications, fountain.demo and fountain.pictures, to start an application from.`, "");
+  return lines.join("\n");
 }
 
 function render(page) {
@@ -186,6 +229,7 @@ function template(page, { html, headings }) {
     <title>${escapeHtml(title)} - ${page.section.name === "Start" ? "" : page.section.name + " - "}Liquefy guide</title>
     <link rel="icon" type="image/svg+xml" href="${up}/images/liquefy-icon.svg" />
     <link rel="stylesheet" href="${up}/guide/guide.css" />
+    <link rel="alternate" type="text/markdown" href="${posix.basename(markdownPath(page))}" />
   </head>
   <body>
     <a class="skip" href="#content">Skip to the content</a>
@@ -225,7 +269,9 @@ export function buildGuide(site = join(root, "site")) {
     const file = join(guide, page.out);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, template(page, content));
+    writeFileSync(join(guide, markdownPath(page)), markdownOf(page));
   }
+  writeFileSync(join(site, "llms.txt"), llmsTxt());
   cpSync(join(root, "scripts", "guide.css"), join(guide, "guide.css"));
   console.log(`The guide: ${pages.length} pages, in ${relative(root, guide)}`);
 }

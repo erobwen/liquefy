@@ -1,6 +1,6 @@
 # Building on the liquefy stack
 
-*A guide, first draft (2026-12-01). For people and for coding agents who build an application on the whole stack: [Cascade](../cascade.component#readme) in the browser, [Fountain](../fountain#readme) between browser and server, [Deepwell](../deepwell#readme) for persistent objects, and [Aquifer](../aquifer#readme) for storage and garbage collection. It says how an application is meant to be written, and what it must not do. [The picture library](../fountain.pictures#readme) is an example application that follows it, and [the demo](../fountain.demo#readme) the smallest whole one. What is not built yet is marked so.*
+*A guide, first draft (2026-12-01), with what is built brought up to date on 2026-12-07. For people and for coding agents who build an application on the whole stack: [Cascade](../cascade.component#readme) in the browser, [Fountain](../fountain#readme) between browser and server, [Deepwell](../deepwell#readme) for persistent objects, and [Aquifer](../aquifer#readme) for storage and garbage collection. It says how an application is meant to be written, and what it must not do. [The picture library](../fountain.pictures#readme) is an example application that follows it, and [the demo](../fountain.demo#readme) the smallest whole one. What is not built yet is marked so.*
 
 ---
 
@@ -111,7 +111,7 @@ fountain.registerSelector("picture", { Picture: (picture, selection) => selectio
 - Keep arrays short: an array is stored and sent as one record. A long collection is an index, or a tree of objects.
 - Large binary data is not a field. *Not built yet: blobs, fetched over HTTP ([whitepaper](../fountain/whitepaper.md) section 8.17). A thumbnail of a few kilobytes can be a `Uint8Array` in an object of its own.*
 
-*Not built yet: selections that arrive gradually (whitepaper section 8.18). Today a selection arrives whole. Until it is built, a selector that selects thousands of objects should be split.*
+**A large selection arrives gradually** ([whitepaper](../fountain/whitepaper.md) section 8.18). The server computes it a few hundred objects at a time, and when more than a hundred objects join at once, it sends their records fifty at a time and announces the rest, which the client holds, not yet loaded, until they come. The loading wrapper (2.3) shows them as they arrive. It still costs memory on both sides: a collection a user pages through, of thousands, is a live query ([queries](../fountain/documents/queries.md)), of which a client holds the page it shows.
 
 ## 2.5 One model, the same code on both sides
 

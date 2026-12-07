@@ -130,6 +130,7 @@ Arguments and results are not yet checked to be data that can be sent; that belo
 class Document extends Synchronized {
     canRead(user) { return this.isPublic || this.owner === user; }
     canWrite(user, property, value) { return this.owner === user; }
+    canCreate(user) { return this.owner === user; } // optional: otherwise canWrite is asked (Z8)
 }
 ```
 
@@ -163,6 +164,17 @@ On the server, code reads what it likes: `canRead` governs what is delivered, no
 **Z7. A client writes fields, not members of the class.** A write as a user, or a field of an object a client makes, whose name is a method or an accessor of the object's class, or of `Object` or `Array` (such as `canWrite`, `canRead`, `constructor` or `toString`), is refused, for the super user too. A plain value on the prototype, a default, may be written over.
 *Why:* a field of that name would hide the method: a stored `canWrite: 0` is not a function, so the object would be open to everyone, and a `constructor` field would change what the object is taken to be.
 *Maintained by:* `checkWrite`, and the server's making of a client's objects. *Verified by:* a test of the security methods, of `Object`'s own on a classless object, and of a user's own object.
+
+**Z8. A client makes an object only as its class allows.** When the server makes an object from a client's transaction, it asks, of the object as made, with every field the client gave it:
+
+1. The super user may make anything.
+2. An object of a class that defines `canCreate(user)` is made if it answers true.
+3. Otherwise, an object of a class that defines `canWrite` is made if `canWrite(user, property, value)` is true for every field the client set, or `canWrite(user)` if it set none.
+4. An object of a class that defines neither is open: whoever may write where it is attached may make it.
+
+Arrays and classless objects are parts: they are judged where they are attached (Z2). A refusal is `authorization`, at the object's temporary identity.
+*Why:* nothing asked about the fields of what a client made, so it could make a document that names someone else as its owner, a `Fountain.User`, or a `Fountain.Job` with a place in the queue (review of 2026-12-05). The object is judged as made, not against a state before, since it has none: a document whose `canWrite` asks that the user be its owner is made by whoever names themselves its owner. A user is refused by `User`'s own `canWrite`, which allows a user only themselves, and a job by `Job`'s, which allows no one.
+*Maintained by:* `fountain.mayCreate`, asked by `applyTransaction` once all of a transaction's objects are made, since they may refer to each other. *Verified by:* a test of each case.
 
 The authorization methods are asked against the state before the write. They are the application's code, and must not write.
 

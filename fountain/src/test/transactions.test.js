@@ -27,7 +27,16 @@ class Card extends Synchronized {
     return this.owner === null || this.owner === user;
   }
 }
-registerClasses({ TxBoard: Board, TxCard: Card });
+/** A note that only its author makes, and anyone who holds it writes. */
+class Note extends Synchronized {
+  constructor(author = null) {
+    super();
+    this.author = author;
+    this.text = "";
+  }
+  canCreate(user) { return this.author === user; }
+}
+registerClasses({ TxBoard: Board, TxCard: Card, TxNote: Note });
 
 class TxSession extends Session {
   signedIn() { this.home = this.fountain.well.root.board || null; }
@@ -157,6 +166,32 @@ describe("client writes: the transaction message", function () {
     pump([alice.channel]);
     assert.equal(board.cards.length, before, "nothing was stored");
     assert.equal(alice.client.refusals.at(-1).reason, "missing");
+  });
+
+  it("refuses an object the user may not make, as it is made (Z8)", function () {
+    const world = started();
+    const { board, alice, bob } = stocked(world);
+    const member_ = member(world, "alice", "a");
+    const before = board.cards.length;
+    const make = (record) => {
+      member_.client.transaction((t) => t.insert(id(board.cards), [t.create(record)], { after: null }));
+      pump([member_.channel]);
+      return member_.client.refusals.length;
+    };
+    const card = (owner) => ({ $class: "TxCard", $version: 0, owner, text: "new", isPublic: true, count: 0 });
+    // canWrite, asked of each field the client set, on the card as made.
+    assert.equal(make(card({ $ref: id(bob) })), 1, "a card that names someone else as its owner");
+    assert.equal(member_.client.refusals.at(-1).reason, "authorization");
+    assert.equal(make({ $class: "Fountain.User", $version: 0, name: "made up", disabled: false, account: null }), 2, "a user");
+    assert.equal(make({ $class: "Fountain.Job", $version: 0, kind: "anything", state: "queued", sequence: 1 }), 3, "a job, which only the server writes");
+    assert.deepEqual(member_.client.refusals.map((refusal) => refusal.reason), ["authorization", "authorization", "authorization"]);
+    assert.equal(board.cards.length, before, "nothing was stored");
+    assert.equal(make(card({ $ref: id(alice) })), 3, "her own");
+    assert.equal(make(card(null)), 3, "anyone's");
+    // canCreate, where the class defines it.
+    assert.equal(make({ $class: "TxNote", $version: 0, author: null, text: "" }), 4);
+    assert.equal(make({ $class: "TxNote", $version: 0, author: { $ref: id(alice) }, text: "" }), 4);
+    assert.equal(board.cards.length, before + 3);
   });
 
   it("removes an element by its identity, and inserts by anchors", function () {

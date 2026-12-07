@@ -405,6 +405,14 @@ export function applyTransaction(connection, message) {
         // Whose a presence object is, the server says (presence.md PR3).
         if (object.constructor.presence === true) object.user = view.session.user;
       }
+      // Whether the user may make each, as made: once all are, since they may refer to each other (Z8).
+      for (const record of creates) {
+        at = { create: record.temp };
+        const object = created.get(record.temp);
+        if (Array.isArray(object)) continue;
+        const fields = Object.keys(record).filter((key) => key !== "temp" && key !== "$class" && key !== "$version").map(unescapeKey);
+        if (!fountain.mayCreate(view, object, fields)) throw new Refusal("authorization", at, "The user may not make this object (user-model.md Z8).");
+      }
 
       for (const write of Array.isArray(message.writes) ? message.writes : []) {
         const id = write.id;

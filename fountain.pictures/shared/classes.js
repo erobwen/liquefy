@@ -223,6 +223,8 @@ export function defineClasses({ Synchronized, synchronized }) {
       this.height = height;
     }
     canWrite() { return false; }
+    /** Made by a client, the thumbnailer: it is given to a picture by a write that only the thumbnailer may make (Picture.canWrite). */
+    canCreate(user) { return user !== null; }
   }
 
   return {

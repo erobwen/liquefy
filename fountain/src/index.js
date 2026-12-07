@@ -1882,6 +1882,24 @@ export class Fountain {
     }
   }
 
+  /**
+   * Whether a session's user may make an object as a client made it, with the fields it set
+   * (user-model.md Z8). It is asked of the object as made, since there is nothing before: the
+   * class's `canCreate(user)` if it defines one; otherwise, if it defines `canWrite`, whether
+   * the user may write each field it set, or, with none, the object as a whole; and otherwise
+   * yes. The super user may make anything. Arrays and classless objects are parts, judged where
+   * they are attached.
+   */
+  mayCreate(target, object, fields) {
+    if (isPart(object)) return true;
+    const user = viewOf(target).session.user;
+    if (this.isSuperUser(user)) return true;
+    if (typeof(object.canCreate) === "function") return object.canCreate(user) === true;
+    if (typeof(object.canWrite) !== "function") return true;
+    if (fields.length === 0) return object.canWrite(user) === true;
+    return fields.every((key) => object.canWrite(user, key, object[key]) === true);
+  }
+
   checkWrite({ object, key, value }) {
     const session = this.actor;
     if (session === null) return;

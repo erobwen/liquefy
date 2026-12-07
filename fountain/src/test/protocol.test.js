@@ -936,5 +936,27 @@ describe("protocol: what a client is told", function () {
     assert.equal(send(bob, "bob3.1", [splice("d"), bad], 5), "refused");
     assert.equal(send(bob, "bob3.2", [splice("e")], 5), "refused", "the sixth refusal, which it did not know of");
     assert.equal(send(bob, "bob3.3", [splice("f")], 6), "commit");
+    assert.ok(world.fountain.refused.has("bob3"), "it has not said it knows of the seventh, bob3.2");
+    assert.equal(send(bob, "bob3.4", [splice("g")], 7), "commit");
+    assert.equal(world.fountain.refused.has("bob3"), false, "forgotten once it knows of them all");
+  });
+
+  it("forgets the refusals a client knows of, and the clients least recently refused past a bound", function () {
+    const world = started();
+    const { fountain } = world;
+    fountain.noteRefused("c", ["a1"], 0, "c.1");
+    fountain.noteRefused("c", ["a2"], 1, "c.2");
+    assert.equal(fountain.refusedSince("c", "a2", 1), true);
+    fountain.acknowledgeRefusals("c", 1);
+    assert.deepEqual([...fountain.refused.get("c").arrays.keys()], ["a2"], "what it knows of is forgotten");
+    assert.deepEqual([...fountain.refused.get("c").txs.keys()], ["c.2"]);
+    fountain.acknowledgeRefusals("c", 2);
+    assert.equal(fountain.refused.has("c"), false, "and the client with it");
+    fountain.noteRefused("c", ["a3"], 2, "c.3");
+    assert.equal(fountain.refusedSince("c", "a3", 2), true, "numbered after what it knew of");
+    for (let i = 0; i < 10001; i++) fountain.noteRefused("many" + i, [], 0, null);
+    assert.equal(fountain.refused.size, 10000);
+    assert.equal(fountain.refused.has("c"), false, "the least recently refused is forgotten first");
+    assert.ok(fountain.refused.has("many10000"));
   });
 });

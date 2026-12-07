@@ -309,6 +309,7 @@ export function applyTransaction(connection, message) {
     return;
   }
 
+  fountain.acknowledgeRefusals(client, seenRefusals);
   const base = typeof(message.base) === "number" ? message.base : 0;
   const created = new Map(); // temporary identity → object
   const written = new Map(); // identity → Map(field → encoded value as written, or ABSENT)

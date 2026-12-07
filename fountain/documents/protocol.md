@@ -398,6 +398,8 @@ A transaction says how many of its client's refusals the client knew of when it 
 
 The server numbers a client's refusals after every one the client says it has been told of, in a transaction or in `resume.refusals`, so that the numbers go on after a restart, where the server's count starts again and the client's does not. A refusal is stored with the identities of the arrays it spliced by position: answered again from the table of applied transactions after a restart, it is noted again, with them (review of 2026-12-05).
 
+What the server remembers of a client's refusals is forgotten once the client's transactions say they know of them: they come in the order they were written, so none after can know of fewer. The client is forgotten when nothing of it is left, and the least recently refused clients past ten thousand, as a restart forgets them all.
+
 On the client, a transaction refused as gated is kept, not sent: its writes stay as local values, each field that differs from the server's is `outOfSync`, and so is each array. Later writes to a field that is out of sync join what is kept. `force` sends a field in a new transaction whose `was` is the saved value; an array is forced whole, as one change that replaces what the server has with what the client has.
 
 *Verified:* `gated.test.js`: two clients, one gated, with the other's commit held back while the first writes. No simulator writes gated yet.

@@ -382,6 +382,9 @@ let registered = false;
 /** How many transactions that wrote volatile objects only are remembered, and temporary identities of what they made. */
 const VOLATILE_RECORDS = 100000;
 
+/** For how many clients the refusals they may not know of are remembered (protocol section 7.3). */
+const REFUSED_CLIENTS = 10000;
+
 
 function isServerOnly(object) {
   return !isPart(object) && Object.getPrototypeOf(object).constructor?.serverOnly === true;
@@ -1000,12 +1003,27 @@ export class Fountain {
    */
   noteRefused(client, arrays, seen = 0, tx = null) {
     const refused = this.refusalsOf(client);
-    if (tx !== null) {
-      if (refused.txs.has(tx)) return;
-      refused.txs.add(tx);
-    }
+    if (tx !== null && refused.txs.has(tx)) return;
     refused.count = Math.max(refused.count, seen) + 1;
+    if (tx !== null) refused.txs.set(tx, refused.count);
     for (const id of arrays) refused.arrays.set(id, refused.count);
+  }
+
+  /**
+   * A transaction of a client says it was written knowing of `seen` of its refusals. A client's
+   * transactions come in the order it wrote them, and each knows of as many refusals as the one
+   * before at least, so what is remembered of the refusals it knows of is not needed any more:
+   * it is forgotten, and so is the client, once there is nothing else to remember of it. A
+   * resume's count does not do this: the pending transactions sent after it may know of fewer.
+   */
+  acknowledgeRefusals(client, seen) {
+    const refused = this.refused.get(client);
+    if (refused === undefined || seen <= refused.acknowledged) return;
+    refused.acknowledged = seen;
+    for (const table of [refused.arrays, refused.txs]) {
+      for (const [key, number] of table) if (number <= seen) table.delete(key);
+    }
+    if (refused.arrays.size === 0 && refused.txs.size === 0 && refused.count <= seen) this.refused.delete(client);
   }
 
   /** A client says it has been told of `count` refusals: its next is numbered after them. */
@@ -1014,9 +1032,19 @@ export class Fountain {
     refused.count = Math.max(refused.count, count);
   }
 
+  /**
+   * What is remembered of a client's refusals: `count`, the number of the last; `arrays`, the
+   * arrays they spliced by position, by the number of the last refusal that did; `txs`, the
+   * refused transactions noted, by number; and `acknowledged`, how many the client's
+   * transactions have said they knew of. The clients least recently refused or resumed are
+   * forgotten past a bound, as a restart forgets them all.
+   */
   refusalsOf(client) {
     let refused = this.refused.get(client);
-    if (refused === undefined) this.refused.set(client, refused = { count: 0, arrays: new Map(), txs: new Set() });
+    if (refused === undefined) refused = { count: 0, arrays: new Map(), txs: new Map(), acknowledged: 0 };
+    else this.refused.delete(client);
+    this.refused.set(client, refused);
+    while (this.refused.size > REFUSED_CLIENTS) this.refused.delete(this.refused.keys().next().value);
     return refused;
   }
 

@@ -1,6 +1,6 @@
 {
   "name": "@liquefy/deepwell",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Persistent JavaScript objects on top of Aquifer's records.",
   "keywords": [
     "persistence",

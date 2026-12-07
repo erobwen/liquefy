@@ -4,8 +4,8 @@
 
 A JavaScript-first persistent object database with change-driven garbage
 collection. It is the first piece of Liquefy's full stack reactivity: the storage under
-[Deepwell](../deepwell#readme), the layer of persistent JavaScript objects (in progress), and
-[Fountain](../fountain#readme), the server on top of that (in progress).
+[Deepwell](https://github.com/erobwen/liquefy/tree/main/deepwell#readme), the layer of persistent JavaScript objects (in progress), and
+[Fountain](https://github.com/erobwen/liquefy/tree/main/fountain#readme), the server on top of that (in progress).
 
 ```console
 npm install @liquefy/aquifer
@@ -40,11 +40,11 @@ above releases what an object stood for outside the database, such as a file.
 npm test -w @liquefy/aquifer
 ```
 
-[aquifer.visualizer](../aquifer.visualizer#readme) shows the collector step by step.
+[aquifer.visualizer](https://github.com/erobwen/liquefy/tree/main/aquifer.visualizer#readme) shows the collector step by step.
 
 ## For the layer above
 
-Besides transactions over records, Aquifer offers what [Deepwell](../deepwell#readme)
+Besides transactions over records, Aquifer offers what [Deepwell](https://github.com/erobwen/liquefy/tree/main/deepwell#readme)
 needs from it:
 
 - **Volatile roots:** `tx.pin(id)` keeps an object alive though nothing
@@ -66,8 +66,8 @@ needs from it:
 
 ## Documents
 
-- [persistent-garbage-collection.md](documents/persistent-garbage-collection.md) - the collector's design
-- [invariants.md](documents/invariants.md) - what the store and the collector keep true
-- [backlog.md](documents/backlog.md) - what is left to do
-- [original-proposal.md](documents/original-proposal.md) - the proposal the design started from, moved here from the Fountain whitepaper
-- [The Fountain whitepaper](../fountain/whitepaper.md) - the larger system this is part of
+- [persistent-garbage-collection.md](https://github.com/erobwen/liquefy/blob/main/aquifer/documents/persistent-garbage-collection.md) - the collector's design
+- [invariants.md](https://github.com/erobwen/liquefy/blob/main/aquifer/documents/invariants.md) - what the store and the collector keep true
+- [backlog.md](https://github.com/erobwen/liquefy/blob/main/aquifer/documents/backlog.md) - what is left to do
+- [original-proposal.md](https://github.com/erobwen/liquefy/blob/main/aquifer/documents/original-proposal.md) - the proposal the design started from, moved here from the Fountain whitepaper
+- [The Fountain whitepaper](https://github.com/erobwen/liquefy/blob/main/fountain/whitepaper.md) - the larger system this is part of

@@ -17,12 +17,12 @@ cascade.reactive is a peer dependency, so that the client's objects share one
 reactive world with the application's components.
 
 - A central server holds the authoritative object graph. It is built in three
-  layers: [Aquifer](../aquifer) stores records and collects garbage,
-  [Deepwell](../deepwell#readme) (in progress) makes them persistent JavaScript objects that server
+  layers: [Aquifer](https://github.com/erobwen/liquefy/tree/main/aquifer) stores records and collects garbage,
+  [Deepwell](https://github.com/erobwen/liquefy/tree/main/deepwell#readme) (in progress) makes them persistent JavaScript objects that server
   code loads and writes like any others, and Fountain adds users and clients.
 - Clients subscribe to selections of objects over WebSockets, and receive
   incremental updates as the data changes. On both sides, the reactivity is
-  [cascade.reactive](../cascade.reactive#readme)'s.
+  [cascade.reactive](https://github.com/erobwen/liquefy/tree/main/cascade.reactive#readme)'s.
 - What a client holds is defined by data selectors: functions that select the
   objects that belong together, such as everything in a document. A selection
   follows the graph as it changes.
@@ -91,7 +91,7 @@ that connects to the server as a client of the protocol, over its IPC channel,
 signed in as `user`, and works in parallel with the server on what it subscribes
 to (`thread: true` starts it in a worker thread instead); `connectParent(store)`, from `@liquefy/fountain/client/parent`, connects a
 client store in the child. Its results are shared objects, which every client
-sees as they are written ([worker clients](documents/workers.md)). A job's handler
+sees as they are written ([worker clients](https://github.com/erobwen/liquefy/blob/main/fountain/documents/workers.md)). A job's handler
 starts one with `fork` from its context, and cancelling the job stops it.
 
 `serveWebSockets(fountain, { server })`, from `@liquefy/fountain/websocket`,
@@ -110,7 +110,7 @@ method to return: a range of an index, filtered and limited, whose `items` are k
 order as the data changes, computed again in the transaction that changes what it read, so
 that clients receive the change and the new order together. A client subscribes to it with
 the selector `"query"`, and pages by writing its cursors: `query.pageAfter = query.end`
-([queries](documents/queries.md)).
+([queries](https://github.com/erobwen/liquefy/blob/main/fountain/documents/queries.md)).
 
 Work that takes time is a job: a session method queues it with
 `fountain.enqueue(new Job(kind, fields))` and answers at once, and
@@ -119,7 +119,7 @@ outside transactions. `runProcess` runs an external program for a handler. A
 job is a stored object, so clients follow its state through their
 subscriptions, and what was running when the server stopped is queued again.
 
-[The demo](../fountain.demo#readme) is a board of cards edited live from several
+[The demo](https://github.com/erobwen/liquefy/tree/main/fountain.demo#readme) is a board of cards edited live from several
 tabs, with each other's cursors: `npm run fountain:demo`.
 
 ```console
@@ -144,21 +144,21 @@ node tools/simulate.js --seeds 282 --kind memory   # one run again
 
 ## Documents
 
-The design is in [the whitepaper](whitepaper.md), which lists the decisions
+The design is in [the whitepaper](https://github.com/erobwen/liquefy/blob/main/fountain/whitepaper.md), which lists the decisions
 made so far and what is still open. The specifications, written one layer at a
-time before each is built, are in [documents](documents):
-[the user model](documents/user-model.md),
-[observation](documents/observation.md),
-[selections](documents/selections.md) and
-[the protocol](documents/protocol.md), with [its status](documents/protocol-status.md), and
-[the client store](documents/client-store.md),
-[presence](documents/presence.md),
-[code versions](documents/code-versions.md),
-[the WebSocket transport](documents/websocket.md),
-[background work](documents/background.md),
-[jobs](documents/jobs.md),
-[worker clients](documents/workers.md) and
-[queries](documents/queries.md), here, on
-[the data model](../deepwell/documents/data-model.md), which is Deepwell's. The storage and garbage collection layer
+time before each is built, are in [documents](https://github.com/erobwen/liquefy/tree/main/fountain/documents):
+[the user model](https://github.com/erobwen/liquefy/blob/main/fountain/documents/user-model.md),
+[observation](https://github.com/erobwen/liquefy/blob/main/fountain/documents/observation.md),
+[selections](https://github.com/erobwen/liquefy/blob/main/fountain/documents/selections.md) and
+[the protocol](https://github.com/erobwen/liquefy/blob/main/fountain/documents/protocol.md), with [its status](https://github.com/erobwen/liquefy/blob/main/fountain/documents/protocol-status.md), and
+[the client store](https://github.com/erobwen/liquefy/blob/main/fountain/documents/client-store.md),
+[presence](https://github.com/erobwen/liquefy/blob/main/fountain/documents/presence.md),
+[code versions](https://github.com/erobwen/liquefy/blob/main/fountain/documents/code-versions.md),
+[the WebSocket transport](https://github.com/erobwen/liquefy/blob/main/fountain/documents/websocket.md),
+[background work](https://github.com/erobwen/liquefy/blob/main/fountain/documents/background.md),
+[jobs](https://github.com/erobwen/liquefy/blob/main/fountain/documents/jobs.md),
+[worker clients](https://github.com/erobwen/liquefy/blob/main/fountain/documents/workers.md) and
+[queries](https://github.com/erobwen/liquefy/blob/main/fountain/documents/queries.md), here, on
+[the data model](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/data-model.md), which is Deepwell's. The storage and garbage collection layer
 was built first, in Aquifer, and is described in
-[its own documents](../aquifer/documents/persistent-garbage-collection.md).
+[its own documents](https://github.com/erobwen/liquefy/blob/main/aquifer/documents/persistent-garbage-collection.md).

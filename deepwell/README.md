@@ -3,18 +3,18 @@
 *In progress - the data model, objects over Aquifer's records, loading and unloading, selectors as local rules, checks before writes, volatile objects, migrations, and indexes, also with keys that read other objects, are implemented.*
 
 Deepwell makes persistent JavaScript objects out of
-[Aquifer](../aquifer#readme)'s records: objects that server code loads, reads
+[Aquifer](https://github.com/erobwen/liquefy/tree/main/aquifer#readme)'s records: objects that server code loads, reads
 and writes like any others, and that are stored without the application saying
 so.
 
 It is the middle of Liquefy's three layers for full stack reactivity:
 
-- [Aquifer](../aquifer#readme) stores records, runs transactions, and collects
+- [Aquifer](https://github.com/erobwen/liquefy/tree/main/aquifer#readme) stores records, runs transactions, and collects
   garbage. It knows nothing of classes or reactivity.
 - **Deepwell** turns records into objects: instances of registered classes,
   one per identity, observable through
-  [cascade.reactive](../cascade.reactive#readme).
-- [Fountain](../fountain#readme) adds users, sessions, security, and clients
+  [cascade.reactive](https://github.com/erobwen/liquefy/tree/main/cascade.reactive#readme).
+- [Fountain](https://github.com/erobwen/liquefy/tree/main/fountain#readme) adds users, sessions, security, and clients
   that stay in sync over WebSockets.
 
 Deepwell can be used on its own, by an application with no clients: a
@@ -77,12 +77,12 @@ An object can own something outside the store. A class with a static
 objects that the collector reclaims; what is left to release survives a crash.
 `@liquefy/deepwell/files` has `Directory`, on that: an object that owns a
 directory under a root of the store's, deleted when the object is reclaimed
-([design](documents/design.md), section 9.5). A directory has a fresh name, never
+([design](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/design.md), section 9.5). A directory has a fresh name, never
 given twice, or a chosen one (`files.claim(parent, "to-gif")`), which has one
 object that all its owners share, and is found again, with what is in it, by a
 claim made before its directory is deleted.
 
-**Indexes** (`src/indexes.js`, specified in [documents/indexes.md](documents/indexes.md)):
+**Indexes** (`src/indexes.js`, specified in [documents/indexes.md](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/indexes.md)):
 a class that extends `Index` and defines `keyOf(member)` is a B-tree of
 persistent objects. `index.add(product)` files a member under its key; a write
 to the member that changes its key moves it, in the same transaction;
@@ -106,7 +106,7 @@ transaction(() => {
 });
 ```
 
-**The data model** ([specification](documents/data-model.md), `src/dataModel.js`),
+**The data model** ([specification](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/data-model.md), `src/dataModel.js`),
 which Fountain's clients share, and which loads without Aquifer as
 `@liquefy/deepwell/dataModel`: `Synchronized` and `synchronized()`, the
 check on what a field may hold, the registry of classes, weak references, and
@@ -118,14 +118,14 @@ npm test -w @liquefy/deepwell
 
 ## Documents
 
-- [design.md](documents/design.md) - what Deepwell is for, loading and
+- [design.md](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/design.md) - what Deepwell is for, loading and
   unloading, transactions, observation, indexes and persistent repeaters,
   migration, and what it asks of Aquifer and offers Fountain
-- [data-model.md](documents/data-model.md) - the specification of what a
+- [data-model.md](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/data-model.md) - the specification of what a
   persistent object is, which values its fields can hold, and how they are
   stored and sent, with invariants
-- [indexes.md](documents/indexes.md) - the specification of indexes: keys,
+- [indexes.md](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/indexes.md) - the specification of indexes: keys,
   the tree, what a member knows of its indexes, and when a key is evaluated
   again, with invariants
-- [The Fountain whitepaper](../fountain/whitepaper.md) - the larger system
+- [The Fountain whitepaper](https://github.com/erobwen/liquefy/blob/main/fountain/whitepaper.md) - the larger system
   this is part of

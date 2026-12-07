@@ -123,6 +123,10 @@ database. A database is backed up while it runs. See [aquifer](aquifer#readme), 
 [aquifer.visualizer](aquifer.visualizer#readme), which shows its collector at
 work step by step.
 
+```console
+npm install @liquefy/aquifer
+```
+
 ## Deepwell
 
 The layer on top of Aquifer: persistent JavaScript objects of the
@@ -131,6 +135,10 @@ others - loaded as they are read, let go when nothing holds them, with
 indexes, lazy migrations and transactions. Usable on its own, without
 clients. See [deepwell](deepwell#readme), and
 [the data model](deepwell/documents/data-model.md).
+
+```console
+npm install @liquefy/deepwell @liquefy/aquifer @liquefy/cascade.reactive
+```
 
 ## Fountain
 
@@ -146,6 +154,10 @@ the design in [the whitepaper](fountain/whitepaper.md), and two applications:
 (`npm run fountain:demo`) and [a picture library](fountain.pictures#readme)
 with batch conversions (`npm run fountain:pictures`). Start with
 [the guide](documents/getting-started.md).
+
+```console
+npm install @liquefy/fountain @liquefy/deepwell @liquefy/aquifer @liquefy/cascade.reactive
+```
 
 ## Development
 

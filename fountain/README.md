@@ -6,6 +6,16 @@ Fountain is the server Liquefy is heading toward: full stack reactivity, with
 persistent JavaScript objects as the one model shared by the database, the
 server and every connected client.
 
+```console
+npm install @liquefy/fountain @liquefy/deepwell @liquefy/aquifer @liquefy/cascade.reactive
+```
+
+The one package has both sides: the server, from `@liquefy/fountain` and
+`@liquefy/fountain/websocket`, and the client store, from
+`@liquefy/fountain/client` and `@liquefy/fountain/client/websocket`.
+cascade.reactive is a peer dependency, so that the client's objects share one
+reactive world with the application's components.
+
 - A central server holds the authoritative object graph. It is built in three
   layers: [Aquifer](../aquifer) stores records and collects garbage,
   [Deepwell](../deepwell#readme) (in progress) makes them persistent JavaScript objects that server

@@ -13,13 +13,13 @@
     "test": "mocha ./test"
   },
   "dependencies": {
-    "@liquefy/aquifer": "*",
+    "@liquefy/aquifer": "^0.1.0",
     "@liquefy/cascade.component": "^4.0.0",
     "@liquefy/cascade.dom": "^4.0.0",
     "@liquefy/cascade.reactive": "^4.1.0",
     "@liquefy/cascade.ui": "^4.0.0",
-    "@liquefy/deepwell": "*",
-    "@liquefy/fountain": "*"
+    "@liquefy/deepwell": "^0.1.0",
+    "@liquefy/fountain": "^0.1.0"
   },
   "devDependencies": {
     "jsdom": "^24.1.1",

@@ -21,6 +21,14 @@ Deepwell can be used on its own, by an application with no clients: a
 server-side tool, a desktop application, a single-user editor that keeps its
 documents as objects.
 
+```console
+npm install @liquefy/deepwell @liquefy/aquifer @liquefy/cascade.reactive
+```
+
+cascade.reactive is a peer dependency, so that the objects share one reactive
+world with the rest of the application. `LmdbStore` comes from
+`@liquefy/aquifer/lmdb`.
+
 ```javascript
 const well = open({ store: new LmdbStore("./data"), classes: { Document, Chapter } });
 

@@ -13,7 +13,7 @@ It is four parts, named for the path water takes from under ground to the user:
 | [Fountain](../fountain#readme) | on the server | Users, sessions and rules for reading and writing, and the protocol: each client is sent what its subscriptions select, and every change to it. |
 | [Cascade](../cascade.component#readme) | in the browser | The front end: components that render the objects a client holds, and change only what changed. |
 
-**Status.** Cascade is released on npm. Aquifer, Deepwell and Fountain are prototypes, not yet published: an application is built inside the repository, as the examples are. The stack is ready to try for internal tools, not yet for the open internet.
+**Status.** Cascade is released on npm, and so are Aquifer, Deepwell and Fountain, which are prototypes, at 0.1.0. The stack is ready to try for internal tools, not yet for the open internet.
 
 ---
 
@@ -49,7 +49,7 @@ Both keep their database in `data`, beside their `server.js`. Stop the server an
 
 # 2. Build an application
 
-Start from [the demo](../fountain.demo/README.md): copy its directory, and change it. It has the parts every application has:
+Start from [the demo](../fountain.demo/README.md): copy its directory, and change it. Inside the repository it uses the packages as they are there; copied out of it, `npm install` in its directory takes them from npm. It has the parts every application has:
 
 - **`shared/classes.js`**: the model. The same classes on the server and in the browser, each side giving its own base classes. Each class says who may write which of its fields, in `canWrite`. `CODE` is the code version.
 - **`server.js`**: a Fountain on an LMDB database, its session class with the methods a client may call, its selectors, which say what a subscription holds, and the protocol and the page served on one port.

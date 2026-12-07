@@ -183,6 +183,17 @@ function render(page) {
   return { html, headings };
 }
 
+/**
+ * A link out of the guide, written relative to the guide's own directory ("../cascade/"), made
+ * relative to the page it is on, so that it leads to the same place from a page in a
+ * subdirectory (fountain/protocol.html). An absolute address is left as it is.
+ */
+function outside(current, href) {
+  if (!href.startsWith("../")) return href;
+  const to = posix.relative(posix.dirname(current.out), href);
+  return href.endsWith("/") ? to + "/" : to;
+}
+
 function navigation(current) {
   let html = "";
   for (const section of sections) {
@@ -192,7 +203,7 @@ function navigation(current) {
         html += `<li class="group">${page.group}</li>`;
         continue;
       }
-      const href = page.href ?? (posix.relative(posix.dirname(current.out), page.out) || posix.basename(page.out));
+      const href = page.href ? outside(current, page.href) : (posix.relative(posix.dirname(current.out), page.out) || posix.basename(page.out));
       const here = page.src === current.src ? ` aria-current="page"` : "";
       html += `<li><a href="${href}"${here}>${page.title}</a></li>`;
     }

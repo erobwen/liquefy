@@ -19,7 +19,7 @@ export class HelloWorld extends Component {
         },
       },
       img({
-        src: "https://erobwen.github.io/liquefy/cascade-logo.svg",
+        src: "https://erobwen.github.io/liquefy/images/cascade-logo.svg",
         alt: "Cascade",
         style: { width: "100%", maxWidth: "320px" },
       }),

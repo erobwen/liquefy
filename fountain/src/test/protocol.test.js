@@ -319,6 +319,8 @@ describe("protocol: calls", function () {
     client.subscribe(1, "shelf", shelf);
     pump([channel]);
     const answers = [];
+    const logged = [];
+    world.fountain.onError = (error, { what }) => logged.push([error.constructor.name, what]);
     client.call("rename", [{ $ref: id(open) }, "renamed"], (error, value) => answers.push(["rename", error && error.message, value, client.objects.get(id(open)).text]));
     client.call("refuse", [], (error) => answers.push(["refuse", error.message]));
     client.call("crash", [], (error) => answers.push(["crash", error.message]));
@@ -332,6 +334,7 @@ describe("protocol: calls", function () {
       ["grant", "A session has no remote method \"grant\"."],
       ["missing", "missing"],
     ]);
+    assert.deepEqual(logged, [["TypeError", "the call of \"crash\" failed"]], "only what the client was not told is given to the server's onError");
   });
 
   it("answers ping with the latest commit", function () {

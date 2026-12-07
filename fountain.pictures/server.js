@@ -87,7 +87,7 @@ function pathSource(root, tags, prefix) {
   const smallest = found.length === 0 ? null : found.reduce((least, tag) => (tag.count < least.count ? tag : least));
   const others = tags.filter((name) => smallest === null || name !== smallest.name);
   const filter = others.length === 0 && prefix === "" ? undefined
-    : (picture) => others.every((name) => picture.tags.includes(name)) && picture.name.toLowerCase().startsWith(prefix);
+    : (picture) => others.every((name) => picture.tags?.includes(name) === true) && picture.name.toLowerCase().startsWith(prefix);
   return { index: smallest === null ? root.pictures : smallest.pictures, filter };
 }
 

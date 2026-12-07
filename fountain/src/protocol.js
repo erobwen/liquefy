@@ -626,6 +626,8 @@ export class ServerConnection {
     try {
       value = fountain.call(this.view, message.method, args);
     } catch (error) {
+      // What the method did not mean for the client is given to the server instead (M3).
+      if (error?.isPublic !== true) fountain.onError(error, { what: "the call of " + JSON.stringify(String(message.method).slice(0, 64)) + " failed" });
       return this.send({ type: "error", call: message.call, message: publicMessage(error) });
     }
     // A reference that a method returns gives the client an identity, and a root it may
@@ -643,6 +645,7 @@ export class ServerConnection {
         },
       });
     } catch (error) {
+      fountain.onError(error, { what: "the result of the call of " + JSON.stringify(String(message.method).slice(0, 64)) + " could not be sent" });
       return this.send({ type: "error", call: message.call, message: "The result could not be sent." });
     }
     this.send({ type: "result", call: message.call, value: encoded === undefined ? null : encoded, stubs: this.newStubs(stubs) });

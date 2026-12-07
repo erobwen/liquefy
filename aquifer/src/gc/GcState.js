@@ -85,6 +85,8 @@ const memberKey = (cohort, id) => `C/${cohort}/${id}`;
 const memberPrefix = (cohort) => `C/${cohort}/`;
 const workKey = (cohort, list, item) => `w/${cohort}/${list}/${item}`;
 const workPrefix = (cohort, list) => `w/${cohort}/${list}/`;
+/** How many items a cohort record says its worklists hold. */
+const queuedCount = (cohort) => cohort.pending.expand + cohort.pending.mark + cohort.pending.check;
 /** The deadline key of a deferral `{ kind, at }`: d/ for the logical clock, h/ for wall-clock. */
 const regionKey = (region) => `r/${region}`;
 const regionMemberKey = (region, id) => `m/${region}/${id}`;
@@ -980,8 +982,11 @@ export class GcState {
    * limit is of what the items cost together, and at least one is taken.
    */
   take(root, list, limit = 1, costOf = null) {
-    const first = limit === 1 ? this.tx.first(workPrefix(root, list)) : undefined;
-    let items = limit === 1 ? (first === undefined ? [] : [first.slice(workPrefix(root, list).length)]) : this.queued(root, list).slice(0, limit);
+    // Only as many keys as could be taken are read: every item costs one at least. Reading the
+    // whole list for each batch made checking a cohort quadratic in its size (review of 2026-12-05).
+    const prefix = workPrefix(root, list);
+    const first = limit === 1 ? this.tx.first(prefix) : undefined;
+    let items = limit === 1 ? (first === undefined ? [] : [first.slice(prefix.length)]) : this.tx.keysBetween(prefix, prefix + "￿", limit).map((key) => key.slice(prefix.length));
     if (costOf !== null) {
       let cost = 0;
       let count = 0;
@@ -995,13 +1000,24 @@ export class GcState {
     return items;
   }
 
-  /** Merges two cohorts whose fates depend on each other (§7.2). Returns the surviving id. */
+  /**
+   * Merges two cohorts whose fates depend on each other (§7.2). Returns the surviving id.
+   *
+   * The one with more work queued survives, and the worklists of the other are moved into it, so
+   * that a cohort's items are moved a number of times that grows with the logarithm of what it
+   * absorbs. Had the first always survived, a big cohort absorbed by one small one after another
+   * would be copied each time (review of 2026-12-05). Its membership keys are not moved.
+   */
   merge(a, b) {
-    const rootA = this.findCohort(a);
-    const rootB = this.findCohort(b);
+    let rootA = this.findCohort(a);
+    let rootB = this.findCohort(b);
     if (rootA === rootB) return rootA;
-    const survivor = this.cohort(rootA);
-    const absorbed = this.cohort(rootB);
+    let survivor = this.cohort(rootA);
+    let absorbed = this.cohort(rootB);
+    if (queuedCount(absorbed) > queuedCount(survivor)) {
+      [rootA, rootB] = [rootB, rootA];
+      [survivor, absorbed] = [absorbed, survivor];
+    }
     if (survivor.state !== "active" || absorbed.state !== "active") {
       throw new Error("Cannot merge a cohort that is being reclaimed");
     }
@@ -1374,14 +1390,19 @@ export class GcState {
    * items the check list. The caller then cuts the tree edges that leave the cluster, a budget
    * of them a step, beginning in the same step (Collector.markRegion); the step that cuts the
    * last sets `marked` and queues the cluster's own item for its check.
+   *
+   * What is inside the cluster is found from the cluster's regions, and the items of a list from
+   * the list when that is shorter than what is inside. Reading both whole lists, and every cluster
+   * suspended in the cohort, at each suspension made the suspensions of a cohort quadratic in its
+   * size (review of 2026-12-05).
    */
   suspend(cluster, root) {
-    for (const familyId of this.cohortFamily(root)) {
-      for (const inner of this.suspendedRegions(familyId)) {
-        if (inner === cluster || !this.isInside(inner, cluster)) continue;
-        this.setSuspension(inner, null);
-        this.tx.delete(suspendedKey(familyId, inner));
-      }
+    const regions = this.regionsInside(cluster);
+    for (const inner of regions) {
+      const suspended = inner === cluster ? null : this.suspension(inner);
+      if (suspended === null || this.findCohort(suspended.cohort) !== root) continue;
+      this.setSuspension(inner, null);
+      this.tx.delete(suspendedKey(suspended.cohort, inner));
     }
     this.setSuspension(cluster, { cohort: root, marked: false });
     this.tx.put(suspendedKey(root, cluster), true);
@@ -1389,8 +1410,29 @@ export class GcState {
       if (isRegionItem(item)) return this.regionExists(regionOfItem(item)) && this.isInside(regionOfItem(item), cluster);
       return Boolean(this.meta(item)) && this.isInside(this.regionOf(item), cluster);
     };
-    for (const item of this.queued(root, "mark")) if (inside(item)) this.unqueue(root, "mark", item);
-    for (const item of this.queued(root, "check")) if (isRegionItem(item) && inside(item)) this.unqueue(root, "check", item);
+    const { pending } = this.cohort(root);
+    if (pending.mark <= regions.length + this.cluster(cluster).objects) {
+      for (const item of this.queued(root, "mark")) if (inside(item)) this.unqueue(root, "mark", item);
+    } else {
+      for (const region of regions) {
+        this.unqueue(root, "mark", regionItem(region));
+        if (this.cluster(region).level === 0) for (const id of this.regionMembers(region)) this.unqueue(root, "mark", id);
+      }
+    }
+    if (pending.check <= regions.length) {
+      for (const item of this.queued(root, "check")) if (isRegionItem(item) && inside(item)) this.unqueue(root, "check", item);
+    } else {
+      for (const region of regions) this.unqueue(root, "check", regionItem(region));
+    }
+  }
+
+  /** The regions inside a cluster, at every level, the cluster first. */
+  regionsInside(cluster) {
+    const regions = [cluster];
+    for (let i = 0; i < regions.length; i++) {
+      if (this.cluster(regions[i]).level > 0) regions.push(...this.regionMembers(regions[i]));
+    }
+    return regions;
   }
 
   /** Ends a suspension, keeping the cluster's internal tree. Returns the root cohort. */

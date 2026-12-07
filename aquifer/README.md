@@ -55,7 +55,8 @@ needs from it:
   on a slow disk or on another machine needs it to; today it answers at once.
 - **`db.isDead(id)`:** whether an object is in a cohort that is being
   reclaimed, and is about to be deleted: reads give nothing for it already,
-  and `onReclaimed` comes when it is gone.
+  a transaction can neither read nor write it, and `onReclaimed` comes when
+  it is gone.
 
 ## Documents
 

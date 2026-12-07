@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { Database, ROOT } from "../Database.js";
 import { ref } from "../model.js";
 import { reachableFromRoot, checkIntegrity } from "../oracle.js";
+import { GcState } from "../gc/GcState.js";
+import { MemoryStore } from "../store/MemoryStore.js";
 
 /**
  * Bounds on what the collector costs. The fuzzer checks that it is right; these check that it
@@ -122,5 +124,84 @@ describe("Collector cost: cuts that come due together", () => {
     assert.equal(cohorts.size, 1, "one cohort for what was cut together: " + [...cohorts].join(", "));
     assert.deepEqual(checkIntegrity(db.store, { quiescent: true }), []);
     assert.equal(db.objectIds().length, reachableFromRoot(db.store).size);
+  });
+});
+
+describe("Collector cost: a large cohort", () => {
+  /**
+   * Cuts a document of `leaves` leaves and 20 small subtrees, and collects it. Returns the keys
+   * read by the steps that check, suspend and reclaim, those that read the worklists and the
+   * members of the cohort.
+   */
+  function cohortReads(leaves) {
+    const store = new MemoryStore();
+    const db = new Database({ store });
+    let doc;
+    db.transaction((tx) => {
+      doc = tx.create({ leaves: [], subs: [] });
+      tx.set(ROOT, "doc", ref(doc));
+    });
+    for (let p = 0; p < leaves; p += 200) {
+      db.transaction((tx) => {
+        const list = [...tx.get(doc).leaves];
+        for (let i = 0; i < 200 && p + i < leaves; i++) list.push(ref(tx.create({ i })));
+        tx.set(doc, "leaves", list);
+      });
+    }
+    for (let s = 0; s < 20; s++) {
+      db.transaction((tx) => {
+        const make = (depth) => {
+          const kids = [];
+          if (depth > 0) for (let i = 0; i < 4; i++) kids.push(ref(make(depth - 1)));
+          return tx.create({ kids });
+        };
+        tx.set(doc, "subs", [...tx.get(doc).subs, ref(make(2))]);
+      });
+    }
+    db.collector.runUntilIdle();
+    db.transaction((tx) => tx.delete(ROOT, "doc"));
+    let reads = 0;
+    const stop = store.observe({ read: () => reads++ });
+    let total = 0;
+    while (!db.collector.isIdle()) {
+      reads = 0;
+      db.collector.step({ flush: true });
+      const kind = db.collector.lastStep?.kind;
+      if (kind === "check" || kind === "reclaim" || db.collector.lastStep?.suspended) total += reads;
+    }
+    stop();
+    assert.deepEqual(checkIntegrity(db.store, { quiescent: true }), []);
+    assert.equal(db.objectIds().length, 1);
+    return total;
+  }
+
+  it("is checked, suspended and deleted with reads in proportion to its size", function () {
+    this.timeout(60000);
+    // Each check batch read the whole check list, each reclaim step every member left, and each
+    // suspension both lists: four times the leaves read about four times as much again.
+    const small = cohortReads(1000);
+    const large = cohortReads(4000);
+    assert.ok(large < small * 6, `${small} keys read for 1,000 leaves, ${large} for 4,000`);
+  });
+});
+
+describe("Merging cohorts", () => {
+  it("keeps the one with more work queued, and moves the worklists of the other", () => {
+    const store = new MemoryStore();
+    store.transaction((tx) => {
+      const gc = new GcState(tx);
+      const big = gc.newCohort();
+      const small = gc.newCohort();
+      for (let i = 0; i < 50; i++) gc.push(big, "check", "b" + i);
+      gc.push(small, "check", "s");
+      gc.push(small, "mark", "m");
+      const writes = tx.writes.size;
+      assert.equal(gc.merge(small, big), big, "the small one is absorbed, though it came first");
+      assert.ok(tx.writes.size - writes < 10, "the big one's items were not moved");
+      assert.equal(gc.findCohort(small), big);
+      assert.deepEqual(gc.cohort(big).pending, { expand: 0, mark: 1, check: 51 });
+      assert.deepEqual(gc.queued(big, "mark"), ["m"]);
+      assert.equal(gc.queued(small, "check").length, 0);
+    });
   });
 });

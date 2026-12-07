@@ -194,6 +194,70 @@ describe("several writes to one object in a transaction", function () {
     assert.ok(db.get(third));
     assertIntegrity(db);
   });
+
+  it("counts the references written, though the caller changes its object afterwards", function () {
+    const { db } = setup();
+    let holder, x, y;
+    db.transaction((tx) => {
+      x = tx.create({ name: "x" });
+      y = tx.create({ name: "y" });
+      holder = tx.create({ a: ref(x) });
+      tx.set(ROOT, "holder", ref(holder));
+      tx.set(ROOT, "y", ref(y));
+    });
+    db.transaction((tx) => {
+      const fields = { a: ref(x), list: [ref(x)] };
+      tx.replace(holder, fields);
+      fields.a = ref(y); // the caller uses its object again
+      fields.list.push(ref(y));
+    });
+    collectAll(db);
+    assert.deepEqual(db.get(holder), { a: ref(x), list: [ref(x)] });
+    assert.ok(db.get(x), "what the stored record refers to is kept");
+    assert.deepEqual(checkIntegrity(db.store, { quiescent: true }), []);
+    assert.equal(db.objectIds().length, reachableFromRoot(db.store).size);
+  });
+});
+
+describe("objects being reclaimed", function () {
+
+  it("can be neither read nor written, and have no last change", function () {
+    const options = { reclaimBudget: 1, stepBudget: 2, regionCap: 6, clusterCap: 4, deferral: 1 };
+    const db = new Database({ options });
+    const all = [];
+    db.transaction((tx) => {
+      const make = (depth) => {
+        const kids = [];
+        if (depth > 0) for (let i = 0; i < 3; i++) kids.push(ref(make(depth - 1)));
+        const id = tx.create({ kids });
+        all.push(id);
+        return id;
+      };
+      tx.set(ROOT, "doc", ref(make(3)));
+    });
+    collectAll(db);
+    db.transaction((tx) => tx.delete(ROOT, "doc"));
+    // Step until a stored object with children is dead: its cohort is deleted over several steps.
+    let dead;
+    for (let i = 0; i < 2000 && !dead; i++) {
+      db.collector.run(1, { flush: true });
+      dead = all.find((id) => db.isDead(id) && db.store.get("o/" + id).kids.length > 0);
+    }
+    assert.ok(dead, "a cohort was being deleted");
+    assert.equal(db.lastChanged(dead), undefined);
+    db.transaction((tx) => {
+      assert.equal(tx.exists(dead), false);
+      assert.throws(() => tx.get(dead), /No object/);
+      assert.throws(() => tx.lastChanged(dead), /No object/);
+    });
+    // Removing its references would take apart a cluster suspended in the cohort being deleted.
+    assert.throws(() => db.transaction((tx) => tx.set(dead, "kids", [])), /No object/);
+    assert.throws(() => db.transaction((tx) => tx.replace(dead, {})), /No object/);
+    assertIntegrity(db);
+    collectAll(db);
+    assert.deepEqual(checkIntegrity(db.store, { quiescent: true }), []);
+    assert.equal(db.objectIds().length, 1);
+  });
 });
 
 describe("commit numbers, and the commit that last changed an object", function () {
@@ -513,6 +577,51 @@ describe("lazy pins (H2)", function () {
     db.transaction((tx) => tx.delete(ROOT, "note"));
     collectAll(db);
     assert.ok(db.get(note));
+    assertIntegrity(db);
+  });
+
+  it("leaves the application's own pin of an object pinned lazily when the hold ends", function () {
+    const { db, held } = heldSetup({ deferral: 0 });
+    let note;
+    db.transaction((tx) => {
+      note = tx.create({ text: "held" });
+      tx.set(ROOT, "note", ref(note));
+    });
+    held.add(note);
+    db.transaction((tx) => tx.delete(ROOT, "note"));
+    collectAll(db);
+    assert.ok(db.lazyPins.has(note), "pinned lazily");
+    db.transaction((tx) => tx.pin(note)); // pinned already: the pin becomes the application's
+    held.delete(note);
+    db.released(note);
+    db.releaseNow();
+    collectAll(db);
+    assert.ok(db.get(note), "kept by the application's pin");
+    db.transaction((tx) => assert.ok(tx.isPinned(note)));
+    db.transaction((tx) => tx.unpin(note));
+    collectAll(db);
+    assert.equal(db.get(note), undefined);
+    assertIntegrity(db);
+  });
+
+  it("unpins what was let go in a transaction after one that failed", function () {
+    const { db, held } = heldSetup({ deferral: 0 });
+    let note;
+    db.transaction((tx) => {
+      note = tx.create({ text: "held" });
+      tx.set(ROOT, "note", ref(note));
+    });
+    held.add(note);
+    db.transaction((tx) => tx.delete(ROOT, "note"));
+    collectAll(db);
+    held.delete(note);
+    db.released(note);
+    assert.throws(() => db.transaction((tx) => tx.set(ROOT, "bad", ref("nothing"))), /missing object/);
+    assert.ok(db.pendingUnpins.has(note), "still to be unpinned");
+    db.releaseNow();
+    collectAll(db);
+    assert.equal(db.get(note), undefined, "reclaimed, not kept until the database is opened again");
+    assert.equal(db.lazyPins.size, 0);
     assertIntegrity(db);
   });
 });

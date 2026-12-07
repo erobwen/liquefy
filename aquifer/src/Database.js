@@ -127,16 +127,20 @@ export class Database {
       onReclaim, onReclaimed, options,
       isHeld,
       isPinnedIn: storedPin,
-      pinHeld: (ids) => this.transaction((tx) => {
-        for (const id of ids) {
-          if (!tx.exists(id)) continue;
-          this.pendingUnpins.delete(id);
-          // A pin the application made stays the application's: the release does not end it.
-          if (tx.isPinned(id)) continue;
-          tx.pin(id);
-          this.lazyPins.add(id);
-        }
-      }),
+      pinHeld: (ids) => {
+        const pinned = [];
+        this.transaction((tx) => {
+          for (const id of ids) {
+            // A pin the application made stays the application's: the release does not end it.
+            if (!tx.exists(id) || tx.isPinned(id)) continue;
+            tx.pin(id);
+            pinned.push(id);
+          }
+        });
+        // Remembered once the pins are stored, after transaction() has taken the application's
+        // pins of this transaction, which these are not.
+        for (const id of pinned) this.lazyPins.add(id);
+      },
     });
     /** The commit number of the last application transaction run through this object. */
     this.lastCommit = this.commit();
@@ -179,20 +183,27 @@ export class Database {
    */
   transaction(fn) {
     let tx;
+    // Lazy pins whose holds have ended go with the next transaction. What is remembered of the
+    // lazy pins changes only once that transaction is stored: one that fails leaves them to the
+    // next, instead of forgetting them pinned until the database is opened again.
+    const unpins = [...this.pendingUnpins];
     const result = this.store.transaction((storeTransaction) => {
       tx = new ObjectTransaction(storeTransaction, this.options);
-      // Lazy pins whose holds have ended go with the next transaction.
-      if (this.pendingUnpins.size > 0) {
-        for (const id of this.pendingUnpins) {
-          if (tx.exists(id) && tx.isPinned(id)) tx.unpin(id);
-          this.lazyPins.delete(id);
-        }
-        this.pendingUnpins.clear();
-      }
+      for (const id of unpins) if (tx.exists(id) && tx.isPinned(id)) tx.unpin(id);
       const value = fn(tx);
       tx.finish();
       return value;
     });
+    for (const id of unpins) {
+      this.lazyPins.delete(id);
+      this.pendingUnpins.delete(id);
+    }
+    // The application's pin of an object pinned lazily makes the pin the application's: the end
+    // of the hold does not end it.
+    for (const id of tx.pinned) {
+      this.lazyPins.delete(id);
+      this.pendingUnpins.delete(id);
+    }
     this.lastCommit = tx.commit;
     return result;
   }
@@ -215,9 +226,9 @@ export class Database {
     return this.store.get("meta/clock") ?? 0;
   }
 
-  /** The commit that last changed an object, or undefined if it does not exist. */
+  /** The commit that last changed an object, or undefined if it does not exist or is dead. */
   lastChanged(id) {
-    if (!this.store.has(keys.objectKey(id))) return undefined;
+    if (!this.store.has(keys.objectKey(id)) || this.isDead(id)) return undefined;
     return this.store.get(keys.versionKey(id)) ?? 0;
   }
 
@@ -317,6 +328,11 @@ export class ObjectTransaction {
     // object, and finish(), take the record from here, not from the store, where each read
     // decodes it anew (a removal of a hundred pictures read 119 records 338 times, 2026-12-03).
     this.records = new Map();
+    // The strong references of each record this transaction wrote, as it was when written: what
+    // the store keeps is that record, though the caller may change its object afterwards.
+    this.referencesAfter = new Map();
+    /** The ids the application pinned in this transaction (Database.transaction takes them). */
+    this.pinned = new Set();
     /** The commit number of this transaction, once it has finished. */
     this.commit = undefined;
     this.finished = false;
@@ -335,22 +351,41 @@ export class ObjectTransaction {
     return record;
   }
 
-  /** The stored record, with nothing left out. */
+  /**
+   * The stored record, with nothing left out. One that is being reclaimed counts as gone already,
+   * as in `exists`: it can be neither read nor written, which would take apart a cluster of a
+   * cohort being deleted (review of 2026-12-05).
+   */
   read(id) {
     const record = this.tx.get(keys.objectKey(id));
-    if (record === undefined) throw new Error(`No object ${id}`);
+    if (record === undefined || this.isDead(id)) throw new Error(`No object ${id}`);
     return record;
   }
 
   /** Whether the object exists. One that is being reclaimed counts as gone already. */
   exists(id) {
-    return this.tx.has(keys.objectKey(id)) && !this.gc.isDead(id);
+    return this.tx.has(keys.objectKey(id)) && !this.isDead(id);
   }
 
-  /** Writes an object's record, and remembers it for the rest of the transaction. */
+  /**
+   * Whether a stored object is dead (§10.3). Only the collector puts a cohort in the state
+   * "reclaiming", never within this transaction, so when no cohort is active, which is most of
+   * the time, that is read once.
+   */
+  isDead(id) {
+    this.anyCohort ??= this.gc.hasActiveCohorts();
+    return this.anyCohort && this.gc.isDead(id);
+  }
+
+  /**
+   * Writes an object's record, and remembers it for the rest of the transaction, with its strong
+   * references as they are now: the caller may change its object after passing it (`create`,
+   * `replace`), and what the store keeps, and the barrier is to count, is what was written.
+   */
   write(id, record) {
     this.tx.put(keys.objectKey(id), record);
     this.records.set(id, record);
+    this.referencesAfter.set(id, strongReferences(record));
   }
 
   set(id, field, value) {
@@ -415,6 +450,7 @@ export class ObjectTransaction {
    */
   pin(id) {
     if (!this.exists(id)) throw new Error(`No object ${id} to pin`);
+    this.pinned.add(id);
     const bucket = this.pinBucketOf(id, true);
     if (this.read(bucket)[id] === undefined) this.set(bucket, id, ref(id));
   }
@@ -485,9 +521,8 @@ export class ObjectTransaction {
     const counts = [];
 
     for (const id of [...this.created, ...this.referencesBefore.keys()]) {
-      const record = this.records.get(id) ?? this.read(id);
       const before = this.referencesBefore.get(id) ?? new Map();
-      const after = strongReferences(record);
+      const after = this.referencesAfter.get(id) ?? strongReferences(this.read(id));
       // Strong references must point at existing objects. Weak references may dangle (§4.4).
       // Only the references this transaction added are looked up: one that was there before named
       // an object that existed then, and nothing referred to from a live object is reclaimed, nor

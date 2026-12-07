@@ -43,7 +43,7 @@ For a store that can only write *one record* atomically, the principle can still
 - **Marked:** an explicitly unstable object with no tree children. **Unmarked:** an explicitly unstable object that still has tree children. A suspended cluster whose exits have been cut counts as marked as a whole (§3.8).
 - **Cohort:** a set of unstable objects that are suspected garbage and whose fate is decided together. One cut that could not be resolved on the spot starts one cohort, with the cut object as its first member. Marking adds the tree descendants of its members; a member that turns out to have a stable referrer is rescued and leaves; two cohorts merge when a member of one is referenced from a member of the other, since then neither can be judged alone. When nothing is left to expand, mark or check, no remaining member is referenced from outside the cohort (S1), and the remaining members are deleted in one step.
 - **Root cohort:** a cohort record with `mergedInto = null`. Only root cohorts have worklists: the keys `w/<cohort>/<list>/<item>`, for the lists expand, mark and check.
-- **Dead:** a member of a cohort in state `reclaiming`. It is proven unreachable (S1) and is deleted within a few steps (B1).
+- **Dead:** a member of a cohort in state `reclaiming`. It is proven unreachable (S1) and is deleted within a few steps (B1). Meanwhile it is gone to the application: a transaction can neither read nor write it.
 - **Checked:** an unstable object whose check ran while it was a member of its current cohort, and found every referrer to be a member of the same cohort at that moment.
 
 ---
@@ -239,7 +239,8 @@ So **no member is referenced by any object outside the cohort**, and no member i
 **B1. Bounded steps.** One collector step takes on at most `stepBudget` items: a check batch has at most that many items, a mark step detaches at most that many tree children of its object, and a reclaim step deletes about that many objects (it finishes the region it is in).
 *Maintained by:* `Collector.finish`, `ladder`, `mark`, `reclaim`. *Verified:* the fuzzer varies the budget from 1 to 200.
 Expanding a resumed cluster and settling a materialized one (U6) take one level-0 region a step. The check of a suspended cluster of clusters does a budget a step too, counted in members whose flags it reads and source regions it reads edges from, and finishes the level-0 region it is in (U7). Marking a suspended cluster cuts a budget of its exits a step (U3).
-*Not bounded:* the check of one level-0 region, alone or inside a cluster, reads from every region flagged on it, and a check of objects every region flagged on theirs (P1 keeps that few); a structure task reads one region.
+A check batch reads only as many keys of its worklist as it can take, a reclaim step only as many member keys as it can delete, and a suspension finds the items inside its cluster from the cluster's regions when the worklists are longer.
+*Not bounded:* the check of one level-0 region, alone or inside a cluster, reads from every region flagged on it, and a check of objects every region flagged on theirs (P1 keeps that few); a structure task reads one region; the step that decides to reclaim a cohort reads every member once, to ask the layer above which it holds (H2); the rescue of the anchor of a suspended cluster reads the members of its cohort, to know whether it is the only anchor.
 
 **S2. Completeness when idle.** When no active cohort and no deferral exists, the stored objects are exactly the reachable ones, and every object reaches ROOT through tree parents.
 *Verified:* the fuzzer, at the end of every run.

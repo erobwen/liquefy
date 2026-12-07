@@ -864,7 +864,11 @@ export class Collector {
 
     if (!more) {
       members: for (const familyId of family) {
-        for (const key of gc.tx.keys(keys.memberPrefix(familyId))) {
+        // Only the keys this step can delete are read, and one more, to know whether there are
+        // more (the clusters before may have gone past the budget): reading every member at each
+        // step made deleting a cohort quadratic in its size.
+        const prefix = keys.memberPrefix(familyId);
+        for (const key of gc.tx.keysBetween(prefix, prefix + "￿", Math.max(1, budget - doomed.length + 1))) {
           if (doomed.length >= budget) {
             more = true;
             break members;

@@ -1,15 +1,43 @@
 {
   "name": "@liquefy/aquifer",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "Prototype of a persistent JavaScript object store with change-driven garbage collection.",
+  "keywords": [
+    "database",
+    "object store",
+    "garbage collection",
+    "lmdb",
+    "persistence",
+    "liquefy"
+  ],
   "author": "Robert Renbris",
   "license": "ISC",
   "type": "module",
   "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./lmdb": "./src/store/LmdbStore.js",
+    "./fuzz": "./src/fuzz/fuzz.js"
+  },
+  "files": [
+    "src",
+    "!src/test",
+    "documents",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "test": "mocha ./src/test --timeout 10000"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/erobwen/liquefy.git",
+    "directory": "aquifer"
+  },
+  "bugs": {
+    "url": "https://github.com/erobwen/liquefy/issues"
+  },
+  "homepage": "https://github.com/erobwen/liquefy/tree/main/aquifer#readme",
   "dependencies": {
     "lmdb": "^3.5.9"
   }

@@ -6,7 +6,7 @@ import { server, link, pump, cut } from "./harness.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LmdbStore } from "@liquefy/aquifer/src/store/LmdbStore.js";
+import { LmdbStore } from "@liquefy/aquifer/lmdb";
 
 // The server's classes. A note is at version 1: version 0 kept its text as `body`.
 class Shelf extends Synchronized {

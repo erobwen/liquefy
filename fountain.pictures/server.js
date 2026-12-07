@@ -21,7 +21,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { MemoryStore } from "@liquefy/aquifer";
-import { LmdbStore } from "@liquefy/aquifer/src/store/LmdbStore.js";
+import { LmdbStore } from "@liquefy/aquifer/lmdb";
 import { open, registerClasses, Synchronized, synchronized, Index } from "@liquefy/deepwell";
 import { fileRoot } from "@liquefy/deepwell/files";
 import { createFountain, Session, Job, runProcess, RemoteError } from "@liquefy/fountain";

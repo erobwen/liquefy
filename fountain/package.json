@@ -1,29 +1,56 @@
 {
   "name": "@liquefy/fountain",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "Users, sessions and clients on top of Deepwell: the server for full stack reactivity.",
+  "keywords": [
+    "full stack reactivity",
+    "server",
+    "synchronization",
+    "websocket",
+    "reactive",
+    "cascade",
+    "liquefy"
+  ],
   "author": "Robert Renbris",
   "license": "ISC",
   "type": "module",
   "main": "./src/index.js",
-  "scripts": {
-    "test": "mocha ./src/test"
-  },
-  "dependencies": {
-    "@liquefy/aquifer": "*",
-    "@liquefy/cascade.reactive": "^4.1.1",
-    "@liquefy/deepwell": "*",
-    "ws": "^8.21.3"
-  },
-  "devDependencies": {
-    "mocha": "^12.0.3"
-  },
   "exports": {
     ".": "./src/index.js",
     "./client": "./src/client/store.js",
     "./websocket": "./src/websocket.js",
     "./client/websocket": "./src/client/websocket.js",
     "./client/parent": "./src/client/parent.js"
+  },
+  "files": [
+    "src",
+    "!src/test",
+    "documents",
+    "whitepaper.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "mocha ./src/test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/erobwen/liquefy.git",
+    "directory": "fountain"
+  },
+  "bugs": {
+    "url": "https://github.com/erobwen/liquefy/issues"
+  },
+  "homepage": "https://github.com/erobwen/liquefy/tree/main/fountain#readme",
+  "dependencies": {
+    "@liquefy/aquifer": "^0.1.0",
+    "@liquefy/deepwell": "^0.1.0",
+    "ws": "^8.21.3"
+  },
+  "peerDependencies": {
+    "@liquefy/cascade.reactive": "^4.1.1"
+  },
+  "devDependencies": {
+    "mocha": "^12.0.3"
   }
 }

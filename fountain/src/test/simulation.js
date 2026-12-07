@@ -26,7 +26,7 @@ import { mkdtempSync, rmSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { MemoryStore, checkIntegrity, reachableFromRoot } from "@liquefy/aquifer";
-import { LmdbStore } from "@liquefy/aquifer/src/store/LmdbStore.js";
+import { LmdbStore } from "@liquefy/aquifer/lmdb";
 import { transaction, Synchronized, synchronized, registerClasses, model } from "@liquefy/deepwell";
 import { fileRoot, Directory } from "@liquefy/deepwell/files";
 import { Session } from "../index.js";

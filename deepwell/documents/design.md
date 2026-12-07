@@ -41,7 +41,7 @@ The interface is illustrative. It shows the shape, not the final names.
 
 ```javascript
 import { open, load, transaction, synchronized, Synchronized } from "@liquefy/deepwell";
-import { LmdbStore } from "@liquefy/aquifer/src/store/LmdbStore.js";
+import { LmdbStore } from "@liquefy/aquifer/lmdb";
 
 class Document extends Synchronized {
     title = "Untitled";

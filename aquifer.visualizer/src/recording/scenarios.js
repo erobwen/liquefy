@@ -8,7 +8,7 @@
  */
 
 import { ROOT, ref } from "@liquefy/aquifer";
-import { random, randomTransaction } from "@liquefy/aquifer/src/fuzz/fuzz.js";
+import { random, randomTransaction } from "@liquefy/aquifer/fuzz";
 import { Recorder } from "./Recorder.js";
 
 /** Creates sections × paragraphs under a new document object, and returns its id. */

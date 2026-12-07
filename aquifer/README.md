@@ -25,6 +25,8 @@ the whole database:
   region can be suspended, checked and reclaimed as one.
 
 Stores: `MemoryStore`, and `LmdbStore` on [LMDB](https://github.com/kriszyp/lmdb-js).
+`MemoryStore` comes from `@liquefy/aquifer`, which also loads in a browser;
+`LmdbStore` from `@liquefy/aquifer/lmdb`.
 
 A `tombstone(id, fields)` hook is asked as each record is reclaimed, and what it
 returns is kept, in the same transaction, until it is cleared: how the layer

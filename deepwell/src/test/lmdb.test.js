@@ -2,7 +2,7 @@ import assert from "assert";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LmdbStore } from "@liquefy/aquifer/src/store/LmdbStore.js";
+import { LmdbStore } from "@liquefy/aquifer/lmdb";
 import { open, transaction, Synchronized, synchronized } from "../index.js";
 
 class Note extends Synchronized {

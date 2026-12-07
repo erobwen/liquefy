@@ -13,7 +13,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { MemoryStore } from "@liquefy/aquifer";
-import { LmdbStore } from "@liquefy/aquifer/src/store/LmdbStore.js";
+import { LmdbStore } from "@liquefy/aquifer/lmdb";
 import { open, registerClasses, Synchronized, synchronized } from "@liquefy/deepwell";
 import { createFountain, Session, Presence } from "@liquefy/fountain";
 import { serveWebSockets } from "@liquefy/fountain/websocket";

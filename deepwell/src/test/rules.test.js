@@ -542,6 +542,33 @@ describe("rule loads that grow gradually (design section 3.7)", function () {
     assert.equal(well.growing.size, 0);
     assert.ok(held.every((node) => well.holdsOf(node) === 0));
   });
+
+  it("let what is reclaimed while they grow stay out", function () {
+    const well = openWell();
+    transaction(() => {
+      const a = new Node(), b = new Node(), c = new Node();
+      a.key = 1;
+      b.key = 2;
+      c.key = 3;
+      a.left = b;
+      b.left = c;
+      well.root.tree = a;
+    });
+    const start = well.root.tree;
+    const told = [];
+    const handle = load(start, selectTree, {
+      gradual: { batch: 1 },
+      onChange: (joined, left) => told.push({ joined: joined.map((node) => model.identityOf(node) ?? "none"), left: left.map((node) => model.identityOf(node) ?? "none") }),
+    });
+    const b = start.left; // queued, not yet walked
+    start.left = null; // b and c are unreachable, and not held
+    well.workUntilIdle();
+    assert.equal(model.identityOf(b), undefined, "reclaimed");
+    growAll(well);
+    assert.deepEqual(keys(handle.selection), [1]);
+    assert.ok(told.every(({ joined, left }) => !joined.includes("none") && !left.includes("none")), JSON.stringify(told));
+    handle.release();
+  });
 });
 
 describe("rule loads with a fixed filter", function () {

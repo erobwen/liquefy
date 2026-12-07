@@ -21,6 +21,9 @@ import { DataModelError, ARRAY_CLASS, OBJECT_CLASS, escapeKey, unescapeKey, RECO
 import { RuleLoad, Selection, NotLoaded } from "./ruleLoad.js";
 import { createIndexes } from "./indexes.js";
 
+/** How many identities without a record are remembered (Well.gone) before the memory starts over. */
+const GONE_KEPT = 100000;
+
 /** The identities an encoded value refers to strongly, at any depth. */
 function collectReferences(encoded, into) {
   if (encoded === null || typeof(encoded) !== "object") return;
@@ -104,7 +107,7 @@ export class Well {
     this.events = [];
     this.commitListeners = [];
     this.loading = 0;
-    this.resolve = (id) => this.objectFor(id);
+    this.resolve = (id) => this.resolveWeak(id); // what a weak reference finds by its identity
 
     // Loads (design section 3): how many loads hold each object, which held objects are pinned
     // in Aquifer, and the pins and unpins not yet written.
@@ -129,14 +132,23 @@ export class Well {
     this.growTimer = null;
     this.direct = 0; // a read that may go to the store though the store waits
     this.arrived = new Map(); // identity → record, of what a read brought and is being made
-    this.gone = new Set(); // identities asked for that have no record
-    this.stubs = new Map(); // identity → stub
+    // Identities asked for that have no record. Identities are never given again, so this only
+    // spares reads: it is emptied when it is full, and what is asked for again is read again.
+    this.gone = new Set();
+    // identity → WeakRef(stub): one stub for an identity while anything holds it, and none kept
+    // for what never arrives, or is filtered out, once nothing does.
+    this.stubs = new Map();
+    this.forgetStub = new FinalizationRegistry((id) => {
+      const entry = this.stubs.get(id);
+      if (entry !== undefined && entry.deref() === undefined) this.stubs.delete(id);
+    });
     this.stubIds = new WeakMap(); // stub → identity
 
     // Migrations (design section 8).
     this.migrating = 0;
     this.suspendFlush = 0; // a migration is running: its changes are written when it is whole
     this.migrationScan = null; // the background pass that completes migrations
+    this.migrationFailures = new Map(); // identity → error, of the records that pass could not migrate
 
     // External resources (design section 9.5): what is to be released, and how it went.
     this.releasing = new Set(); // identities whose release is under way
@@ -236,6 +248,20 @@ export class Well {
     }
   }
 
+  /**
+   * What a weak reference finds by its identity (data model V4): the object, or null if it is
+   * gone. An object in memory whose record is dead, in a cohort that the collector is deleting,
+   * is gone already: it becomes local now, as it would when its record is deleted, so that
+   * nothing hands it out meanwhile (O3).
+   */
+  resolveWeak(id) {
+    if (this.inMemory(id) !== undefined && this.db.isDead(id)) {
+      this.reclaimed([id]);
+      return null;
+    }
+    return this.objectFor(id);
+  }
+
   /** The object with the given identity if it is in memory, or undefined. */
   inMemory(id) {
     const entry = this.objects.get(id);
@@ -248,14 +274,15 @@ export class Well {
    * rule, which is run again when the object has arrived.
    */
   stubFor(id) {
-    let stub = this.stubs.get(id);
+    let stub = this.stubs.get(id)?.deref();
     if (stub === undefined) {
       const stop = () => { throw new NotLoaded(id); };
       stub = new Proxy({}, {
         get: (target, key) => (typeof(key) === "symbol" && key !== Symbol.iterator ? undefined : stop()),
         set: stop, has: stop, ownKeys: stop, deleteProperty: stop, defineProperty: stop, getOwnPropertyDescriptor: stop,
       });
-      this.stubs.set(id, stub);
+      this.stubs.set(id, new WeakRef(stub));
+      this.forgetStub.register(stub, id);
       this.stubIds.set(stub, id);
     }
     return stub;
@@ -274,6 +301,7 @@ export class Well {
       for (const id of ids) {
         const record = read.get(id);
         if (record === undefined) {
+          if (this.gone.size >= GONE_KEPT) this.gone.clear();
           this.gone.add(id);
           continue;
         }
@@ -407,6 +435,7 @@ export class Well {
       }));
       this.suspendFlush = 0;
       this.flush();
+      this.migrationFailures.delete(id);
     } catch (error) {
       this.rollBack(this.events, this.indexes.takeJournal());
       give(error);
@@ -437,6 +466,7 @@ export class Well {
    */
   completeMigrations() {
     this.migrationScan = { ids: this.db.objectIds(), next: 0, migrated: 0 };
+    this.migrationFailures.clear();
   }
 
   /** One step of completing migrations: looks at a batch of records. True if more remain. */
@@ -449,12 +479,17 @@ export class Well {
       if (this.inMemory(id) !== undefined) continue; // migrated when it was loaded
       const record = this.db.get(id);
       if (record === undefined || record.$class === undefined || record.$class === ARRAY_CLASS || record.$class === OBJECT_CLASS) continue;
-      const entry = this.model.classByName(record.$class);
-      if ((record.$version === undefined ? 0 : record.$version) >= entry.version) continue;
       this.direct++;
       try {
+        const entry = this.model.classByName(record.$class);
+        if ((record.$version === undefined ? 0 : record.$version) >= entry.version) continue;
         this.objectFor(id);
         scan.migrated++;
+      } catch (error) {
+        // A record whose migration fails, or whose class is not known, stays as it is: the pass
+        // goes on with the others, and the failure is kept for whoever looks after the store.
+        // The record is migrated when it is next loaded, if its migration works by then.
+        this.migrationFailures.set(id, error);
       } finally {
         this.direct--;
       }
@@ -579,7 +614,29 @@ export class Well {
         this.suspendFlush--;
       }
       journal = [...journal, ...this.indexes.takeJournal()];
-      this.settleLoads();
+      // What a selection's `onChange` or action writes as it settles is part of this transaction
+      // too, and so is what that does to indexes: they are settled after it, so that it is not
+      // stored without the moves of its index entries, which a crash would then lose (T1, T2).
+      this.suspendFlush++;
+      try {
+        this.settleLoads();
+        this.direct++;
+        try {
+          this.indexes.settle();
+        } finally {
+          this.direct--;
+        }
+      } catch (error) {
+        const failed = this.events;
+        this.changed = new Set();
+        this.noted = new Set();
+        this.events = [];
+        this.rollBack(failed, [...journal, ...this.indexes.takeJournal()]);
+        throw error;
+      } finally {
+        this.suspendFlush--;
+      }
+      journal = [...journal, ...this.indexes.takeJournal()];
     }
 
     if (this.changed.size === 0) {
@@ -600,9 +657,20 @@ export class Well {
     // stored objects reach are stored; those that only volatile objects reach become volatile.
     const created = [];
     const newIds = new Map();
+    // An object whose record is dead, in a cohort that the collector is deleting, is gone, though
+    // it is told so only when the record is deleted: it becomes local now (O3). One that is
+    // referred to is stored anew, and one that is only written stays local.
+    const isDead = this.db.deadCheck();
+    const dead = (object) => {
+      const id = this.model.identityOf(object);
+      if (id === undefined || !this.isStored(object) || !isDead(id)) return false;
+      this.reclaimed([id]);
+      return true;
+    };
     const visit = (object, fields) => {
       for (const value of this.referencedObjects(object, fields)) {
-        if (this.model.identityOf(value) !== undefined || newIds.has(value)) continue;
+        if (newIds.has(value)) continue;
+        if (this.model.identityOf(value) !== undefined && !dead(value)) continue;
         if (isVolatileClass(value)) {
           this.rollBack(events, journal);
           throw new DataModelError("A stored object cannot refer to an object of a volatile class (" + value.constructor.name + ").");
@@ -612,7 +680,7 @@ export class Well {
         visit(value);
       }
     };
-    const storedChanged = changed.filter((object) => !this.isVolatile(object));
+    const storedChanged = changed.filter((object) => !this.isVolatile(object) && !dead(object));
     const volatileChanged = changed.filter((object) => this.isVolatile(object));
     // A stored object refers to something new only through a field written in this transaction:
     // only those are read again, not every field (an index node has dozens). An array, or an
@@ -1088,8 +1156,42 @@ export class Well {
     this.lastCommit = this.db.lastCommit;
   }
 
-  /** An object in memory whose record is reclaimed becomes local again. */
+  /**
+   * An object in memory whose record is reclaimed becomes local again (data model O3). Its fields
+   * that were never read still name what they refer to by identity, maybe of objects reclaimed
+   * with it: they are resolved first, while what is in memory is still found by its identity,
+   * so that the object refers to objects, and is stored whole if it is stored again. What was
+   * reclaimed with it and is not in memory is gone: such a reference reads as null.
+   */
   reclaimed(ids) {
+    const objects = [];
+    for (const id of ids) {
+      const object = this.inMemory(id);
+      if (object !== undefined && !Array.isArray(object)) objects.push(object);
+    }
+    if (objects.length > 0) {
+      const decodeOptions = {
+        strong: (target) => this.objectFor(target),
+        weak: (target) => new this.model.WeakReference(undefined, target, this.resolve),
+      };
+      const inRule = this.inRule;
+      this.inRule = 0;
+      this.direct++;
+      try {
+        for (const object of objects) {
+          const target = this.world.innerMeta(object).target;
+          for (const key of Object.keys(target)) {
+            const descriptor = Object.getOwnPropertyDescriptor(target, key);
+            if (!descriptor || !descriptor.get || descriptor.get.encoded === undefined) continue;
+            const value = this.model.decodeValue(descriptor.get.encoded, decodeOptions);
+            Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+          }
+        }
+      } finally {
+        this.direct--;
+        this.inRule = inRule;
+      }
+    }
     for (const id of ids) {
       const entry = this.objects.get(id);
       const object = entry && entry.deref();
@@ -1218,7 +1320,7 @@ export class Well {
     const migrating = this.migrationScan !== null;
     const indexing = this.indexes.hasWork(this);
     const remaining = migrating || indexing || backlog.cohorts + backlog.items + backlog.structureTasks + backlog.deferrals > 0;
-    return { steps: done, remaining, pressure: false, backlog, migrating, indexing, releases: this.hasReleases() };
+    return { steps: done, remaining, pressure: false, backlog, migrating, migrationFailures: this.migrationFailures.size, indexing, releases: this.hasReleases() };
   }
 
   /** Runs background work until none is left, including deferred cuts that are not yet due. */

@@ -478,6 +478,12 @@ export function createIndexes(model) {
    */
   const probe = world.observable({ read: true });
 
+  // A key does not follow a weak reference (K3): its target may be reclaimed, which is no write,
+  // so nothing would compute the key again, and it would stay filed under what it read before.
+  model.onDeref = () => {
+    if (state.computing > 0) throw new DataModelError("A key cannot follow a weak reference: its target may be reclaimed, and nothing would compute the key again (indexes.md K3).");
+  };
+
   function evaluate(index, member) {
     const keyOf = index.keyOf;
     let key;
@@ -865,6 +871,13 @@ export function createIndexes(model) {
 
     setWork(work) {
       maintain(() => { this.work = deepFreeze(work.map((item) => [item[0], item[1]])); });
+      // Undone with the write of `work`, if the transaction is not stored: an index whose work
+      // is taken back is stale as it was before, or not.
+      const wasStale = state.stale.has(this);
+      state.journal.push(() => {
+        if (wasStale) state.stale.add(this);
+        else state.stale.delete(this);
+      });
       if (work.length > 0) state.stale.add(this);
       else state.stale.delete(this);
     }
@@ -1055,6 +1068,10 @@ export function createIndexes(model) {
   function workStep(well) {
     for (const index of state.stale) {
       if (infoOf(index).well !== well) continue;
+      if (index.work.length === 0) {
+        state.stale.delete(index); // its work is done, or was taken back with what made it
+        continue;
+      }
       index.workStep();
       return true;
     }
@@ -1062,7 +1079,7 @@ export function createIndexes(model) {
   }
 
   function hasWork(well) {
-    for (const index of state.stale) if (infoOf(index).well === well) return true;
+    for (const index of state.stale) if (infoOf(index).well === well && index.work.length > 0) return true;
     return false;
   }
 

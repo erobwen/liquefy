@@ -53,6 +53,9 @@ needs from it:
 - **`db.getMany(ids)`:** many objects in one read, as a Map from id to
   fields. This is the read that is meant to be able to wait, when a store
   on a slow disk or on another machine needs it to; today it answers at once.
+- **`db.isDead(id)`:** whether an object is in a cohort that is being
+  reclaimed, and is about to be deleted: reads give nothing for it already,
+  and `onReclaimed` comes when it is gone.
 
 ## Documents
 

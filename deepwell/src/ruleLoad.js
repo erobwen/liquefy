@@ -239,6 +239,10 @@ export class RuleLoad {
       const object = growth.queue[growth.next++];
       if (this.held.has(object) || growth.visited.has(object)) continue;
       walked++;
+      if (isReclaimed(well, object)) {
+        growth.visited.add(object); // gone: its record was reclaimed while the walk was under way
+        continue;
+      }
       const entry = this.entryFor(object);
       if (entry.excluded) {
         if (entry.needs !== null) {
@@ -384,6 +388,7 @@ export class RuleLoad {
       const object = queue[next];
       if (visited.has(object)) continue;
       visited.add(object);
+      if (isReclaimed(well, object)) continue; // gone, though something in memory still refers to it
       let entry = this.entryFor(object);
       if (arrived(entry.needs)) {
         // What stopped the filter has arrived: apply it again.
@@ -484,6 +489,7 @@ export class RuleLoad {
       const object = queue[next];
       if (this.held.has(object) || visited.has(object)) continue;
       visited.add(object);
+      if (isReclaimed(well, object)) continue; // gone, though something in memory still refers to it
       const entry = this.entryFor(object);
       if (entry.excluded) {
         if (entry.needs !== null) want(entry.needs);

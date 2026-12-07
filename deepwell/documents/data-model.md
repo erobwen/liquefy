@@ -64,7 +64,9 @@ On the server, the root of the database is shared from the start, and so is ever
 
 A client can also hand a local object to the server as an argument of a session method (whitepaper section 4.5). The object is then sent with the call. It is stored only if the method makes a stored object refer to it.
 
-**O3. An object stops being shared when it can no longer be reached.** On the server, an object that cannot be reached from the root is reclaimed by Aquifer's collector, unless a load holds it ([design](design.md) sections 3.3 and 3.5). If its JavaScript object is still in memory when its record is reclaimed, it is local again: it keeps the fields it had, loses its identity, and is stored anew, under a new identity, if a shared object comes to refer to it again.
+**O3. An object stops being shared when it can no longer be reached.** On the server, an object that cannot be reached from the root is reclaimed by Aquifer's collector, unless a load holds it ([design](design.md) sections 3.3 and 3.5). If its JavaScript object is still in memory when its record is reclaimed, it is local again: it keeps the fields it had, loses its identity, and is stored anew, under a new identity, if a shared object comes to refer to it again. Its fields that were never read are resolved as it becomes local: a reference to an object in memory is that object, also one reclaimed with it, which is then stored anew with it; a reference to one reclaimed with it that is not in memory reads as `null`.
+
+The collector deletes a large cohort over several steps. From the first of them, its objects are dead: Aquifer gives nothing for them, though they are still stored. Such an object in memory is taken as reclaimed already where it matters: a weak reference to it dereferences to `undefined`, and a transaction that comes to refer to it stores it anew.
 
 The criterion for being stored is always reachability from the root, as for a file in a file system. Holding a JavaScript reference to an object does not keep its record.
 
@@ -128,7 +130,7 @@ Numbers include `NaN`, `Infinity`, `-Infinity`, and `-0`, which JSON cannot repr
 
 It is a class of the object layer's own, not JavaScript's `WeakRef`, which is cleared by the JavaScript engine rather than by Aquifer. It holds the target's identity, not the target, and `deref()` looks the identity up: in the identity map, and on the server, if the object is not in memory, in Aquifer. It therefore does not keep its target in memory either. One made to an object before the object is stored holds it through a JavaScript `WeakRef` until then, and is given the identity it is written with when the transaction that stores it commits: the object may be freed from memory before anything reads the reference again.
 
-On the server, a weak reference whose target has been reclaimed dereferences to `undefined` from the moment of reclamation. A client is told of the reclamation ([protocol](../../fountain/documents/protocol.md) section 8.1), and from then on its weak references to the target dereference to `undefined` as well.
+On the server, a weak reference whose target has been reclaimed dereferences to `undefined` from the moment of reclamation, or from the step that started deleting it (O3). It goes on doing so if the object, still in memory, is stored anew: the reference names the identity that was reclaimed. A client is told of the reclamation ([protocol](../../fountain/documents/protocol.md) section 8.1), and from then on its weak references to the target dereference to `undefined` as well.
 
 A weak reference to an object that is unreachable but not yet reclaimed still dereferences to it. Storing that object in a strong reference rescues it (whitepaper section 2.5).
 

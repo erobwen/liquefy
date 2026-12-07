@@ -1,6 +1,6 @@
 import assert from "assert";
 import { MemoryStore, checkIntegrity, reachableFromRoot } from "@liquefy/aquifer";
-import { open, transaction, Synchronized, synchronized, weak, model, world, DataModelError } from "../index.js";
+import { open, transaction, Synchronized, synchronized, weak, Index, model, world, DataModelError } from "../index.js";
 
 let constructed = 0;
 class Document extends Synchronized {
@@ -16,7 +16,10 @@ class Chapter extends Synchronized {
   title = "";
   document = null;
 }
-const classes = { Document, Chapter };
+class ByTitle extends Index {
+  keyOf(document) { return document.title; }
+}
+const classes = { Document, Chapter, WellByTitle: ByTitle };
 
 const wells = [];
 function openWell(store = new MemoryStore()) {
@@ -328,6 +331,69 @@ describe("reclaimed records (data model O3)", function () {
     assert.deepEqual(checkIntegrity(well.db.store, { quiescent: true }), []);
     assert.equal(well.db.objectIds().length, reachableFromRoot(well.db.store).size);
   });
+
+  it("resolves the fields a reclaimed object never read, so that it is stored whole if it is linked in again", function () {
+    const first = openWell();
+    transaction(() => {
+      const document = new Document();
+      const chapter = new Chapter();
+      chapter.title = "kept";
+      document.kept = chapter;
+      document.lost = new Chapter();
+      first.root.document = document;
+      first.root.chapter = chapter;
+    });
+    const well = reopen(first);
+    const document = well.root.document; // its fields "kept" and "lost" are never read
+    const chapter = well.root.chapter; // in memory by another way
+    transaction(() => {
+      delete well.root.document;
+      delete well.root.chapter;
+    });
+    well.workUntilIdle();
+    assert.equal(model.identityOf(document), undefined, "local again");
+    assert.equal(model.identityOf(chapter), undefined, "local again");
+    well.root.again = document;
+    assert.strictEqual(document.kept, chapter, "what was in memory is the object itself");
+    assert.strictEqual(document.lost, null, "what was reclaimed with it, and not in memory, is gone");
+    assert.deepEqual(checkIntegrity(well.db.store, { quiescent: true }), []);
+    assert.equal(reopen(well).root.again.kept.title, "kept");
+  });
+
+  it("takes an object whose cohort is being deleted as gone, and stores it anew if it is linked in again", function () {
+    const well = openWell();
+    transaction(() => {
+      const document = new Document();
+      for (let i = 0; i < 300; i++) {
+        const chapter = new Chapter();
+        chapter.title = "c" + i;
+        document.chapters.push(chapter);
+      }
+      well.root.document = document;
+      well.root.loose = weak(document.chapters[0]);
+    });
+    const document = well.root.document;
+    const chapters = [...document.chapters];
+    const loose = well.root.loose;
+    delete well.root.document;
+    // The collector deletes the cohort a step's budget at a time: in between, part of it is dead
+    // and still stored, and its objects in memory still have their identities.
+    let dead = null;
+    for (let step = 0; step < 500 && dead === null; step++) {
+      well.db.collector.run(1, { flush: true });
+      dead = chapters.find((chapter) => {
+        const id = model.identityOf(chapter);
+        return id !== undefined && well.db.isDead(id);
+      }) ?? null;
+    }
+    assert.ok(dead !== null, "a step found the cohort being deleted");
+    if (dead === chapters[0]) assert.strictEqual(loose.deref(), undefined, "a weak reference finds nothing");
+    well.root.rescued = dead;
+    assert.ok(well.isStored(dead), "stored anew");
+    well.workUntilIdle();
+    assert.deepEqual(checkIntegrity(well.db.store, { quiescent: true }), []);
+    assert.equal(reopen(well).root.rescued.title, dead.title);
+  });
 });
 
 describe("refusals", function () {
@@ -477,5 +543,37 @@ describe("flush steps", function () {
     assert.throws(() => well.atomic(() => { well.root.title = "Refused"; }), /No\./);
     assert.equal(well.root.title, "Before");
     assert.equal(reopen(well).root.title, "Before");
+  });
+
+  it("settle the indexes again after the selections that what they wrote made change", function () {
+    const well = openWell();
+    transaction(() => {
+      well.root.document = new Document();
+      well.root.flag = false;
+      well.root.byTitle = new ByTitle();
+      well.root.byTitle.add(well.root.document);
+    });
+    const document = well.root.document;
+    // A step that a write sets off makes a rule select the document, and the selection's
+    // onChange writes the document's title, which is its key in an index.
+    const handle = well.load(well.root, { Object: (root, selection) => { if (root.flag) selection.add(root.document); } }, {
+      onChange: (joined) => { if (joined.includes(document)) document.title = "Selected"; },
+    });
+    well.addFlushStep((events) => {
+      if (events.some((event) => event.object === well.root && event.property === "trigger")) well.root.flag = true;
+    });
+    // After each commit, the store as it is then: the index agrees with its members in every one,
+    // so that a crash between two commits leaves it right.
+    const checks = [];
+    well.onCommit(() => checks.push(reopen(well).root.byTitle.check()));
+    well.root.trigger = 1;
+    assert.equal(document.title, "Selected");
+    assert.ok(checks.length > 0);
+    for (const problems of checks) assert.deepEqual(problems, []);
+    assert.deepEqual(well.root.byTitle.check(), []);
+    const again = reopen(well);
+    assert.equal(again.root.document.title, "Selected", "stored");
+    assert.deepEqual(again.root.byTitle.check(), [], "with its index entry moved");
+    handle.release();
   });
 });

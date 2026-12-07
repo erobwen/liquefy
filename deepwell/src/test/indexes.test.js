@@ -1,6 +1,6 @@
 import assert from "assert";
 import { MemoryStore, checkIntegrity } from "@liquefy/aquifer";
-import { open, transaction, repeat, Synchronized, synchronized, Index, compareKeys, model, world, DataModelError } from "../index.js";
+import { open, transaction, repeat, Synchronized, synchronized, weak, Index, compareKeys, model, world, DataModelError } from "../index.js";
 
 class Product extends Synchronized {
   constructor(name, price) {
@@ -47,7 +47,10 @@ class Parameterized extends Index {
 class Wide extends Index {
   keyOf(product) { return product.price; }
 }
-const classes = { Product, Currency, ByPrice, ByName, ByRate, ByTags, Writing, Parameterized, Wide, ByVolatile };
+class ByWeak extends Index {
+  keyOf(product) { const currency = product.currency.deref(); return currency === undefined ? 0 : currency.rate; }
+}
+const classes = { Product, Currency, ByPrice, ByName, ByRate, ByTags, Writing, Parameterized, Wide, ByVolatile, ByWeak };
 
 const wells = [];
 function openWell(store = new MemoryStore()) {
@@ -453,6 +456,19 @@ describe("indexes: against a model", function () {
 
 describe("indexes: what is refused", function () {
 
+  it("a key that follows a weak reference: its target may be reclaimed, which is no write (K3)", function () {
+    const well = openWell();
+    transaction(() => {
+      well.root.currency = new Currency(5);
+      well.root.byWeak = new ByWeak();
+    });
+    const product = new Product("a", 2);
+    product.currency = weak(well.root.currency);
+    assert.throws(() => well.root.byWeak.add(product), /weak reference/);
+    assert.equal(well.root.byWeak.size, 0);
+    assert.deepEqual(well.root.byWeak.check(), []);
+  });
+
   it("a key that reads what is not stored state: an observable that is not synchronized, a volatile object", function () {
     const well = openWell();
     const index = well.root.byVolatile = new ByVolatile();
@@ -630,6 +646,26 @@ describe("indexes: keys that read other objects", function () {
     again.root.currencies[1].rate = 100;
     assert.deepEqual(again.root.byRate.keys(), [1, 2, 3, 3, 6, 9, 100, 200, 300]);
     assert.deepEqual(again.root.byRate.check(), []);
+  });
+
+  it("is stale as before when the transaction that gave it work is not stored", function () {
+    const well = openWell();
+    const index = rates(well, 1, 5); // five readers, more than immediate
+    let refuse = true;
+    const remove = well.addFlushStep(() => { if (refuse) throw new Error("Refused."); });
+    assert.throws(() => well.atomic(() => { well.root.currencies[0].rate = 2; }), /Refused/);
+    refuse = false;
+    assert.equal(well.root.currencies[0].rate, 1);
+    assert.equal(index.stale, false);
+    assert.equal(well.work(1).indexing, false, "no work is reported");
+    assert.equal(well.indexStep(), false, "and none is done, so that workUntilIdle ends");
+    remove();
+    well.root.currencies[0].rate = 3;
+    assert.equal(index.stale, true);
+    well.workUntilIdle();
+    assert.equal(index.stale, false);
+    assert.deepEqual(index.keys(), [3, 6, 9, 12, 15]);
+    assert.deepEqual(index.check(), []);
   });
 
   it("follows a key that comes to read another object, and forgets the one it read", function () {

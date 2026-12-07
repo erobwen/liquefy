@@ -25,6 +25,7 @@
  *   tx.commit, db.lastCommit, db.commit()        the commit number of a transaction
  *   tx.lastChanged(id), db.lastChanged(id)       the commit that last changed an object
  *   onReclaimed(ids)                             called after a collector step has committed
+ *   db.isDead(id), db.deadCheck()                in a cohort being reclaimed: about to be deleted
  *   tombstone(id, fields), db.tombstones(),      what to keep of a reclaimed object, written
  *   db.clearTombstone(id)                        in the transaction that deletes it
  *   db.collector.backlog()                       how much collector work is pending
@@ -251,6 +252,23 @@ export class Database {
       records.set(id, record);
     }
     return records;
+  }
+
+  /**
+   * Whether an object is dead: stored still, in a cohort that is being reclaimed, and so deleted
+   * within a few steps (§10.3). `get` gives nothing for it already; the layer above, which is told
+   * by `onReclaimed` only once it is deleted, asks this of what it holds in memory meanwhile.
+   * When no cohort is active, which is most of the time, it reads nothing more.
+   */
+  isDead(id) {
+    return this.deadCheck()(id);
+  }
+
+  /** `isDead` for many objects, of the state as it is now: a function of an identity. */
+  deadCheck() {
+    if (this.store.first("k/") === undefined) return () => false;
+    const gc = new GcState(this.store, this.options);
+    return (id) => id !== ROOT && this.store.get(keys.objectKey(id)) !== undefined && gc.isDead(id);
   }
 
   /**

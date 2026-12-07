@@ -177,13 +177,19 @@ export function createDataModel(world) {
     }
 
     deref() {
+      if (model.onDeref !== null) model.onDeref(this);
       const id = this.id;
       const target = this.localTarget ? this.localTarget.deref() : undefined;
-      if (target !== undefined) {
-        // An object that had an identity and has lost it was reclaimed (data model O3).
-        return id !== undefined && identityOf(target) === undefined ? undefined : target;
-      }
       const resolve = this.resolve || model.resolveWeak;
+      if (target !== undefined) {
+        if (id === undefined) return target; // local, and never stored
+        // An object that had this identity and has lost it was reclaimed (data model O3), also
+        // when it has been stored anew since, under another identity: this reference names the
+        // object that was reclaimed. The object layer is asked of one that has it still, since
+        // its record may be dead, about to be deleted.
+        if (identityOf(target) !== id) return undefined;
+        return resolve ? resolve(id) ?? undefined : target;
+      }
       // The object layer answers null for an object that is gone; a weak reference answers
       // undefined, as JavaScript's WeakRef does (data model V4).
       return (id !== undefined && resolve ? resolve(id) : undefined) ?? undefined;
@@ -559,6 +565,7 @@ export function createDataModel(world) {
     registerClass, registerClasses, classNameOf, classByName, findClass, classesSignature,
     encodeValue, decodeValue, encodeRecord, decodeRecord, makeFromRecord,
     resolveWeak: null,
+    onDeref: null, // told of every deref(): the indexes refuse it while a key is computed
   });
   return model;
 }

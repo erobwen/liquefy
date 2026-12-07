@@ -347,4 +347,21 @@ describe("completing migrations in the background (design sections 8 and 9.4)", 
     well.workUntilIdle();
     assert.equal(well.lastCommit, commit, "a second pass finds nothing to do");
   });
+
+  it("goes on past a record whose migration fails, and keeps the failure", function () {
+    const { store, ids } = withOldRecords((create) => {
+      const fields = { fragile: create({ $class: "MigFragile", $version: 0 }) };
+      for (let i = 0; i < 4; i++) fields["book" + i] = oldBook(create, "Book " + i);
+      return fields;
+    });
+    const well = openWell(store);
+    well.completeMigrations();
+    well.workUntilIdle();
+    assert.equal(well.migrationScan, null, "the pass is done");
+    for (let i = 0; i < 4; i++) assert.equal(well.db.get(ids["book" + i]).$version, 2);
+    assert.equal(well.db.get(ids.fragile).$version, 0, "left as it was");
+    assert.deepEqual([...well.migrationFailures.keys()], [ids.fragile]);
+    assert.match(well.migrationFailures.get(ids.fragile).message, /The migration failed/);
+    assert.equal(well.work(1).migrationFailures, 1);
+  });
 });

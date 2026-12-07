@@ -295,11 +295,46 @@ store.subscribe(given.left, "table", () =&gt; { <span class="comment">/* match r
         </figure>
       </section>
 
+      <section aria-labelledby="root">
+        <h2 id="root">Everything starts at the root</h2>
+        <p class="lead">
+          There are no tables to create and no save to call. The database has one persistent root object, and
+          whatever the root refers to, directly or through other objects, is stored. That is the whole rule: an
+          object is kept because something kept refers to it, and an object that nothing reaches any more is
+          collected.
+        </p>
+        <pre><code><span class="comment">// stored: the root refers to the library, and the library to its albums</span>
+well.root.library = new Library();
+const summer = new Album("Summer");
+well.root.library.albums.push(summer);
+
+<span class="comment">// stored too: the album refers to it, so the root reaches it</span>
+summer.pictures.push(new Picture("beach.jpg"));
+
+<span class="comment">// no longer reachable from the root: collected, with everything only it referred to</span>
+well.root.library.albums.splice(0, 1);</code></pre>
+        <p>
+          Everything else on this page is that rule at work: a user, an index and a queued job are objects
+          reachable from the root like any other, and so is what a client holds a copy of.
+        </p>
+        <figure>
+          <div class="diagram" tabindex="0" role="region" aria-label="The persistent root diagram, scrollable">
+            <img src="images/persistent-root.svg" width="960" height="494"
+              alt="An object graph with the root at the top: users, a library and an index, and below them albums and pictures, joined by a spanning tree and by other references; an album cut off from the library is faded, marked unreachable: collected." />
+          </div>
+          <figcaption>
+            The root reaches everything that is stored. Aquifer keeps one path to each object, a spanning tree, so
+            that when a reference goes, it knows what has lost its way back. <a href="guide/deepwell/data-model.html">The
+            data model</a> in the guide.
+          </figcaption>
+        </figure>
+      </section>
+
       <section aria-labelledby="indexes">
         <h2 id="indexes">Build your own indexes</h2>
         <p class="lead">
-          An object database has no tables, no query language, and no indexes kept out of sight. In Liquefy an index
-          is an object like any other: a balanced search tree whose nodes are persistent objects, stored, kept in
+          An object database has no tables, no query language, and no indexes kept out of sight: only objects,
+          reachable from the root. In Liquefy an index is one more of them: a balanced search tree whose nodes are persistent objects, stored, kept in
           transactions and collected with the rest. Deepwell has one ready, a B-tree that files your objects by a key
           you write. And since a tree is only objects, you can build your own.
         </p>
@@ -325,6 +360,76 @@ store.subscribe(given.left, "table", () =&gt; { <span class="comment">/* match r
             live query. A tree of your own, such as a quadtree, is made of objects the same way.
             <a href="guide/deepwell/indexes.html">Indexes</a> and <a href="guide/fountain/queries.html">queries</a>
             in the guide.
+          </figcaption>
+        </figure>
+      </section>
+
+      <section aria-labelledby="migrations">
+        <h2 id="migrations">Migrations, per object and lazy</h2>
+        <p class="lead">
+          A class changes, and the database is not rewritten. Every stored object keeps the version of its class it
+          was written under. When an object of an older version is loaded, the class's migrations bring it up to
+          date, one step per version, before any of your code sees it, and it is written back. An object that is never
+          loaded is never touched.
+        </p>
+        <ul class="points">
+          <li><strong>A migration is a function of one object.</strong> It may add or remove fields, change the shape
+            of the object, and make new objects, which are stored because the object refers to them.</li>
+          <li><strong>No downtime, no migration script.</strong> A database of millions of objects migrates as it is
+            used. To be done with an old version, <code>completeMigrations()</code> finishes the rest in the background,
+            a batch at a time.</li>
+          <li><strong>Open tabs too.</strong> A deploy that changes the classes tells the browsers that run the old
+            code to reload. They keep what they had not saved, and their unsent writes are migrated like stored
+            objects.</li>
+        </ul>
+        <pre><code>class Book extends Synchronized {
+  static version = 2;
+  static migrations = {
+    <span class="comment">// from version 0 to 1</span>
+    0(book) { book.language = "en"; },
+    <span class="comment">// from version 1 to 2</span>
+    1(book) { book.author = new Author(book.authorName); delete book.authorName; }
+  };
+}</code></pre>
+        <figure>
+          <div class="diagram" tabindex="0" role="region" aria-label="The migrations diagram, scrollable">
+            <img src="images/migrations.svg" width="960" height="494"
+              alt="Records of the class Book on disk, written under versions 0, 1 and 2; one version 0 record is loaded, passes through the migrations from 0 to 1 and from 1 to 2, and is in memory as version 2 before the application sees it." />
+          </div>
+          <figcaption>
+            Records of three versions lie side by side. One is loaded, migrated step by step, and written back; the
+            others wait until they are loaded. <a href="guide/deepwell/design.html">Deepwell's design</a>, section 8, in
+            the guide.
+          </figcaption>
+        </figure>
+      </section>
+
+      <section aria-labelledby="security">
+        <h2 id="security">Security, per object and in the architecture</h2>
+        <p class="lead">
+          There is no API layer to secure, because there is no API layer. A client reaches the server in two ways only,
+          by holding objects and by calling methods of its session, and both are checked against rules written once, as
+          methods of your own classes.
+        </p>
+        <ul class="points">
+          <li><strong>Rules are methods of the classes.</strong> <code>canRead(user)</code> and
+            <code>canWrite(user, field, value)</code> decide for every object of a class. The server asks them for every
+            object a subscription reaches, and for every write a client makes.</li>
+          <li><strong>A client holds only what it may read.</strong> A subscription passes only through objects the
+            user may read, so what lies behind a protected object is never sent, and not even known of. A write the
+            user may not make is undone, and the client is told why.</li>
+          <li><strong>The session is the only door.</strong> Anything else a client asks of the server is a method of
+            its session, which runs as one transaction, all or nothing. There are no routes to forget to protect.</li>
+        </ul>
+        <figure>
+          <div class="diagram" tabindex="0" role="region" aria-label="The security diagram, scrollable">
+            <img src="images/security.svg" width="960" height="494"
+              alt="ann's browser holds a shelf, her own document, its page and a shared document, and of ben's document only a reference; on the server, ben's document is locked, since canRead(ann) of it is false, so neither it nor its draft is sent; her write to her own document is allowed and her write to the shared one refused; the class Document, with canRead and canWrite, is what the server asks." />
+          </div>
+          <figcaption>
+            The same class is used on both sides, and the server asks it. What ann may not read never reaches her
+            browser; a write she may not make is refused. <a href="guide/fountain/user-model.html">Users and
+            sessions</a> in the guide.
           </figcaption>
         </figure>
       </section>

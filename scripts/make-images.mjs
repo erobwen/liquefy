@@ -456,7 +456,184 @@ function indexes() {
     body);
 }
 
+/** A node of an object graph: a ring, with a name under it. */
+function objectNode(x, y, name, { color = colors.fountain, r = 12, faded = false, fill = CARD, side = null } = {}) {
+  const opacity = faded ? 0.35 : 1;
+  return `<g opacity="${opacity}"><circle cx="${x}" cy="${y}" r="${r}" fill="${fill}" stroke="${color}" stroke-width="3.5"/>` +
+    (!name ? "" : side === null ? text(x, y + r + 18, name, { size: 12.5, color: TEXT, anchor: "middle", font: MONO }) : text(side === "left" ? x - r - 8 : x + r + 8, y + 5, name, { size: 12.5, color: TEXT, anchor: side === "left" ? "end" : "start", font: MONO })) + "</g>";
+}
+
+/** A reference between two nodes, ending at the edge of the second: solid for the spanning tree, dashed for any other. */
+function reference(x0, y0, x1, y1, { color = colors.fountain, dashed = false, faded = false, r0 = 12, r1 = 12, width = 3 } = {}) {
+  const length = Math.hypot(x1 - x0, y1 - y0);
+  const ux = (x1 - x0) / length, uy = (y1 - y0) / length;
+  const ax = x0 + ux * r0, ay = y0 + uy * r0, bx = x1 - ux * (r1 + 2), by = y1 - uy * (r1 + 2);
+  return `<path d="M${ax},${ay} L${bx},${by}" stroke="${color}" stroke-opacity="${faded ? 0.3 : 0.7}" stroke-width="${width}"${dashed ? ` stroke-dasharray="7 6"` : ""}/>`;
+}
+
+/**
+ * Everything starts at the root: what the root reaches is stored, along a spanning tree of the
+ * references, and what it no longer reaches is collected.
+ */
+function persistentRoot() {
+  const at = {
+    root: [480, 78], users: [250, 168], library: [480, 168], index: [710, 168],
+    ann: [190, 262], ben: [310, 262], summer: [410, 262], winter: [550, 262], node: [710, 262],
+    beach: [370, 356], dunes: [450, 356], snow: [550, 356], autumn: [850, 262], leaves: [850, 356],
+  };
+  const tree = [["root", "users"], ["root", "library"], ["root", "index"], ["users", "ann"], ["users", "ben"],
+    ["library", "summer"], ["library", "winter"], ["index", "node"], ["summer", "beach"], ["summer", "dunes"], ["winter", "snow"]];
+  const others = [["winter", "dunes"], ["node", "snow"], ["node", "dunes"]];
+  let body = "";
+  for (const [from, to] of tree) body += reference(...at[from], ...at[to], { r0: from === "root" ? 22 : 12 });
+  for (const [from, to] of others) body += reference(...at[from], ...at[to], { dashed: true, color: colors.cascade });
+  // The album that was spliced out: the reference to it is gone, and it is collected.
+  body += `<path d="M494,176 L836,254" stroke="${colors.coral}" stroke-width="2.5" stroke-dasharray="4 6" stroke-opacity="0.8"/>`;
+  body += `<path d="M${659},${207} l12,12 m0,-12 l-12,12" stroke="${colors.coral}" stroke-width="3.5" stroke-linecap="round"/>`;
+  body += reference(...at.autumn, ...at.leaves, { faded: true });
+  body += `<rect x="764" y="226" width="146" height="166" rx="14" fill="none" stroke="${colors.coral}" stroke-opacity="0.7" stroke-width="2" stroke-dasharray="6 5"/>`;
+  body += text(837, 412, "unreachable: collected", { size: 13, color: colors.coral, anchor: "middle" });
+  // The root, and everything it reaches.
+  body += `<circle cx="480" cy="78" r="22" fill="${colors.coral}" stroke="${colors.coral}" stroke-width="4"/>`;
+  body += text(514, 74, "the root", { size: 15, weight: 700, color: TEXT });
+  body += text(514, 92, "well.root", { size: 12.5, color: SOFT, font: MONO });
+  const sides = { users: "left", library: "right", index: "right", summer: "left", winter: "right" };
+  for (const name of ["users", "library", "index", "ann", "ben", "summer", "winter", "beach", "dunes", "snow"]) {
+    body += objectNode(...at[name], name, { color: name === "index" ? colors.deepwell : colors.fountain, side: sides[name] ?? null });
+  }
+  body += objectNode(...at.node, "", { color: colors.deepwell, r: 10 });
+  body += objectNode(...at.autumn, "autumn", { faded: true, side: "left" }) + objectNode(...at.leaves, "leaves", { faded: true });
+  // The legend.
+  const legend = (y, line, label) => line(y) + text(84, y + 5, label, { size: 13.5, color: SOFT });
+  body += legend(62, (y) => `<path d="M30,${y} L72,${y}" stroke="${colors.fountain}" stroke-opacity="0.7" stroke-width="3"/>`, "the spanning tree");
+  body += text(84, 80, "one path to each object", { size: 12, color: SOFT });
+  body += legend(110, (y) => `<path d="M30,${y} L72,${y}" stroke="${colors.cascade}" stroke-opacity="0.7" stroke-width="3" stroke-dasharray="7 6"/>`, "other references");
+  body += text(480, 446, "What the root reaches, directly or through other objects, is stored: no table, no save. Take away the last", { size: 15, color: TEXT, anchor: "middle" });
+  body += text(480, 470, "reference to an object, and it is collected, with what only it reached. Aquifer keeps one path to each object.", { size: 15, color: TEXT, anchor: "middle" });
+  return illustration(960, 494, "Everything starts at the root",
+    "An object graph with the root at the top, drawn in coral. The root refers to users, a library and an index. The users refer to ann and ben; the library to two albums, summer and winter; summer to two pictures, beach and dunes; winter to a picture, snow. The index's node refers to snow and dunes. Solid lines are the spanning tree, one path from the root to each object; dashed lines are the other references, such as winter's to dunes. On the right, an album, autumn, with its picture leaves, is faded inside a dashed coral box: the reference from the library to it is crossed out, and it is marked unreachable: collected.",
+    body);
+}
+
+/** Migrations are per object and lazy: an old record is migrated when it is loaded, and only then. */
+function lazyMigrations() {
+  const panel = (x, w, title, where, color) =>
+    `<rect x="${x}" y="40" width="${w}" height="362" rx="14" fill="${color}" fill-opacity="0.07" stroke="${color}" stroke-opacity="0.45" stroke-width="1.5"/>` +
+    text(x + w / 2, 70, title, { size: 18, weight: 700, color, anchor: "middle" }) +
+    text(x + w / 2, 386, where, { size: 13.5, anchor: "middle" });
+  const record = (x, y, version, { picked = false } = {}) => {
+    const current = version === 2;
+    const stroke = picked ? colors.coral : current ? colors.deepwell : SOFT;
+    return `<rect x="${x}" y="${y}" width="58" height="40" rx="8" fill="${picked ? "#2a2630" : "#101a24"}" stroke="${stroke}" stroke-opacity="${current || picked ? 1 : 0.6}" stroke-width="${picked ? 2.5 : 1.5}"/>` +
+      text(x + 29, y + 25, "v" + version, { size: 14, color: current ? colors.deepwell : picked ? colors.coral : SOFT, anchor: "middle", font: MONO });
+  };
+  let body = "";
+  // On disk: books written under three versions of the class, side by side.
+  body += panel(30, 300, "On disk", "each keeps the version it was written under", colors.aquifer);
+  const versions = [0, 2, 1, 0, 2, 2, 1, 0, 2, 1, 2, 0, 2, 2, 1, 2];
+  versions.forEach((version, i) => {
+    const x = 50 + (i % 4) * 68, y = 100 + Math.floor(i / 4) * 56;
+    body += record(x, y, version, { picked: i === 7 });
+  });
+  body += text(180, 344, "untouched until they are loaded", { size: 13, color: SOFT, anchor: "middle" });
+  // The load of one: its migrations, in order.
+  body += `<path d="M330,232 L362,232" stroke="${colors.coral}" stroke-width="3.5" stroke-linecap="round"/>` + arrowHead(364, 232, "right", colors.coral, 7);
+  body += text(346, 218, "load", { size: 12.5, color: TEXT, anchor: "middle" });
+  const step = (x, y, from, to) =>
+    `<rect x="${x}" y="${y}" width="210" height="44" rx="10" fill="${CARD}" stroke="${colors.deepwell}" stroke-width="2"/>` +
+    text(x + 105, y + 19, `migrations[${from}](book)`, { size: 13, color: TEXT, anchor: "middle", font: MONO }) +
+    text(x + 105, y + 35, `v${from} to v${to}`, { size: 12, color: SOFT, anchor: "middle" });
+  body += text(475, 118, "class Book", { size: 14, color: colors.deepwell, anchor: "middle", font: MONO });
+  body += text(475, 138, "static version = 2", { size: 12.5, color: SOFT, anchor: "middle", font: MONO });
+  body += step(370, 160, 0, 1);
+  body += step(370, 252, 1, 2);
+  body += `<path d="M475,206 L475,244" stroke="${colors.deepwell}" stroke-width="3" stroke-linecap="round"/>` + arrowHead(475, 246, "down", colors.deepwell, 7);
+  body += text(475, 330, "a v1 record starts here", { size: 12.5, color: SOFT, anchor: "middle" });
+  body += text(475, 348, "a v2 record needs none", { size: 12.5, color: SOFT, anchor: "middle" });
+  // In memory: the object, of the class's version, and written back.
+  body += `<path d="M584,274 L612,274" stroke="${colors.coral}" stroke-width="3.5" stroke-linecap="round"/>` + arrowHead(614, 274, "right", colors.coral, 7);
+  body += panel(620, 310, "In memory", "before any of your code sees it", colors.fountain);
+  body += `<rect x="690" y="150" width="170" height="110" rx="12" fill="${CARD}" stroke="${colors.fountain}" stroke-width="3"/>`;
+  body += text(775, 176, "book", { size: 15, weight: 700, color: TEXT, anchor: "middle", font: MONO });
+  body += text(706, 204, "language: \"en\"", { size: 12.5, color: TEXT, font: MONO });
+  body += text(706, 226, "author: Author", { size: 12.5, color: TEXT, font: MONO });
+  body += text(706, 248, "v2", { size: 12.5, color: colors.deepwell, font: MONO });
+  body += text(775, 300, "migrated once, and written", { size: 13, color: TEXT, anchor: "middle" });
+  body += text(775, 318, "back as v2, in a transaction", { size: 13, color: TEXT, anchor: "middle" });
+  body += text(775, 336, "of its own", { size: 13, color: TEXT, anchor: "middle" });
+  body += text(480, 440, "A class changes, and the database is not rewritten. An object of an older version is migrated, step by step,", { size: 15, color: TEXT, anchor: "middle" });
+  body += text(480, 464, "when it is first loaded, and written back. What is never loaded is never touched, until you finish it in the background.", { size: 15, color: TEXT, anchor: "middle" });
+  return illustration(960, 494, "Migrations are per object and lazy",
+    "Three panels. On disk, sixteen records of the class Book, each marked with the version it was written under: v0, v1 or v2, mixed. One v0 record is picked and loaded. In the middle, the class Book, at version 2, has two migrations: migrations[0], from v0 to v1, then migrations[1], from v1 to v2; a v1 record starts at the second, and a v2 record needs none. In memory, the book, now version 2, with a language and an author, is written back as v2 before any of the application's code sees it. The other records are untouched until they are loaded.",
+    body);
+}
+
+/** Security is per object: rules are methods of the classes, asked for every selection and every write. */
+const NOLIGATURES = 'style="font-variant-ligatures: none"';
+
+function perObjectSecurity() {
+  const panel = (x, w, title, where, color) =>
+    `<rect x="${x}" y="40" width="${w}" height="362" rx="14" fill="${color}" fill-opacity="0.07" stroke="${color}" stroke-opacity="0.45" stroke-width="1.5"/>` +
+    text(x + w / 2, 70, title, { size: 18, weight: 700, color, anchor: "middle" }) +
+    text(x + w / 2, 386, where, { size: 13.5, anchor: "middle" });
+  const lock = (x, y, color = colors.coral) =>
+    `<rect x="${x - 7}" y="${y - 2}" width="14" height="11" rx="2" fill="${color}"/>` +
+    `<path d="M${x - 4},${y - 2} v-4 a4,4 0 0 1 8,0 v4" fill="none" stroke="${color}" stroke-width="2"/>`;
+  let body = "";
+  // The server: documents, some of which ann may read, one of which she may write.
+  body += panel(330, 300, "The server", "asks the class, for every object and write", colors.fountain);
+  const at = { shelf: [480, 112], mine: [400, 196], shared: [480, 196], secret: [560, 196], draft: [560, 280], page: [400, 280] };
+  const edges = [["shelf", "mine"], ["shelf", "shared"], ["shelf", "secret"], ["secret", "draft"], ["mine", "page"]];
+  for (const [from, to] of edges) body += reference(...at[from], ...at[to], { faded: to === "draft" });
+  body += objectNode(...at.shelf, "shelf", { side: "right" });
+  body += objectNode(...at.mine, "ann's", { side: "left" });
+  body += objectNode(...at.page, "page");
+  body += objectNode(...at.shared, "shared");
+  body += objectNode(...at.secret, "ben's", { color: colors.coral, side: "right" });
+  body += lock(560, 196);
+  body += objectNode(...at.draft, "draft", { faded: true });
+  body += text(480, 336, "canRead(ann) of ben's: false", { size: 12.5, color: colors.coral, anchor: "middle", font: MONO, extra: NOLIGATURES });
+  body += text(480, 354, "so ann is sent neither it nor its draft", { size: 12.5, color: SOFT, anchor: "middle" });
+  // ann's browser: what she may read, and nothing behind what she may not.
+  body += panel(30, 210, "ann's browser", "holds only what she may read", colors.cascade);
+  const held = { shelf: [145, 112], mine: [100, 196], shared: [145, 196], page: [100, 280] };
+  for (const [from, to] of [["shelf", "mine"], ["shelf", "shared"], ["mine", "page"]]) body += reference(...held[from], ...held[to], { color: colors.cascade });
+  for (const name of Object.keys(held)) body += objectNode(...held[name], name === "mine" ? "ann's" : name, { color: colors.cascade, side: name === "shelf" ? "right" : name === "mine" ? "left" : null });
+  body += `<circle cx="200" cy="196" r="12" fill="none" stroke="${SOFT}" stroke-opacity="0.5" stroke-width="2" stroke-dasharray="4 4"/>`;
+  body += text(200, 226, "ben's:", { size: 12, color: SOFT, anchor: "middle" });
+  body += text(200, 242, "a reference", { size: 12, color: SOFT, anchor: "middle" });
+  // Two writes: one allowed, one refused.
+  const write = (y, label, ok) =>
+    `<path d="M246,${y} L322,${y}" stroke="${ok ? colors.deepwell : colors.coral}" stroke-width="3.5" stroke-linecap="round"/>` + arrowHead(324, y, "right", ok ? colors.deepwell : colors.coral, 7) +
+    text(285, y - 10, label, { size: 11, color: TEXT, anchor: "middle", font: MONO, extra: NOLIGATURES });
+  body += write(150, "ann's.title", true);
+  body += write(250, "shared.title", false);
+  body += `<path d="M300,262 l10,10 m0,-10 l-10,10" stroke="${colors.coral}" stroke-width="3" stroke-linecap="round"/>`;
+  // The class, which holds the rules.
+  body += panel(720, 210, "The class", "written once, on both sides", colors.deepwell);
+  body += text(736, 112, "class Document {", { size: 12.5, color: TEXT, font: MONO, extra: NOLIGATURES });
+  body += text(748, 140, "canRead(user) {", { size: 12.5, color: TEXT, font: MONO, extra: NOLIGATURES });
+  body += text(760, 160, "return this.isPublic", { size: 12, color: SOFT, font: MONO, extra: NOLIGATURES });
+  body += text(760, 178, "|| this.owner === user;", { size: 12, color: SOFT, font: MONO, extra: NOLIGATURES });
+  body += text(748, 196, "}", { size: 12.5, color: TEXT, font: MONO, extra: NOLIGATURES });
+  body += text(748, 224, "canWrite(user) {", { size: 12.5, color: TEXT, font: MONO, extra: NOLIGATURES });
+  body += text(760, 244, "return this.owner", { size: 12, color: SOFT, font: MONO, extra: NOLIGATURES });
+  body += text(760, 262, "=== user;", { size: 12, color: SOFT, font: MONO, extra: NOLIGATURES });
+  body += text(748, 280, "}", { size: 12.5, color: TEXT, font: MONO, extra: NOLIGATURES });
+  body += text(736, 302, "}", { size: 12.5, color: TEXT, font: MONO, extra: NOLIGATURES });
+  body += `<path d="M714,220 L638,220" stroke="${SOFT}" stroke-width="2.5" stroke-linecap="round"/>` + arrowHead(636, 220, "left", SOFT, 6);
+  body += text(676, 206, "asked", { size: 12, color: SOFT, anchor: "middle" });
+  body += text(480, 440, "Who may read and write an object is a method of its class, asked by the server for every object a subscription", { size: 15, color: TEXT, anchor: "middle" });
+  body += text(480, 464, "reaches and every write a client makes. What a user may not read is never sent; a write they may not make is undone.", { size: 15, color: TEXT, anchor: "middle" });
+  return illustration(960, 494, "Security is per object",
+    "Three panels. In the middle, the server holds a shelf that refers to three documents, ann's, a shared one and ben's, and ann's refers to a page, ben's to a draft. Ben's document is locked: canRead(ann) of it is false, so ann is sent neither it nor its draft. On the left, ann's browser holds the shelf, her document, its page and the shared document, and of ben's only a reference. Two writes go from her browser to the server: one to her own document's title, allowed, and one to the shared document's title, refused and crossed out. On the right, the class Document, written once for both sides, with canRead and canWrite, which the server asks.",
+    body);
+}
+
 writeFileSync(join(out, "worker-clients.svg"), workerClients());
+writeFileSync(join(out, "persistent-root.svg"), persistentRoot());
+writeFileSync(join(out, "migrations.svg"), lazyMigrations());
+writeFileSync(join(out, "security.svg"), perObjectSecurity());
 writeFileSync(join(out, "indexes.svg"), indexes());
 writeFileSync(join(out, "the-water-cycle.svg"), waterCycle());
 writeFileSync(join(out, "publish-subscribe.svg"), publishSubscribe());

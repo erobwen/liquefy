@@ -355,6 +355,37 @@ describe("authorization", function () {
     assert.equal(document.settings.margin, 30);
   });
 
+  it("writes a part under the objects that refer to it, not under a root far from it (Z2.5)", function () {
+    const { fountain, well } = setUp();
+    const { alice, bob, aliceSession } = library(fountain, well);
+    const bobs = new Document(bob, "Bob's");
+    bobs.isPublic = true;
+    bobs.settings.columns = synchronized(["left"]); // a part of a part
+    const hers = new Document(alice, "Hers");
+    hers.quoted = bobs.paragraphs; // a part of both documents
+    const reading = new Note("open to anyone who holds it");
+    reading.documents = synchronized([bobs, hers]);
+    well.root.documents.push(bobs, hers, reading);
+    fountain.call(aliceSession, "share", [reading]);
+    fountain.subscribe(aliceSession, reading, {
+      Note: (note, selection) => selection.add(...note.documents),
+      Document: (document, selection) => selection.add(document.paragraphs, document.settings, document.settings.columns ?? document.settings),
+    });
+    // The note, which is open, is the root of what she holds; Bob's document is not hers to write.
+    assert.equal(fountain.holds(aliceSession, bobs.settings), true);
+    assert.throws(() => fountain.as(aliceSession, () => { bobs.settings.margin = 0; }), AuthorizationError);
+    assert.throws(() => fountain.as(aliceSession, () => { bobs.settings.columns.push("right"); }), AuthorizationError, "nor a part of its part");
+    // A part of both: written under the more allowing of the two.
+    fountain.as(aliceSession, () => { bobs.paragraphs.push("Quoted by Alice"); });
+    assert.deepEqual([...bobs.paragraphs], ["Quoted by Alice"]);
+    // The note's own array is the note's, and open.
+    fountain.as(aliceSession, () => { reading.documents.pop(); });
+    assert.deepEqual([...reading.documents], [bobs]);
+    // Hers is no longer held: Bob's alone refers to the part, as she holds it.
+    assert.equal(fountain.holds(aliceSession, hers), false);
+    assert.throws(() => fountain.as(aliceSession, () => { bobs.paragraphs.push("Again"); }), AuthorizationError);
+  });
+
   it("lets a client refer only to what it knows of, or has made", function () {
     const { fountain, well } = setUp();
     const { alice, aliceSession, bob } = library(fountain, well);

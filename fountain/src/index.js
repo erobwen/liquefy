@@ -24,7 +24,7 @@ import { AuthenticationError, DEFAULT_SCRYPT, hashPassword, verifyPassword, hash
 import { ChangeSet, ALL, recordReads, touches, makeDelivery, applyDelivery, clientRecord } from "./observation.js";
 import { isPart, withParts, wholeSelection } from "./selections.js";
 import { ServerConnection, PROTOCOL, classesDigest } from "./protocol.js";
-import { transactionClasses, AppliedTransaction, TempIdentity, AppliedByTx, TempsByClient, SpliceHistory, isMemberKey } from "./transactions.js";
+import { transactionClasses, AppliedTransaction, TempIdentity, AppliedByTx, AppliedByClient, AppliedByTime, AppliedClient, AppliedClientsById, AppliedClientsByTime, TempsByClient, SpliceHistory, isMemberKey, counterOf } from "./transactions.js";
 import { Job, JobsBySequence, JobRunner, jobClasses, runProcess } from "./jobs.js";
 
 export { AuthenticationError, jwtVerifier, ChangeSet, ALL, applyDelivery, ServerConnection, PROTOCOL, classesDigest, Job, runProcess, Query };
@@ -151,6 +151,10 @@ class FountainState extends Synchronized {
     this.identities = new IdentitiesBySubject();
     this.tokens = new TokensByHash();
     this.applied = new AppliedByTx(); // the table of applied transactions (protocol section 10)
+    this.appliedByClient = new AppliedByClient();
+    this.appliedByTime = new AppliedByTime();
+    this.appliedClients = new AppliedClientsById(); // clients some of whose applied transactions were forgotten
+    this.appliedClientsByTime = new AppliedClientsByTime();
     this.temps = new TempsByClient();
     this.jobs = new JobsBySequence(); // the jobs that are queued or running (jobs.md)
     this.nextJob = 1;
@@ -175,7 +179,7 @@ const sessionStates = new WeakMap();
  *   subscriptions  its subscriptions, and `subs`, by number
  *   holders        held object → the subscriptions whose selections contain it
  *   outgoing       held object, or the session → the identities it refers to
- *   incoming       identity → how many held objects, and the session, refer to it
+ *   incoming       identity → the held objects, and the session, that refer to it
  *   pending...     what the client is to be sent (observation.md section 4)
  *
  * `holders`, `outgoing` and `incoming` are what "holds" and "knows of" are answered from,
@@ -385,6 +389,9 @@ const VOLATILE_RECORDS = 100000;
 /** For how many clients the refusals they may not know of are remembered (protocol section 7.3). */
 const REFUSED_CLIENTS = 10000;
 
+/** How many applied transactions, and clients, a turn of the background work forgets at most (protocol section 10). */
+const FORGET_APPLIED = 256;
+
 
 function isServerOnly(object) {
   return !isPart(object) && Object.getPrototypeOf(object).constructor?.serverOnly === true;
@@ -407,6 +414,29 @@ function encodedReferences(encoded, into) {
  * a field that was never read, and without being observed. A reference to an object that is not
  * stored has no identity, and is left out: it is a part of what the client made.
  */
+/** Stands, among the owners of a part, for a part the server gave a session, which is open (Z2.5). */
+const OPEN = Symbol("open");
+
+/**
+ * Whether an object holds a part, of identity `id`, as a field's value, or an array as an
+ * element: not inside a map, a set, or a weak reference. A field never read is looked at as
+ * stored, without loading what it refers to, as in `outgoingIdentities`.
+ */
+function refersDirectly(object, part, id) {
+  return world.withoutRecording(() => {
+    if (Array.isArray(object)) return object.includes(part);
+    const target = world.innerMeta(object).target;
+    for (const key of Object.keys(object)) {
+      const descriptor = Object.getOwnPropertyDescriptor(target, key);
+      if (descriptor && descriptor.get && descriptor.get.encoded !== undefined) {
+        const encoded = descriptor.get.encoded;
+        if (encoded !== null && typeof(encoded) === "object" && encoded.$ref === id && Object.keys(encoded).length === 1) return true;
+      } else if (object[key] === part) return true;
+    }
+    return false;
+  });
+}
+
 function outgoingIdentities(object) {
   const known = outgoingCache.get(object);
   if (known !== undefined) return known;
@@ -463,7 +493,7 @@ function logError(error, { what }) {
 }
 
 export class Fountain {
-  constructor({ well, Session: SessionClass = Session, superUser, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true, maxSubscriptions = 1000, onError = logError } = {}) {
+  constructor({ well, Session: SessionClass = Session, superUser, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true, maxSubscriptions = 1000, appliedTransactions = {}, onError = logError } = {}) {
     if (!well) throw new Error("createFountain() needs a Deepwell store: { well }.");
     if (SessionClass !== Session && !(SessionClass.prototype instanceof Session)) throw new Error("A Fountain's session class extends Session.");
     if (!registered) {
@@ -489,6 +519,14 @@ export class Fountain {
     this.now = now;
     this.code = code; // the application's code version, which clients must have (protocol section 4.1)
     this.maxSubscriptions = maxSubscriptions; // how many subscriptions one connection may have (protocol section 6.1)
+    // How long applied transactions are remembered (protocol section 10): `keep` is "acknowledged",
+    // until the client says it has the answer, or for `unacknowledged` milliseconds if it never
+    // does; or a number of milliseconds for every one; or Infinity. What is remembered of a client
+    // whose transactions were forgotten is kept for `clients` milliseconds.
+    const day = 24 * 60 * 60 * 1000;
+    this.keepApplied = { keep: "acknowledged", unacknowledged: 30 * day, clients: 365 * day, ...appliedTransactions };
+    const keep = this.keepApplied.keep;
+    if (keep !== "acknowledged" && !(typeof(keep) === "number" && keep >= 0)) throw new Error("appliedTransactions.keep is \"acknowledged\", a number of milliseconds, or Infinity.");
     // What the server's own code threw where a client is told only that something failed (protocol
     // M3): a query's computation, and a message the server could not handle. `onError(error, { what })`.
     this.onError = onError;
@@ -553,6 +591,24 @@ export class Fountain {
       well.atomic(() => {
         this.state.applied = new AppliedByTx();
         this.state.temps = new TempsByClient();
+      });
+    }
+    if (this.state.appliedByClient === undefined) {
+      // A database from before applied transactions were forgotten: those it has are taken as
+      // recorded now.
+      well.atomic(() => {
+        const state = this.state;
+        state.appliedByClient = new AppliedByClient();
+        state.appliedByTime = new AppliedByTime();
+        state.appliedClients = new AppliedClientsById();
+        state.appliedClientsByTime = new AppliedClientsByTime();
+        const at = this.now();
+        for (const applied of state.applied.members()) {
+          applied.at = at;
+          applied.temps = Object.freeze(Object.keys(applied.created || {}));
+          state.appliedByClient.add(applied);
+          state.appliedByTime.add(applied);
+        }
       });
     }
     if (this.state.jobs === undefined) {
@@ -656,6 +712,14 @@ export class Fountain {
         progressed = result.steps > 0;
       } catch (error) {
         remaining = false;
+        onError(error);
+      }
+      try {
+        // Applied transactions older than they are kept for (protocol section 10), a few a turn.
+        const forgot = this.forgetApplied(FORGET_APPLIED);
+        if (forgot > 0) progressed = true;
+        if (forgot === FORGET_APPLIED) remaining = true;
+      } catch (error) {
         onError(error);
       }
       release();
@@ -935,9 +999,93 @@ export class Fountain {
     }
   }
 
-  /** What a transaction was answered, if it was applied or refused before, or null (O1). */
-  appliedTransaction(tx) {
-    return this.volatileApplied.get(tx) || this.state.applied.get(tx)[0] || null;
+  /**
+   * What a transaction was answered, if it was applied or refused before, or null (O1). One
+   * whose record is forgotten, numbered no higher than the last of its client's that was, is
+   * answered as refused, with reason `forgotten`: it is not applied again (section 10).
+   */
+  appliedTransaction(tx, client) {
+    const found = this.volatileApplied.get(tx) || this.state.applied.get(tx)[0];
+    if (found !== undefined) return found;
+    if (client === undefined) client = tx.slice(0, tx.lastIndexOf("."));
+    const entry = this.state.appliedClients.get(client)[0];
+    if (entry !== undefined && counterOf(tx, client) <= entry.forgotten) {
+      return { tx, client, commit: null, created: {}, refused: { reason: "forgotten", at: null }, forgotten: true };
+    }
+    return null;
+  }
+
+  /**
+   * A client says every one of its transactions numbered up to `answered` has been answered:
+   * it will not send them again, and will not name what they made by temporary identities. Their
+   * records are forgotten, if applied transactions are kept until then (section 10). Called as
+   * the system, inside the transaction of a client that says it.
+   */
+  acknowledgeAnswers(client, answered) {
+    if (this.keepApplied.keep !== "acknowledged" || answered <= 0) return;
+    const state = this.state;
+    const entry = state.appliedClients.get(client)[0];
+    if (entry !== undefined && answered <= entry.forgotten) return;
+    const records = state.appliedByClient.members({ from: [client, 0], to: [client, answered] });
+    if (records.length === 0) return; // nothing to forget: a transaction without a record was never applied
+    this.forgetRecords(records);
+    this.forgotUpTo(client, answered);
+  }
+
+  /** Forgets records of applied transactions, and the temporary identities they named. */
+  forgetRecords(records) {
+    const state = this.state;
+    for (const applied of records) {
+      const temps = Array.isArray(applied.temps) ? applied.temps : Object.keys(applied.created || {});
+      for (const temp of temps) for (const entry of state.temps.get([applied.client, temp])) state.temps.delete(entry);
+      state.applied.delete(applied);
+      state.appliedByClient.delete(applied);
+      state.appliedByTime.delete(applied);
+    }
+  }
+
+  /** Notes that a client's transactions numbered up to `counter` are forgotten. */
+  forgotUpTo(client, counter) {
+    const state = this.state;
+    const entry = state.appliedClients.get(client)[0];
+    if (entry === undefined) {
+      const made = new AppliedClient(client, counter, this.now());
+      state.appliedClients.add(made);
+      state.appliedClientsByTime.add(made);
+      return;
+    }
+    if (counter > entry.forgotten) entry.forgotten = counter;
+    entry.at = this.now();
+  }
+
+  /**
+   * Forgets, as the system, up to `limit` applied transactions that are older than they are
+   * kept for, and what is remembered of clients that have been quiet longer than that (section
+   * 10). Returns how many it forgot. The background work calls it in every turn.
+   */
+  forgetApplied(limit = 256) {
+    const { keep, unacknowledged, clients } = this.keepApplied;
+    const keptFor = keep === "acknowledged" ? unacknowledged : keep;
+    if (!(keptFor < Infinity)) return 0;
+    const state = this.state;
+    const now = this.now();
+    const old = state.appliedByTime.members({ before: now - keptFor, limit });
+    const quiet = state.appliedClientsByTime.members({ before: now - Math.max(clients, keptFor), limit: limit - old.length });
+    if (old.length === 0 && quiet.length === 0) return 0;
+    this.well.atomic(() => {
+      for (const entry of quiet) {
+        state.appliedClients.delete(entry);
+        state.appliedClientsByTime.delete(entry);
+      }
+      const last = new Map(); // client → the highest counter forgotten
+      for (const applied of old) {
+        const counter = counterOf(applied.tx, applied.client);
+        if (counter > (last.get(applied.client) ?? 0)) last.set(applied.client, counter);
+      }
+      this.forgetRecords(old);
+      for (const [client, counter] of last) this.forgotUpTo(client, counter);
+    });
+    return old.length + quiet.length;
   }
 
   /**
@@ -980,8 +1128,8 @@ export class Fountain {
    * filled in then (Deepwell's `whenStoring`); the commit is the one that stores the record.
    */
   recordApplying(tx, client, created) {
-    const applied = new AppliedTransaction(tx, client, null, Object.freeze({}), null);
-    this.state.applied.add(applied);
+    const applied = new AppliedTransaction(tx, client, null, Object.freeze({}), null, this.now(), Object.freeze([...created.keys()]));
+    this.addApplied(applied);
     const entries = [];
     for (const [temp, object] of created) {
       const entry = new TempIdentity(client, temp, null);
@@ -1066,13 +1214,24 @@ export class Fountain {
     return refused !== undefined && (refused.arrays.get(id) ?? 0) > seen;
   }
 
-  /** Records a refused transaction in the table of applied transactions, as the system: it wrote nothing. */
-  recordApplied(tx, client, commit, ids, created, refused) {
+  /**
+   * Records a refused transaction in the table of applied transactions, as the system: it wrote
+   * nothing. `answered` is what the transaction said of the answers its client had (section 10).
+   */
+  recordApplied(tx, client, commit, ids, created, refused, answered = 0) {
     const freeze = (value) => JSON.parse(JSON.stringify(value), (key, item) => (item !== null && typeof(item) === "object" ? Object.freeze(item) : item));
     this.well.atomic(() => {
-      this.state.applied.add(new AppliedTransaction(tx, client, commit, freeze(ids), refused === null ? null : freeze(refused)));
+      this.addApplied(new AppliedTransaction(tx, client, commit, freeze(ids), refused === null ? null : freeze(refused), this.now(), Object.freeze(Object.keys(ids))));
       for (const [temp, id] of Object.entries(ids)) this.state.temps.add(new TempIdentity(client, temp, id));
+      this.acknowledgeAnswers(client, answered);
     });
+  }
+
+  /** Adds a record to the table of applied transactions, and its indexes. */
+  addApplied(applied) {
+    this.state.applied.add(applied);
+    this.state.appliedByClient.add(applied);
+    this.state.appliedByTime.add(applied);
   }
 
   /** Makes an object a root that a client may name: a session's method returned it (whitepaper section 4.5). */
@@ -1529,7 +1688,11 @@ export class Fountain {
   track(state, object) {
     const ids = outgoingIdentities(object);
     state.outgoing.set(object, ids);
-    for (const id of ids) state.incoming.set(id, (state.incoming.get(id) || 0) + 1);
+    for (const id of ids) {
+      const referrers = state.incoming.get(id);
+      if (referrers === undefined) state.incoming.set(id, new Set([object]));
+      else referrers.add(object);
+    }
     let states = this.watchers.get(object);
     if (states === undefined) this.watchers.set(object, states = new Set());
     states.add(state);
@@ -1540,9 +1703,9 @@ export class Fountain {
     if (ids === undefined) return;
     state.outgoing.delete(object);
     for (const id of ids) {
-      const count = state.incoming.get(id) - 1;
-      if (count > 0) state.incoming.set(id, count);
-      else state.incoming.delete(id);
+      const referrers = state.incoming.get(id);
+      referrers.delete(object);
+      if (referrers.size === 0) state.incoming.delete(id);
     }
     const states = this.watchers.get(object);
     if (states !== undefined) states.delete(state);
@@ -1836,17 +1999,44 @@ export class Fountain {
     if (object instanceof Presence) return this.presenceMaker.get(object) === view && property !== "user";
     if (object instanceof Connection) return false;
     if (isPart(object)) {
-      // An array or a classless object is written under the roots through which it is held.
-      const roots = this.rootsHolding(target, object);
-      if (roots.length === 0) return false;
+      // An array or a classless object is written under the objects it is a part of (Z2.5).
+      if (!this.holds(view, object)) return false;
       if (this.isSuperUser(user)) return true;
-      // A part that is a root is one the server gave the session (S1), and open.
-      return roots.some((root) => isPart(root) || (!isServerOnly(root) && !(root instanceof Session)
-        && (typeof(root.canWrite) !== "function" || root.canWrite(user) === true)));
+      return this.ownersOf(view, object).some((owner) => owner === OPEN || (!isServerOnly(owner) && !(owner instanceof Session)
+        && (typeof(owner.canWrite) !== "function" || owner.canWrite(user) === true)));
     }
     if (isServerOnly(object) || object instanceof Session) return false;
     if (this.isSuperUser(user)) return true;
     return typeof(object.canWrite) === "function" ? object.canWrite(user, property, value) === true : true;
+  }
+
+  /**
+   * The objects that a part is a part of, as a session holds them (Z2.5): the held objects that
+   * refer to it directly, and, for each of those that is a part itself, the objects it is a part
+   * of, up to objects of a class, and the session. A part on the way that is the root of a
+   * subscription that holds it is one the server gave the session (S1): `OPEN` stands for it.
+   */
+  ownersOf(target, part) {
+    const view = viewOf(target);
+    const owners = [];
+    const visited = new Set([part]);
+    const queue = [part];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      const holders = view.holders.get(current);
+      if (holders !== undefined && [...holders].some((subscription) => subscription.root === current)) {
+        owners.push(OPEN);
+        continue;
+      }
+      const id = model.identityOf(current);
+      for (const referrer of (id === undefined ? undefined : view.incoming.get(id)) ?? []) {
+        if (visited.has(referrer) || !refersDirectly(referrer, current, id)) continue;
+        visited.add(referrer);
+        if (referrer !== view.session && isPart(referrer)) queue.push(referrer);
+        else owners.push(referrer);
+      }
+    }
+    return owners;
   }
 
   /** The roots of the subscriptions of a session whose selections contain an object. */

@@ -289,6 +289,7 @@ At the end of each Cascade transaction that changed shared objects (`onTransacti
 
 - `tx`: the transaction identity.
 - `base`: the last commit the client had received when it made the transaction (whitepaper section 8.9).
+- `answered`: the counter up to which every transaction of the client had been answered when it made this one: one less than the counter of the first it had sent, or numbered, and not had answered. Absent for none. The server forgets their records (section 10).
 - `create`: local objects that became shared in the transaction, because a shared object came to refer to them (data model O2), each with its temporary identity and its whole state.
 - `writes`: changes to shared objects, in the order they were made, coalesced: a field written several times appears once, with its last value.
 - `was`: only for objects in gated subscriptions (section 7.5): for each field written or deleted, the value it had on the client just before this transaction. A field that was absent is given as `{ "$absent": true }`.
@@ -360,7 +361,7 @@ This requires the server to keep the splices of each positional array for a whil
 }
 ```
 
-- `reason`: `gated` (a gated check failed), `authorization` (`canWrite` refused), `value` (a value or class failed the check), `missing` (a written object no longer exists, is not held, or depends on something refused), or `limit`.
+- `reason`: `gated` (a gated check failed), `authorization` (`canWrite` refused), `value` (a value or class failed the check), `missing` (a written object no longer exists, is not held, or depends on something refused), `forgotten` (the transaction was answered before, and the server has forgotten the answer: it is not applied again, section 10), or `limit`.
 - `at`: the first write that failed.
 - `current`: the server's current values of every field the transaction wrote, for objects the client may still read.
 
@@ -534,7 +535,14 @@ A transaction that writes only volatile objects, and makes only presence objects
 
 An answer given again is the short form: `{ "type": "commit", "commit": 18241, "tx": "...", "created": {...} }` without changes. The changes reach the client through the resumed subscriptions (section 11).
 
-**Open.** For how long applied transactions are remembered. It bounds how long a client may be away and still resend safely. A client away for longer reconnects without resending, and loses its pending writes, which it reports.
+**O2. A record is kept until the client has the answer.** A client says which answers it has: every transaction says, in `answered`, the counter up to which all of the client's transactions had been answered when it was made (section 7.1), and a resume lists, in `pending`, every transaction sent and not answered, so that those numbered before the first of them, or all if it lists none, were answered (section 11). The client will not send those again, and has put the identities their objects were given in place of their temporary identities, so their records, and the temporary identities they name, are forgotten, in the transaction that says it. A client that never says it, because it never comes back, has its records forgotten after thirty days.
+*Why:* the table grew by a record for every transaction, forever (decided 2026-12-07). A record is needed only until its answer has reached the client, which is moments, unless the client is away.
+
+**O3. A transaction whose record is forgotten is not applied.** The server remembers, for each client some of whose records it forgot, the counter of the last, and, sent a transaction numbered no higher that is not in the table, answers it as refused, with reason `forgotten`. A client's transactions arrive in the order they were made (W3), so one numbered lower than one the server has seen was seen too. Such a transaction comes from an older copy of the client's state, such as one saved before the answer, from which a page was loaded again.
+What is remembered of a client is forgotten after a year without its records being forgotten. A client away for longer that sends a transaction it sent before may have it applied again.
+*Maintained by:* `fountain.acknowledgeAnswers`, `forgetApplied`, which the background work calls, and `appliedTransaction`. *Verified by:* tests in `transactions.test.js` of a record forgotten when acknowledged, on resume, and after a while, of what is sent again after, and of each setting.
+
+**Setting.** `createFountain({ appliedTransactions: { keep, unacknowledged, clients } })`: `keep` is `"acknowledged"` (the default: O2), a number of milliseconds for which every record is kept, acknowledged or not, or `Infinity` to keep them all, for an application that wants them as history; `unacknowledged` is how long a record that is never acknowledged is kept (thirty days); `clients`, how long what is remembered of a client is (a year). A record holds the transaction identity, its client, its commit or refusal, and the identities of what it made, not what it wrote.
 
 ---
 
@@ -560,7 +568,7 @@ When a connection is lost, the client keeps its objects, its pending transaction
 - `subscriptions`: its subscriptions, to be made again.
 - `held`: the identities of the stored objects it holds.
 - `stubs`: the identities of the stubs it knows, and of the targets of its weak references.
-- `pending`: the identities of its transactions that were sent and not answered.
+- `pending`: the identities of its transactions that were sent and not answered. Every other transaction of the client has been answered: the server forgets their records (O2). A client that does not send `pending` says nothing of them.
 - `refusals`: how many of its refusals it has been told of, as in a transaction (section 7.5). Absent for none.
 
 After `welcome`, it sends its pending transactions again, in order, with the same transaction identities and temporary identities.
@@ -670,7 +678,7 @@ The simulator checks these at every quiet point: when no message is in flight an
 
 **P8. No silent loss in gated subscriptions.** In a gated subscription, no committed write of one client was overwritten by another client's write that was made without having seen it.
 
-**P9. No write without leave.** No write was applied that `canWrite` would have refused against the state before it (W5), where for an array or a classless object the `canWrite` is that of the root of a selection through which the writer holds it.
+**P9. No write without leave.** No write was applied that `canWrite` would have refused against the state before it (W5), where for an array or a classless object the `canWrite` is that of an object it is a part of, as the writer holds it (user-model.md Z2.5).
 
 **P10. Nothing from outside the forest.** No client has subscribed from, written to, or written a reference to an object that was not in its forest at the time (F1).
 
@@ -687,4 +695,3 @@ The simulator also runs every scenario a second time with a model: a single in-m
 | The transformation of positional splices, and how long their history is kept | 7.3 |
 | What the user interface is told when an edited object leaves | 8.3 |
 | Calls after a lost connection | 9 |
-| How long applied transactions are remembered | 10 |

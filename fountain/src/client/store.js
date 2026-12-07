@@ -694,6 +694,20 @@ export class ClientStore {
     if (unsent.size > 0) this.settleGated();
   }
 
+  /**
+   * The counter up to which every transaction of this client has been answered: before the
+   * first that was sent, or numbered, and not answered. The server forgets their records once
+   * told (protocol section 10).
+   */
+  answeredUpTo() {
+    let first = this.nextTx;
+    for (const pending of this.pending) {
+      if (pending.unsent || typeof(pending.message.tx) !== "string") continue;
+      first = Math.min(first, Number(pending.message.tx.slice(this.client.length + 1)));
+    }
+    return first - 1;
+  }
+
   newEntry(buffer = newBuffer()) {
     return { message: { type: "transaction", tx: null, base: this.lastCommit, create: [], writes: [] }, buffer, fields: new Map(), arrays: new Set(), created: [], unsent: false, kept: false, sub: null, bases: null };
   }
@@ -720,6 +734,11 @@ export class ClientStore {
     message.create = entry.created.map((object) => this.createRecord(object));
     message.writes = [];
     if (!entry.unsent && this.refusalCount > 0) message.refusals = this.refusalCount;
+    if (!entry.unsent) {
+      const answered = this.answeredUpTo();
+      if (answered > 0) message.answered = answered;
+      else delete message.answered;
+    }
     const fromSaved = entry.bases === "saved";
     for (const object of buffer.order) {
       const source = buffer.entries.get(object);

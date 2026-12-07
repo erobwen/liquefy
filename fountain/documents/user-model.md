@@ -142,9 +142,10 @@ class Document extends Synchronized {
 2. The super user may write anything else.
 3. An object of a class that defines `canWrite` is written if `canWrite(user, property, value)` is true. For a delete, the value is undefined. A class decides over values as well as over rights this way.
 4. An object of a class that defines no `canWrite` is open: whoever holds it may write it.
-5. A part is written if one of the roots through which the session holds it has no `canWrite`, or answers true to `canWrite(user)`, with no property.
+5. A part is written if one of the objects it is a part of, as the session holds them, has no `canWrite`, or answers true to `canWrite(user)`, with no property. Those are the held objects that refer to it directly, as a field's value or an array's element, and, for each that is a part itself, the objects that one is a part of, up to objects of a class. A part on the way that the server gave the session, as the root of a subscription (S1), is open. One whose only referrer is the session, or that nothing held refers to any more, is not written.
 
-*Maintained by:* `checkWrite`, which Deepwell asks before every write (its design, section 4). *Verified by:* tests of each case.
+*Why of 5:* a part used to be judged by the roots of the subscriptions that held it, and a root can be far from the part: a list open to everyone could hold another user's document, whose arrays were then open too (decided 2026-12-07). A part referred to by several objects is written under the most allowing of them: each says what may be done with it.
+*Maintained by:* `checkWrite`, which Deepwell asks before every write (its design, section 4), and `ownersOf`, from the referrers each client's view keeps of what it holds (S5): a write costs a lookup for each object on the way up, without a scan. *Verified by:* tests of each case, and of a part judged under its document and not the open root it is held through, a part of a part, and a part of two documents.
 
 **Z3. A client writes only what it holds.** A write as a user to an object that the session does not hold is refused, whatever the object's methods would say.
 
@@ -201,7 +202,7 @@ subscription.release();
 **S4. A selection follows the rights as well as the data.** When what `canRead` reads changes, so that its answer changes, the object joins or leaves the selection, with what is reached through it.
 *Verified by:* a test that gives a right, and takes one away.
 
-**S5. What a session holds and knows of is kept, not searched for.** For each session, Fountain keeps which subscriptions hold each object, and, for every object it holds and for the session itself, the identities it refers to, with a count of the references to each. Holding, and knowing of an object, are then a look-up. The record follows what joins and leaves each selection (Deepwell's `onChange`), and what is written to the objects held, once each transaction is stored.
+**S5. What a session holds and knows of is kept, not searched for.** For each session, Fountain keeps which subscriptions hold each object, and, for every object it holds and for the session itself, the identities it refers to, and, for each identity, the held objects that refer to it. Holding, knowing of an object, and what a part is a part of (Z2.5), are then a look-up. The record follows what joins and leaves each selection (Deepwell's `onChange`), and what is written to the objects held, once each transaction is stored.
 These are back-references, which Aquifer does not keep for the whole database, since one object can be referred to by millions. Within what one session holds, they are bounded by the selection.
 *Verified by:* tests that write and remove references from what is held, release a subscription, and change the session's own fields.
 What is written in a transaction is counted once it is stored, so a client's transaction is checked against what the session knew of when it began.

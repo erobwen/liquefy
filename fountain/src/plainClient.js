@@ -163,7 +163,10 @@ export class PlainClient {
    *   tx.create(record) → { $temp }            an object made by the client, with its class
    */
   transaction(build) {
+    // Every transaction numbered up to `answered` has been answered: the server may forget them (protocol section 10).
+    const answered = this.pending.length > 0 ? Number(this.pending[0].tx.slice(this.client.length + 1)) - 1 : this.nextTx - 1;
     const message = { type: "transaction", tx: this.client + "." + this.nextTx++, base: this.lastCommit, create: [], writes: [] };
+    if (answered > 0) message.answered = answered;
     const tx = {
       set: (id, fields) => message.writes.push({ id, set: { ...fields } }),
       delete: (id, keys) => message.writes.push({ id, delete: [...keys] }),

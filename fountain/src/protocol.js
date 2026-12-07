@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import { model } from "@liquefy/deepwell";
 import { recordReferences } from "./observation.js";
-import { applyTransaction, appliedAnswer, noteStoredRefusal, createdIds, resolveTemps, ABSENT, ProtocolError } from "./transactions.js";
+import { applyTransaction, appliedAnswer, noteStoredRefusal, createdIds, resolveTemps, ABSENT, ProtocolError, isTxOf, counterOf } from "./transactions.js";
 import { isPart } from "./selections.js";
 
 export const PROTOCOL = 1;
@@ -560,13 +560,15 @@ export class ServerConnection {
     // numbered after them (section 7.3).
     const seen = Number.isSafeInteger(resume.refusals) && resume.refusals > 0 ? resume.refusals : 0;
     this.fountain.sawRefusals(this.client, seen);
-    for (const tx of Array.isArray(resume.pending) ? resume.pending : []) {
-      if (typeof(tx) !== "string") continue;
-      const before = this.fountain.appliedTransaction(tx);
+    const pending = Array.isArray(resume.pending) ? resume.pending.filter((tx) => isTxOf(tx, this.client)) : [];
+    for (const tx of pending) {
+      const before = this.fountain.appliedTransaction(tx, this.client);
       if (before === null || before.client !== this.client) continue;
       noteStoredRefusal(this.fountain, before, seen);
       this.send(appliedAnswer(this.fountain, before));
     }
+    // Every other transaction it sent has been answered: their records are not needed (section 10).
+    if (Array.isArray(resume.pending)) this.acknowledgeResumed(pending);
     // What the client knew as stubs it may still name, as far as it knows them; the server
     // tells it again what it needs.
     // A locked subscription is taken up with its lock, if that is still to be had (L5).
@@ -585,6 +587,23 @@ export class ServerConnection {
     };
     const reclaimed = [...new Set(named)].filter((id) => typeof(id) === "string" && !isVolatileId(id) && !knows(id));
     if (reclaimed.length > 0) this.send({ type: "at", commit: this.lastCommit, reclaimed });
+  }
+
+  /**
+   * A resuming client listed the transactions it sent and was not answered: the records of its
+   * transactions numbered before the first of them, or all of them if it listed none, are of
+   * answers it has, and are forgotten if applied transactions are kept until then (section 10).
+   */
+  acknowledgeResumed(pending) {
+    const fountain = this.fountain;
+    if (fountain.keepApplied.keep !== "acknowledged") return;
+    let answered;
+    if (pending.length > 0) answered = Math.min(...pending.map((tx) => counterOf(tx, this.client))) - 1;
+    else {
+      const last = fountain.state.appliedByClient.members({ from: [this.client, 0], to: [this.client, Number.MAX_SAFE_INTEGER], reverse: true, limit: 1 })[0];
+      answered = last === undefined ? 0 : counterOf(last.tx, this.client);
+    }
+    if (answered > 0) fountain.well.atomic(() => fountain.acknowledgeAnswers(this.client, answered));
   }
 
   /*------------------------------------------------------------------

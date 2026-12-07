@@ -193,6 +193,24 @@ describe("the client store: writing", function () {
     assert.equal(bob.board.cards[2].text, "edited by alice");
   });
 
+  it("says which answers it has, so that the server forgets them (protocol O2)", async function () {
+    const world = started();
+    stocked(world);
+    const alice = await member(world, "alice", "a");
+    const card = alice.board.cards[2];
+    card.text = "first";
+    const first = alice.channel.toServer.at(-1);
+    card.text = "second, before the first is answered";
+    assert.equal(alice.channel.toServer.at(-1).answered ?? 0, Number(first.tx.split(".")[1]) - 1, "not the first's");
+    pump([alice.channel]);
+    assert.ok(world.fountain.appliedTransaction(first.tx), "kept: no transaction has said its answer is had");
+    card.text = "third";
+    const third = alice.channel.toServer.at(-1);
+    assert.equal(third.answered, Number(third.tx.split(".")[1]) - 1);
+    pump([alice.channel]);
+    assert.equal(world.fountain.state.applied.get(first.tx).length, 0, "forgotten");
+  });
+
   it("makes objects that the server names, and that stay the same objects", async function () {
     const world = started();
     const { board: serverBoard } = stocked(world);

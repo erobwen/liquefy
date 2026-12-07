@@ -1,7 +1,7 @@
 import assert from "assert";
 import { MemoryStore, checkIntegrity } from "@liquefy/aquifer";
 import { transaction, Synchronized, synchronized, registerClasses, model } from "@liquefy/deepwell";
-import { Session } from "../index.js";
+import { Session, classesDigest, PROTOCOL } from "../index.js";
 import { transformSplice } from "../transactions.js";
 import { server, link, pump, cut, newClient, signIn, random } from "./harness.js";
 
@@ -383,6 +383,125 @@ describe("client writes: once only", function () {
     assert.deepEqual([...world.well.root.board.tags], ["once", "a", "b", "c"]);
     assert.ok(answered(alice.client));
     assert.deepEqual(alice.client.objects.get(id(world.well.root.board.tags)).$elements, ["once", "a", "b", "c"]);
+  });
+});
+
+describe("client writes: how long applied transactions are remembered", function () {
+  const day = 24 * 60 * 60 * 1000;
+  const counter = (tx) => Number(tx.slice(tx.lastIndexOf(".") + 1));
+
+  /** Alice makes a card, and the transaction's message, as sent, is kept to send again. */
+  function makeCard(world, alice, board) {
+    const tx = alice.client.transaction((t) => {
+      const card = t.create({ $class: "TxCard", $version: 0, owner: null, text: "new", isPublic: true, count: 0 });
+      t.insert(id(board.cards), [card], { at: 99 });
+    });
+    const message = structuredClone(alice.channel.toServer[alice.channel.toServer.length - 1]);
+    pump([alice.channel]);
+    return { tx, message };
+  }
+
+  /** Sends a transaction again, as from an old copy of the client's state: what is it answered? */
+  function sendAgain(alice, message) {
+    alice.channel.connection.receive(message);
+    return alice.channel.toClient.pop();
+  }
+
+  it("forgets a transaction once its client says it has the answer, and does not apply it again", function () {
+    const world = started();
+    const { board } = stocked(world);
+    const alice = member(world, "alice", "a");
+    const state = world.fountain.state;
+    const first = makeCard(world, alice, board);
+    assert.ok(world.fountain.appliedTransaction(first.tx));
+    assert.equal(state.temps.members().length, 1, "with the temporary identity of what it made");
+    const second = alice.client.transaction((t) => t.splice(id(board.tags), 0, 0, ["x"]));
+    assert.equal(alice.channel.toServer[0].answered, counter(first.tx), "the client says which answers it has");
+    pump([alice.channel]);
+    assert.equal(state.applied.get(first.tx).length, 0, "forgotten");
+    assert.equal(state.temps.members().length, 0, "and the temporary identity with it");
+    assert.ok(world.fountain.appliedTransaction(second.tx ?? second), "not the one whose answer it has not said it has");
+    const cards = board.cards.length;
+    const answer = sendAgain(alice, first.message);
+    assert.equal(board.cards.length, cards, "not applied twice (O1)");
+    assert.deepEqual([answer.type, answer.reason], ["refused", "forgotten"]);
+  });
+
+  it("forgets the transactions a resuming client does not list as unanswered", function () {
+    const world = started();
+    const { board } = stocked(world);
+    const alice = member(world, "alice", "a");
+    const state = world.fountain.state;
+    const first = makeCard(world, alice, board);
+    // The second is applied, and its answer lost.
+    const second = alice.client.transaction((t) => t.splice(id(board.tags), 0, 0, ["x"]));
+    alice.channel.connection.receive(alice.channel.toServer.shift());
+    cut(alice.channel);
+    const resume = (pending) => {
+      const connection = world.fountain.connect(() => {});
+      connection.receive({ type: "hello", protocol: PROTOCOL, classes: classesDigest(), client: alice.client.client, token: alice.client.token,
+        resume: { commit: 0, held: [], stubs: [], subscriptions: [], pending } });
+      connection.close();
+    };
+    resume([second]);
+    assert.equal(state.applied.get(first.tx).length, 0, "answered before the first it lists");
+    assert.equal(state.applied.get(second).length, 1, "kept: its answer is lost");
+    resume([]);
+    assert.equal(state.applied.get(second).length, 0, "it lists none: every answer is had");
+    assert.equal(state.appliedClients.get(alice.client.client)[0].forgotten, counter(second));
+  });
+
+  it("forgets a transaction whose answer is never acknowledged after a while, and the client after longer", function () {
+    let now = 1000;
+    const world = started({ now: () => now });
+    const { board } = stocked(world);
+    const alice = member(world, "alice", "a");
+    const state = world.fountain.state;
+    const first = makeCard(world, alice, board);
+    now += 29 * day;
+    assert.equal(world.fountain.forgetApplied(), 0);
+    now += 2 * day;
+    assert.equal(world.fountain.forgetApplied(), 1);
+    assert.equal(state.applied.get(first.tx).length, 0);
+    assert.equal(state.temps.members().length, 0);
+    const answer = sendAgain(alice, first.message);
+    assert.deepEqual([answer.type, answer.reason], ["refused", "forgotten"], "not applied again");
+    now += 366 * day;
+    assert.equal(world.fountain.forgetApplied(), 1, "what was remembered of the client");
+    assert.equal(state.appliedClients.members().length, 0);
+  });
+
+  it("keeps every transaction for as long as it is told, or always", function () {
+    let now = 1000;
+    for (const keep of [60000, Infinity]) {
+      const world = started({ now: () => now, appliedTransactions: { keep } });
+      const { board } = stocked(world);
+      const alice = member(world, "alice", "a");
+      const first = makeCard(world, alice, board);
+      const second = makeCard(world, alice, board);
+      assert.ok(world.fountain.appliedTransaction(first.tx), "an answer the client has is kept");
+      now += 59000;
+      assert.equal(world.fountain.forgetApplied(), 0);
+      now += 2000;
+      assert.equal(world.fountain.forgetApplied(), keep === Infinity ? 0 : 2);
+      const answer = sendAgain(alice, second.message);
+      if (keep === Infinity) assert.equal(answer.type, "commit", "answered as before");
+      else assert.deepEqual([answer.type, answer.reason], ["refused", "forgotten"]);
+      now += 10 * 365 * day;
+      assert.equal(world.fountain.forgetApplied(), keep === Infinity ? 0 : 1, "and the client, a year after");
+      assert.ok(keep !== Infinity || world.fountain.appliedTransaction(first.tx));
+    }
+  });
+
+  it("forgets in the background", async function () {
+    let now = 1000;
+    const world = started({ now: () => now });
+    const { board } = stocked(world);
+    const alice = member(world, "alice", "a");
+    const first = makeCard(world, alice, board);
+    now += 31 * day;
+    await world.fountain.startWork().settled();
+    assert.equal(world.fountain.state.applied.get(first.tx).length, 0);
   });
 });
 

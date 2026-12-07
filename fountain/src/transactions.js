@@ -28,19 +28,65 @@ const ABSENT = Object.freeze({ $absent: true });
 export class AppliedTransaction extends Synchronized {
   static serverOnly = true;
 
-  constructor(tx, client, commit, created, refused) {
+  constructor(tx, client, commit, created, refused, at = 0, temps = Object.freeze([])) {
     super();
     this.tx = tx;
     this.client = client;
     this.commit = commit;
     this.created = created; // frozen: temporary identity → identity
     this.refused = refused; // frozen { reason, at }, or null
+    this.at = at; // when it was recorded, in milliseconds
+    this.temps = temps; // frozen: the temporary identities it named what it made by
   }
+}
+
+/** The counter of a transaction identity: what follows the client identity and its dot. */
+export function counterOf(tx, client) {
+  return Number(tx.slice(client.length + 1));
 }
 
 export class AppliedByTx extends Index {
   static serverOnly = true;
   keyOf(applied) { return applied.tx; }
+}
+
+/** The applied transactions of each client, in the order it made them (section 10). */
+export class AppliedByClient extends Index {
+  static serverOnly = true;
+  keyOf(applied) { return [applied.client, counterOf(applied.tx, applied.client)]; }
+}
+
+/** The applied transactions, by when they were recorded: the oldest are forgotten first. */
+export class AppliedByTime extends Index {
+  static serverOnly = true;
+  keyOf(applied) { return applied.at; }
+}
+
+/**
+ * What the server remembers of a client whose applied transactions it has forgotten some of:
+ * the counter of the last, `forgotten`, and when it last forgot one, `at`. A transaction of
+ * the client numbered no higher, and not in the table, was answered before, and is not applied
+ * again (section 10).
+ */
+export class AppliedClient extends Synchronized {
+  static serverOnly = true;
+
+  constructor(client, forgotten, at) {
+    super();
+    this.client = client;
+    this.forgotten = forgotten;
+    this.at = at;
+  }
+}
+
+export class AppliedClientsById extends Index {
+  static serverOnly = true;
+  keyOf(entry) { return entry.client; }
+}
+
+export class AppliedClientsByTime extends Index {
+  static serverOnly = true;
+  keyOf(entry) { return entry.at; }
 }
 
 /** An object a client made, by the temporary identity it named it by (W2). */
@@ -63,6 +109,11 @@ export class TempsByClient extends Index {
 export const transactionClasses = {
   "Fountain.AppliedTransaction": AppliedTransaction,
   "Fountain.AppliedByTx": AppliedByTx,
+  "Fountain.AppliedByClient": AppliedByClient,
+  "Fountain.AppliedByTime": AppliedByTime,
+  "Fountain.AppliedClient": AppliedClient,
+  "Fountain.AppliedClientsById": AppliedClientsById,
+  "Fountain.AppliedClientsByTime": AppliedClientsByTime,
   "Fountain.TempIdentity": TempIdentity,
   "Fountain.TempsByClient": TempsByClient,
 };
@@ -178,6 +229,11 @@ ProtocolError.prototype.isPublic = true;
 /** The counter of a transaction identity, after the client identity and a dot. */
 const COUNTER = /^[0-9]{1,15}$/;
 
+/** Whether a transaction identity is one of a client's: its identity, a dot and a counter. */
+export function isTxOf(tx, client) {
+  return typeof(tx) === "string" && client !== null && tx.startsWith(client + ".") && COUNTER.test(tx.slice(client.length + 1));
+}
+
 /** How long a name a client gives may be that the server stores: a temporary identity, or where a refusal was. */
 const MAX_NAME = 256;
 
@@ -291,7 +347,7 @@ export function applyTransaction(connection, message) {
   const view = connection.view;
   const client = connection.client;
   const tx = message.tx;
-  if (typeof(tx) !== "string" || client === null || !tx.startsWith(client + ".") || !COUNTER.test(tx.slice(client.length + 1))) {
+  if (!isTxOf(tx, client)) {
     throw new ProtocolError("A transaction's identity is the client identity, a dot and a counter.");
   }
   // A transaction that writes only volatile objects, such as a cursor's, is recorded in memory,
@@ -299,10 +355,12 @@ export function applyTransaction(connection, message) {
   const volatileOnly = writesOnlyVolatile(message, (temp) => fountain.tempIdentity(client, temp));
 
   const seenRefusals = Number.isSafeInteger(message.refusals) && message.refusals > 0 ? message.refusals : 0; // how many of its refusals the client knew of
+  // Every transaction of the client numbered up to this one had been answered when it wrote this one.
+  const answered = Number.isSafeInteger(message.answered) && message.answered > 0 && message.answered < counterOf(tx, client) ? message.answered : 0;
 
   // Applied already: answered as before (O1), in the short form. A refusal the server has
   // forgotten since, in a restart, is noted again, with the arrays it spliced (section 7.3).
-  const before = fountain.appliedTransaction(tx);
+  const before = fountain.appliedTransaction(tx, client);
   if (before !== null) {
     noteStoredRefusal(fountain, before, seenRefusals);
     connection.send(appliedAnswer(fountain, before));
@@ -471,7 +529,10 @@ export function applyTransaction(connection, message) {
         throw new Refusal("gated", gatedAt, "A field no longer holds the value its writer saw (whitepaper 3.10).");
       }
     });
-    if (!volatileOnly) fountain.recordApplying(tx, client, created);
+    if (!volatileOnly) {
+      fountain.recordApplying(tx, client, created);
+      fountain.acknowledgeAnswers(client, answered);
+    }
     });
   } catch (error) {
     connection.currentTx = null;
@@ -483,7 +544,7 @@ export function applyTransaction(connection, message) {
     // so that a restart does not forget them (section 7.3).
     const refused = { reason, at: where, arrays: [...arrays] };
     if (volatileOnly) fountain.rememberVolatileApplied({ tx, client, commit: null, created: Object.freeze({}), refused: Object.freeze(refused) });
-    else fountain.recordApplied(tx, client, null, {}, null, refused);
+    else fountain.recordApplied(tx, client, null, {}, null, refused, answered);
     connection.send({ type: "refused", tx, reason, at: where, current: currentValues(connection, written, changedArrays) });
     return;
   }

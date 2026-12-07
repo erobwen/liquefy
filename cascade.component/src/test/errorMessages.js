@@ -96,4 +96,24 @@ describe("error messages", function () {
     assert.throws(() => new Gauge({ reading: 2 }), /Gauge has a getter by that name and no setter/);
     assert.equal(new Leaf({ value: 1 }).value, 1, "other properties as before");
   });
+  // Cascade 3's names fail with the new name, not with an undefined deep
+  // inside a render.
+  it("names the 4.0 rename when a component uses Cascade 3's unobservable", function () {
+    class Old extends Component {
+      render() {}
+    }
+    const old = new Old();
+    assert.throws(() => old.unobservable.node, /Old: `unobservable` is `untracked` since Cascade 4.0/);
+    assert.ok(old.untracked, "untracked as before");
+  });
+
+  it("names the 4.0 rename when a component defines initialUnobservables()", function () {
+    class Old extends Component {
+      initialUnobservables() {
+        return { count: 0 };
+      }
+      render() {}
+    }
+    assert.throws(() => new Old(), /Old: initialUnobservables\(\) is initialUntracked\(\) since Cascade 4.0/);
+  });
 });

@@ -1,6 +1,6 @@
 {
   "name": "@liquefy/cascade.component",
-  "version": "4.0.1",
+  "version": "4.1.0",
   "description": "The component model of Cascade: components that build and render reactively, with stable identity, state, services and inheritance - on @liquefy/reactive's temporal signals.",
   "keywords": [
     "reactive",

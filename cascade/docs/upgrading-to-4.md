@@ -12,6 +12,20 @@ npm install @liquefy/reactive@4 @liquefy/cascade.component@4 @liquefy/cascade.do
 (and `cascade.print`, `cascade.ui.material`, `cascade.prerender` if you use
 them).
 
+## The reactive package is renamed
+
+`@liquefy/cascade.reactive` is `@liquefy/reactive` from 4.1.2, and
+`@liquefy/cascade.reactive` is deprecated on npm. The code is the same, and
+its versions go on from there. Change the name wherever it occurs: in your
+`package.json`, your imports, aliases in a bundler's configuration, and
+import maps:
+
+| 3.x | 4.x |
+|---|---|
+| `npm install @liquefy/cascade.reactive` | `npm install @liquefy/reactive` |
+| `import { getWorld } from "@liquefy/cascade.reactive"` | `import { getWorld } from "@liquefy/reactive"` |
+| `"@liquefy/cascade.reactive": "/vendor/cascade.reactive/src/cascade.js"` (an import map) | `"@liquefy/reactive": "/vendor/reactive/src/cascade.js"` |
+
 ## Metadata: meta(), untrackedMeta() and innerMeta()
 
 In 3.x, `meta(object)` returned cascade's own bookkeeping object, and
@@ -109,7 +123,11 @@ Both are on the world (`world.hasObservers`, `world.sourcesOf`).
 (`repeater`, `buildRepeater`, `renderTarget` ...) are the same as before.
 
 A search and replace does it: `.unobservable` → `.untracked`, and
-`initialUnobservables` → `initialUntracked`.
+`initialUnobservables` → `initialUntracked`. One that is missed fails with
+a message naming the rename, since cascade.component 4.1.0: reading
+`this.unobservable` throws, and so does constructing a component whose class
+defines `initialUnobservables()`. (Before 4.1.0, `this.unobservable` was
+just `undefined`, and `initialUnobservables()` was never called.)
 
 A component can't be given a property named `untracked`: the constructor
 throws, saying so.

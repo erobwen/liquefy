@@ -69,6 +69,30 @@ class Counter extends Component {
 - **`render(target, context)`** is there for a component that needs to do real
   work at render time (measuring, say); most only implement `build()`.
 
+## Without a bundler
+
+The packages are plain ES modules, published as their source, so a page can
+use them with no build step at all: copy the packages (or serve them from
+`node_modules`) and map their names with an import map, one line for each:
+
+```html
+<script type="importmap">
+  { "imports": {
+      "@liquefy/reactive": "/vendor/reactive/src/cascade.js",
+      "@liquefy/cascade.component": "/vendor/cascade.component/index.js",
+      "@liquefy/cascade.dom": "/vendor/cascade.dom/src/index.js",
+      "@liquefy/cascade.ui": "/vendor/cascade.ui/src/index.js" } }
+</script>
+<script type="module" src="/main.js"></script>
+```
+
+This is supported, and kept so: the packages import each other by their bare
+names only (`"@liquefy/cascade.dom"`), never by a path into another package,
+and within a package only by relative paths. A test in this package checks it.
+Add a line for `@liquefy/cascade.print` or `@liquefy/cascade.ui.material` if
+you use them; `cascade.ui.material` also imports `mdui` and
+`@material/material-color-utilities`, which need lines of their own.
+
 # Design notes
 
 ## Invariants

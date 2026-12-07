@@ -211,6 +211,13 @@ export class Component {
     return {};
   }
 
+  // Cascade 3's name for `untracked`. Without this getter, an old
+  // `this.unobservable.node` fails far from the cause ("Cannot read
+  // properties of undefined"). Removed in 5.0.
+  get unobservable() {
+    throw new Error(this.constructor.name + ": `unobservable` is `untracked` since Cascade 4.0 - see cascade/docs/upgrading-to-4.md.");
+  }
+
   // Declare state (see README.md, "Component state and properties").
   // Returns an object that will determine what will become state properties
   // for this component, with their defaults - for example {x: 42}. Runs in
@@ -277,6 +284,11 @@ export class Component {
   // reconcile with: calling `super()` with no arguments at all is the
   // same "no key, no properties" case it always was.
   constructor(...parameters) {
+    // Cascade 3's name for initialUntracked(), which 4.0 would silently
+    // never call. Removed in 5.0.
+    if (typeof(this.initialUnobservables) === "function") {
+      throw new Error(this.constructor.name + ": initialUnobservables() is initialUntracked() since Cascade 4.0 - see cascade/docs/upgrading-to-4.md.");
+    }
     const properties = toPropertiesWithChildren(parameters);
     // Captured once, here, exactly like flow.core's own Component - see
     // inherit() below for what it's for. Deliberately *not* a stack push/

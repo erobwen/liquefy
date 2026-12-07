@@ -13,6 +13,21 @@ The packages are plain ES modules, published as source: no compile step is
 needed, but bare imports (`"@liquefy/cascade.dom"`) need something to resolve
 them - a bundler such as Vite, or an import map. The demo uses Vite.
 
+Without a bundler, an import map with one line for each package is all it
+takes, and that is supported (see cascade.component's README, "Without a
+bundler"):
+
+```html
+<script type="importmap">
+  { "imports": {
+      "@liquefy/reactive": "/vendor/reactive/src/cascade.js",
+      "@liquefy/cascade.component": "/vendor/cascade.component/index.js",
+      "@liquefy/cascade.dom": "/vendor/cascade.dom/src/index.js",
+      "@liquefy/cascade.ui": "/vendor/cascade.ui/src/index.js" } }
+</script>
+<script type="module" src="/main.js"></script>
+```
+
 ```html
 <!-- index.html -->
 <div id="app"></div>

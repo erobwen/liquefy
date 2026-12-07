@@ -1,6 +1,6 @@
 {
   "name": "@liquefy/fountain",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Users, sessions and clients on top of Deepwell: the server for full stack reactivity.",
   "keywords": [
     "full stack reactivity",

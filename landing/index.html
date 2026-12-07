@@ -295,6 +295,40 @@ store.subscribe(given.left, "table", () =&gt; { <span class="comment">/* match r
         </figure>
       </section>
 
+      <section aria-labelledby="indexes">
+        <h2 id="indexes">Build your own indexes</h2>
+        <p class="lead">
+          An object database has no tables, no query language, and no indexes kept out of sight. In Liquefy an index
+          is an object like any other: a balanced search tree whose nodes are persistent objects, stored, kept in
+          transactions and collected with the rest. Deepwell has one ready, a B-tree that files your objects by a key
+          you write. And since a tree is only objects, you can build your own.
+        </p>
+        <ul class="points">
+          <li><strong>A key is a method.</strong> <code>keyOf(product) { return product.price; }</code> files each
+            product by its price, and the entry moves in the same transaction that changes the price. A key may read
+            other objects too: an album filed by the date of its newest picture moves when a picture is added.</li>
+          <li><strong>Live top lists, over the network.</strong> A query is a range of an index, kept up to date: a
+            browser holds the top ten, or the page it shows, and is sent each change to it, never the whole index.
+            When a score changes, the list changes where it is shown.</li>
+          <li><strong>Trees of your own.</strong> A search tree is objects that refer to objects, so you can write the
+            one your data needs: an octree for a 3D scene, a quadtree for a map, a trie for names. It is stored,
+            transactional and collected like everything else, and a client can subscribe to the part of it near what
+            it shows.</li>
+        </ul>
+        <figure>
+          <div class="diagram" tabindex="0" role="region" aria-label="The indexes diagram, scrollable">
+            <img src="images/indexes.svg" width="960" height="494"
+              alt="An index on the server, a B-tree whose nodes are objects, filing the application's objects by score; its top three, a live query, held by a browser; and a quadtree, a tree of the application's own." />
+          </div>
+          <figcaption>
+            An index is a tree of objects on the server. A browser holds the part it shows, here the top three, as a
+            live query. A tree of your own, such as a quadtree, is made of objects the same way.
+            <a href="guide/deepwell/indexes.html">Indexes</a> and <a href="guide/fountain/queries.html">queries</a>
+            in the guide.
+          </figcaption>
+        </figure>
+      </section>
+
       <section aria-labelledby="collection">
         <h2 id="collection">Persistent garbage collection</h2>
         <p class="lead">

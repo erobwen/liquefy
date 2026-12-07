@@ -382,7 +382,82 @@ function workerClients() {
     body);
 }
 
+/**
+ * Indexes are objects: a B-tree of persistent objects that files the application's objects by a
+ * key, the top of which a browser holds as a live query; and a tree of the application's own, a
+ * quadtree, made of objects the same way.
+ */
+function indexes() {
+  const CELL = 34, HIGH = 28;
+  const node = (cx, y, keys) => {
+    const w = keys.length * CELL, x = cx - w / 2;
+    let g = `<rect x="${x}" y="${y}" width="${w}" height="${HIGH}" rx="6" fill="${CARD}" stroke="${colors.deepwell}" stroke-width="2.5"/>`;
+    for (let i = 1; i < keys.length; i++) g += `<path d="M${x + i * CELL},${y} L${x + i * CELL},${y + HIGH}" stroke="${colors.deepwell}" stroke-opacity="0.6" stroke-width="1.5"/>`;
+    keys.forEach((key, i) => { g += text(x + i * CELL + CELL / 2, y + 19, key, { size: 13, color: TEXT, anchor: "middle", font: MONO }); });
+    return g;
+  };
+  const line = (x0, y0, x1, y1, color, opacity = 0.55) => `<path d="M${x0},${y0} L${x1},${y1}" stroke="${color}" stroke-opacity="${opacity}" stroke-width="2.5"/>`;
+  const panel = (x, w, title, where, color) =>
+    `<rect x="${x}" y="40" width="${w}" height="362" rx="14" fill="${color}" fill-opacity="0.07" stroke="${color}" stroke-opacity="0.45" stroke-width="1.5"/>` +
+    text(x + w / 2, 70, title, { size: 18, weight: 700, color, anchor: "middle" }) +
+    text(x + w / 2, 386, where, { size: 13.5, anchor: "middle" });
+  let body = "";
+
+  // The server: an index, a B-tree whose nodes are objects, over the application's objects.
+  body += panel(30, 440, "The server", "the index is objects too, stored like the rest", colors.fountain);
+  const leaves = [[120, ["12", "25", "31"]], [250, ["47", "58", "66"]], [380, ["84", "90", "97"]]];
+  for (const [cx] of leaves) body += line(250, 136, cx, 186, colors.deepwell);
+  body += node(250, 108, ["40", "80"]);
+  body += text(290, 101, "an index node", { size: 12.5, color: colors.deepwell });
+  for (const [cx, keys] of leaves) {
+    body += node(cx, 186, keys);
+    keys.forEach((key, i) => {
+      const x = cx - CELL + i * CELL;
+      body += line(x, 214, x, 252, SOFT, 0.45);
+      body += `<circle cx="${x}" cy="262" r="10" fill="${CARD}" stroke="${colors.fountain}" stroke-width="3"/>`;
+    });
+  }
+  body += text(250, 300, "your objects, filed by keyOf(p) { return p.score; }", { size: 12.5, color: SOFT, anchor: "middle", font: MONO });
+  // The top three: a live query of the index's last leaf.
+  body += `<rect x="318" y="176" width="124" height="104" rx="12" fill="none" stroke="${colors.cascade}" stroke-width="2" stroke-dasharray="6 5"/>`;
+  body += text(356, 336, "a query: the top three", { size: 13, color: colors.cascade, anchor: "middle" });
+  body += text(356, 354, "{ reverse: true, limit: 3 }", { size: 11.5, color: SOFT, anchor: "middle", font: MONO });
+
+  // A browser that holds the top three, and is sent each change to them.
+  body += `<path d="M448,228 L512,228" stroke="${colors.coral}" stroke-width="4" stroke-linecap="round"/>` + arrowHead(514, 228, "right", colors.coral, 8);
+  body += text(482, 214, "live", { size: 13, color: TEXT, anchor: "middle" });
+  body += panel(520, 200, "a browser", "holds the top, not the index", colors.cascade);
+  body += text(620, 118, "Top three", { size: 14, color: SOFT, anchor: "middle" });
+  [["1", "97"], ["2", "90"], ["3", "84"]].forEach(([place, score], i) => {
+    const y = 136 + i * 40;
+    body += `<rect x="544" y="${y}" width="152" height="30" rx="8" fill="#101a24" stroke="${i === 0 ? colors.coral : "#3a5068"}" stroke-width="${i === 0 ? 2.5 : 1.5}"/>`;
+    body += text(560, y + 20, place, { size: 14, color: SOFT });
+    body += `<circle cx="600" cy="${y + 15}" r="7" fill="${CARD}" stroke="${colors.fountain}" stroke-width="2.5"/>`;
+    body += text(684, y + 20, score, { size: 14, color: TEXT, anchor: "end", font: MONO });
+  });
+  body += text(620, 280, "a new score, and the list", { size: 13, color: TEXT, anchor: "middle" });
+  body += text(620, 298, "changes where it is shown", { size: 13, color: TEXT, anchor: "middle" });
+
+  // A tree of the application's own: a quadtree, finer where the points are dense.
+  body += panel(750, 180, "your own tree", "objects, like the rest", colors.deepwell);
+  const square = (x, y, size) => `<rect x="${x}" y="${y}" width="${size}" height="${size}" fill="none" stroke="${colors.deepwell}" stroke-opacity="0.75" stroke-width="2"/>`;
+  const split = (x, y, size) => line(x + size / 2, y, x + size / 2, y + size, colors.deepwell, 0.75) + line(x, y + size / 2, x + size, y + size / 2, colors.deepwell, 0.75);
+  body += square(770, 100, 140) + split(770, 100, 140) + split(840, 100, 70) + split(840, 135, 35);
+  const points = [[790, 205], [815, 125], [878, 215], [895, 118], [850, 112], [882, 150], [848, 142], [852, 158], [866, 162], [870, 141], [900, 170]];
+  for (const [x, y] of points) body += `<circle cx="${x}" cy="${y}" r="3.5" fill="${colors.coral}"/>`;
+  body += text(840, 272, "a quadtree for a map,", { size: 13, color: TEXT, anchor: "middle" });
+  body += text(840, 292, "an octree for a scene,", { size: 13, color: TEXT, anchor: "middle" });
+  body += text(840, 312, "a trie for names", { size: 13, color: TEXT, anchor: "middle" });
+
+  body += text(480, 440, "An index is a balanced tree of objects, kept in order as its members change. A browser holds the part it", { size: 15, color: TEXT, anchor: "middle" });
+  body += text(480, 464, "shows, such as the top three, and is sent each change to it. A tree of your own is stored, and live, the same way.", { size: 15, color: TEXT, anchor: "middle" });
+  return illustration(960, 494, "Indexes are objects",
+    "Three panels. The server holds an index: a B-tree whose nodes are objects, a root with the keys 40 and 80 above three leaves, which file the application's objects by their score. The last leaf, the three highest scores, is outlined as a live query. An arrow marked live leads to a browser, which holds only the top three, 97, 90 and 84, and is sent each change to them. The third panel shows a tree of the application's own, a quadtree: a square divided into quarters, and the quarters finer where the points are dense, with the words a quadtree for a map, an octree for a scene, a trie for names.",
+    body);
+}
+
 writeFileSync(join(out, "worker-clients.svg"), workerClients());
+writeFileSync(join(out, "indexes.svg"), indexes());
 writeFileSync(join(out, "the-water-cycle.svg"), waterCycle());
 writeFileSync(join(out, "publish-subscribe.svg"), publishSubscribe());
 writeFileSync(join(out, "objects-not-endpoints.svg"), objectsNotEndpoints());

@@ -262,7 +262,7 @@ It must not be part of the object's fields. The model keeps the shape it would h
 
 **meta() in Cascade**
 
-Cascade has this as `meta()`, in cascade.reactive.
+Cascade has this as `meta()`, in @liquefy/reactive.
 
 `meta(object)` is an observable record about the object, and `meta(object, property)` one about a single property. Each is empty until something is put in it, and made the first time it is asked for, so objects and properties that nobody asks about cost nothing. The form field example keeps its saved values, counts of saves in flight, locks and errors in the property records.
 

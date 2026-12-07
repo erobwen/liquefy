@@ -119,7 +119,7 @@ function warnGivenWrite(component, name) {
     + " - its creator's value comes back at its next rebuild. Make it state (initialState()) if it's the component's own, or change what the creator gives.");
 }
 
-// cascade.reactive's own duplicate key error, told in a component's terms:
+// @liquefy/reactive's own duplicate key error, told in a component's terms:
 // whose build it was, and what the two components with that key were.
 // `component` is the one being constructed - not observable yet, its
 // properties not set yet.
@@ -161,11 +161,11 @@ function duplicateKeyError(error, component, properties) {
  * one (every later render - see linkRepeater(), which never itself forces
  * execution), and render(target) is where a subclass actually does its
  * work against the target - reading and writing it in real time, in tree
- * order, using the timeline/partial-chain machinery cascade.reactive
+ * order, using the timeline/partial-chain machinery @liquefy/reactive
  * already provides.
  *
  * This is the productionized shape of the toy Leaf/Panel pattern proved
- * out in cascade.reactive/src/test/renderOnto.js - see that file for the
+ * out in reactive/src/test/renderOnto.js - see that file for the
  * concrete before/after mechanics (padding/space-left example) this is
  * built from.
  *
@@ -185,7 +185,7 @@ export class Component {
   // with it the moment that repeater is (a page hidden), and never
   // rewritten, since nothing constructs it again.
   //
-  // It is the component's untrackedMeta(this) (see cascade.reactive's
+  // It is the component's untrackedMeta(this) (see @liquefy/reactive's
   // "Metadata"): seeded the first time, recognized by its `repeater`.
   get untracked() {
     const bag = untrackedMeta(this);
@@ -221,7 +221,7 @@ export class Component {
   // setState() below - a plain write from any repeater in the pipeline
   // throws. And a rebuild never resets them: whatever this returns for the
   // throwaway twin constructed during a rebuild is simply not copied onto
-  // the established object (see cascade.reactive's declareState()).
+  // the established object (see @liquefy/reactive's declareState()).
   // Properties, by contrast, are re-set from the constructing context on
   // every rebuild - like a function's arguments. Components without state
   // leave this alone.
@@ -261,9 +261,9 @@ export class Component {
   // constructor call site itself can't be parsed.
   //
   // `key`, once resolved, is this component's *build identity* - see
-  // build()/buildOneStep() below. It's cascade.reactive's own
+  // build()/buildOneStep() below. It's @liquefy/reactive's own
   // observable(target, buildId) mechanism (already fully built - see
-  // cascade.reactive/src/test/rebuild.js): constructing a component with a
+  // reactive/src/test/rebuild.js): constructing a component with a
   // key that matches one from the enclosing repeater's *previous* run
   // discards this freshly-constructed instance and returns the
   // established one instead (its own observable fields merged in from
@@ -311,7 +311,7 @@ export class Component {
     }
     // Unconditionally - no attempt to detect a rebuild here. During one,
     // `me` is the established object but its writes are redirected to the
-    // throwaway twin (see cascade.reactive's setHandlerObject/rebuildTwin),
+    // throwaway twin (see @liquefy/reactive's setHandlerObject/rebuildTwin),
     // and mergeInto() then skips state when copying the twin back - so
     // the gate lives there, in one place, not in every constructor.
     declareState(me, me.initialState());
@@ -408,12 +408,12 @@ export class Component {
   // component's own build() inputs actually change, not on every parent
   // rerun - the same reasoning as any other repeater boundary.
   //
-  // An *independent* repeater (see cascade.reactive's repeat()
+  // An *independent* repeater (see @liquefy/reactive's repeat()
   // {independent: true}): a pipeline of its own at the render's time
   // level, not a child of the render repeater that calls this. So none of
   // a render pipeline's own operations (partial chain, reconciliation,
   // scheduling) ever have to visit build repeaters. The two are parallel
-  // pipelines (see compareWritingToReader() in cascade.reactive): build()
+  // pipelines (see compareWritingToReader() in @liquefy/reactive): build()
   // reads the latest value of anything render writes - fine, since what
   // flows from render to build (the render context, its target, its
   // service locator) is timeless - and render reads the build's latest
@@ -483,7 +483,7 @@ export class Component {
         // (refreshIfNeeded() below): invalidating it invalidates the render
         // repeater instead. So it's always rebuilt before anything rendered
         // from what it built - never read back mid-rebuild, with the
-        // properties it wrote already retracted. See cascade.reactive's
+        // properties it wrote already retracted. See @liquefy/reactive's
         // scheduleThroughPuller(). Normally that's this component's own render
         // repeater; a component that's never rendered itself but expanded
         // by another (see expand()) is pulled by whoever is
@@ -502,7 +502,7 @@ export class Component {
         // (and, for a DOM element, the same tag) - and keeps its identity,
         // its state and its DOM, just as a key would have kept them. So
         // static structure needs no keys; what can move, appear or
-        // disappear among its siblings does. See cascade.reactive's
+        // disappear among its siblings does. See @liquefy/reactive's
         // "Rebuild shape analysis" for how.
         rebuildShapeAnalysis: {
           shapeRoot: () => this.currentBuild,
@@ -543,7 +543,7 @@ export class Component {
 
   // A component's properties are written by its creator's build (the one
   // that constructed it) - and an invalidated build's writings are
-  // retracted at once, until it reruns (see cascade.reactive's dispose()).
+  // retracted at once, until it reruns (see @liquefy/reactive's dispose()).
   // So before building, bring the creator's build up to date: otherwise a
   // component rendered *before* its creator's build reruns reads its
   // properties as undefined. Normally the order takes care of itself - a
@@ -874,7 +874,7 @@ export class Component {
   // Override: called each time this component's repeater is genuinely
   // retracted - simply not renderOnto()'d some run (see the
   // retract/reconcile discussion in docs/plan-partial-repeaters.md,
-  // cascade.reactive). Undo the rendering's own side effects the reactive
+  // @liquefy/reactive). Undo the rendering's own side effects the reactive
   // system has no visibility into - see cascade.DOM's DOMNodeComponent
   // for the concrete case (removing its own element). Calls onHide() by
   // default - an override calls super.onRetract() to keep that. If it's
@@ -915,7 +915,7 @@ export class Component {
   // README.md, "Building Sub Components" and its warning) -
   // one created in initialization and kept in an untracked field, say, rather
   // than constructed in a build(). A component built in a build() is
-  // established and disposed by its creator's build (cascade.reactive's
+  // established and disposed by its creator's build (@liquefy/reactive's
   // finishRebuilding() calls onEstablish() and onDispose()); one created
   // any other way has nothing to do that for it, so whoever owns it does:
   // establish() once, where it's created, and dispose() once it's done
@@ -932,7 +932,7 @@ export class Component {
   //     super.onDispose();
   //   }
   //
-  // Both are cascade.reactive's own establish()/dispose() - the very
+  // Both are @liquefy/reactive's own establish()/dispose() - the very
   // functions the rebuild establishes and disposes of built components
   // with - so an owned component's lifecycle is exactly a built one's:
   // the same flag, the same events, the same hooks. establish() does
@@ -953,7 +953,7 @@ export class Component {
   // super.onEstablish(). No-op by default.
   onEstablish() {}
 
-  // Called by cascade.reactive (see finishRebuilding()) when this
+  // Called by @liquefy/reactive (see finishRebuilding()) when this
   // component's build identity is gone: whoever's build() constructed it
   // with a key has rerun without constructing that key again, so this
   // component is dropped from the tree for good. Retract its own repeater
@@ -962,7 +962,7 @@ export class Component {
   // notice it wasn't relinked - that can come *after* a stale rerun of
   // this component, already queued by the very disposal that dropped it,
   // gets processed against properties that disposal has since unlinked
-  // (see cascade.reactive's retractRepeater() for the full shape). A
+  // (see @liquefy/reactive's retractRepeater() for the full shape). A
   // subclass overriding this for its own cleanup must call super.onDispose().
   onDispose() {
     const u = this.untracked;
@@ -1009,7 +1009,7 @@ export class Component {
 
   // Ported from flow.core's Component.js verbatim (getComponentTypeName()/
   // toString()) - a debug identity string, "ClassName:id(key)": `id` is
-  // `innerMeta(this).id` (see cascade.reactive's own observable(), the
+  // `innerMeta(this).id` (see @liquefy/reactive's own observable(), the
   // same auto-incrementing counter every observable object gets, so this
   // is unique across the whole app, not just within one component type),
   // `key` is this component's own build identity if it has one. See

@@ -134,7 +134,7 @@ function buildPropertiesObject(arglist) {
 
     // Nothing - `cond ? child : null`, or showIf(false). Kept, as null,
     // to hold its place among the children: pattern matching pairs
-    // unkeyed children by position (see cascade.reactive's "Rebuild shape
+    // unkeyed children by position (see @liquefy/reactive's "Rebuild shape
     // analysis"), so a child left out mustn't shift the ones after it.
     if (typeof(current) === "undefined" || current === null) {
       if (!content) content = [];

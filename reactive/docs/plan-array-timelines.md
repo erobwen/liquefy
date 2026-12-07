@@ -3,7 +3,7 @@
 Status: **implemented.** `src/test/temporal-arrays.js` covers the reader
 kinds and the write semantics below, `src/test/temporal-arrays-fuzz.js`
 checks random trees pushing onto one array against a from-scratch walk.
-The full suite passes (cascade.reactive, and cascade.component/DOM/ui/
+The full suite passes (@liquefy/reactive, and cascade.component/DOM/ui/
 ui.material unchanged). The design lives in cascade.js's own "Temporal
 arrays" section; this doc is the record of how it came to look like it
 does, and where it departs from the plan it replaced.

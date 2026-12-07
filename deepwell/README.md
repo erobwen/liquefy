@@ -13,7 +13,7 @@ It is the middle of Liquefy's three layers for full stack reactivity:
   garbage. It knows nothing of classes or reactivity.
 - **Deepwell** turns records into objects: instances of registered classes,
   one per identity, observable through
-  [cascade.reactive](https://github.com/erobwen/liquefy/tree/main/cascade.reactive#readme).
+  [@liquefy/reactive](https://github.com/erobwen/liquefy/tree/main/reactive#readme).
 - [Fountain](https://github.com/erobwen/liquefy/tree/main/fountain#readme) adds users, sessions, security, and clients
   that stay in sync over WebSockets.
 
@@ -22,10 +22,10 @@ server-side tool, a desktop application, a single-user editor that keeps its
 documents as objects.
 
 ```console
-npm install @liquefy/deepwell @liquefy/aquifer @liquefy/cascade.reactive
+npm install @liquefy/deepwell @liquefy/aquifer @liquefy/reactive
 ```
 
-cascade.reactive is a peer dependency, so that the objects share one reactive
+@liquefy/reactive is a peer dependency, so that the objects share one reactive
 world with the rest of the application. `LmdbStore` comes from
 `@liquefy/aquifer/lmdb`.
 

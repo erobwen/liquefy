@@ -6,7 +6,7 @@ elements and widgets from), and a root component that is **established** and
 then **rendered onto** the target.
 
 ```console
-npm install @liquefy/cascade.ui @liquefy/cascade.dom @liquefy/cascade.component @liquefy/cascade.reactive
+npm install @liquefy/cascade.ui @liquefy/cascade.dom @liquefy/cascade.component @liquefy/reactive
 ```
 
 The packages are plain ES modules, published as source: no compile step is

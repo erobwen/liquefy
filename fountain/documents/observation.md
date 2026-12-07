@@ -38,7 +38,7 @@ const observer = fountain.observe(() => document.title, (title, changeSet) => { 
 observer.stop();
 ```
 
-**O1. Reads are recorded by identity.** What a computation read is recorded as identities and field names, through cascade.reactive's `sourcesOf()`. An observer holds no object in memory, so what it read may be unloaded between runs. A read of a method or a getter of a class is no read of state; what the getter read is. A read of an object that has no identity, one that is neither stored nor volatile, cannot be recorded.
+**O1. Reads are recorded by identity.** What a computation read is recorded as identities and field names, through @liquefy/reactive's `sourcesOf()`. An observer holds no object in memory, so what it read may be unloaded between runs. A read of a method or a getter of a class is no read of state; what the getter read is. A read of an object that has no identity, one that is neither stored nor volatile, cannot be recorded.
 
 **O2. An observer runs again when a commit touches what it read, and only then.** A change set touches reads when it wrote a field that was read, or any field of an object of which all fields were read: an array whose elements were read, or an object whose keys were. After such a commit, the computation runs again, its reads are recorded anew, and `changed(value, changeSet)` is called.
 *Maintained by:* `touches`, in `committed`. *Verified by:* tests that write a field that was read, one that was not, an array that was read, and a new field of an object whose keys were read.

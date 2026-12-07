@@ -5,7 +5,7 @@ import { frozen } from "../frozen.js";
 
 // Values as properties: frozen() in setProperties() makes a property a
 // value - rebuilt with equal content, in new objects, it's unchanged (see
-// cascade.reactive's mergeInto()); a property that isn't frozen is
+// @liquefy/reactive's mergeInto()); a property that isn't frozen is
 // compared by identity, as always.
 describe("frozen properties", function () {
   it("frozen() deep-freezes plain data, and stops at everything else", function () {

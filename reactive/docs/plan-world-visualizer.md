@@ -110,7 +110,7 @@ That boundary shapes everything, and is not where the difficulty is.
 
 So the order is:
 
-1. The registry and the introspection it needs, in cascade.reactive, with
+1. The registry and the introspection it needs, in @liquefy/reactive, with
    tests.
 2. A description of a world as plain data: nodes and edges, by id, for a
    chosen focus. A pure function, tested without a browser, as

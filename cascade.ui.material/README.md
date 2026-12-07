@@ -5,7 +5,7 @@ themed widgets (see [@liquefy/cascade.ui](https://github.com/erobwen/liquefy/tre
 built on [mdui 2](https://www.mdui.org/) web components.
 
 ```console
-npm install @liquefy/cascade.ui.material @liquefy/cascade.ui @liquefy/cascade.dom @liquefy/cascade.component @liquefy/cascade.reactive
+npm install @liquefy/cascade.ui.material @liquefy/cascade.ui @liquefy/cascade.dom @liquefy/cascade.component @liquefy/reactive
 ```
 
 ```js

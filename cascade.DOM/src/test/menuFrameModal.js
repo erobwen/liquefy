@@ -12,7 +12,7 @@ import { DOMNodeComponent } from "../DOMNodeComponent.js";
 // crossing it is a genuinely *structural* change (the menu is a docked
 // child one moment, entirely un-rendered - retracted, not just hidden -
 // the next), which is exactly the retract/reconcile machinery already
-// proven in cascade.reactive/src/test/renderOnto.js's case 3 and
+// proven in reactive/src/test/renderOnto.js's case 3 and
 // cascade.DOM's own domElementTarget.js tests, just driven by a measurement
 // instead of an explicit boolean.
 describe("MenuFrame modal/docked breakpoint", function () {

@@ -1,4 +1,4 @@
-import getWorld from "@liquefy/cascade.reactive";
+import getWorld from "@liquefy/reactive";
 import { createDataModel } from "./dataModel.js";
 import { createWellHost } from "./well.js";
 

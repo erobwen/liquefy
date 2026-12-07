@@ -6,7 +6,7 @@ Reactive programming for simple, scalable state management, using ES6
 proxies. The reactive engine of [Flow](https://github.com/erobwen/liquefy/tree/main/flow.core#readme).
 
 **The previous generation.** Causality is succeeded by
-[cascade.reactive](https://github.com/erobwen/liquefy/tree/main/cascade.reactive#readme), Liquefy's reactive
+[@liquefy/reactive](https://github.com/erobwen/liquefy/tree/main/reactive#readme), Liquefy's reactive
 core - the same API, plus temporal signals. For new code, use that. Causality
 stays for Flow, and as part of the history.
 
@@ -259,4 +259,4 @@ Causality also offers some experimental features that can not be found in MobX, 
 
 # Context
 
-Causality is part of [Liquefy](https://github.com/erobwen/liquefy#readme): the engine of Flow, its earlier front end framework. Liquefy has since moved on to Cascade, and to full stack reactivity, all on [cascade.reactive](https://github.com/erobwen/liquefy/tree/main/cascade.reactive#readme).
+Causality is part of [Liquefy](https://github.com/erobwen/liquefy#readme): the engine of Flow, its earlier front end framework. Liquefy has since moved on to Cascade, and to full stack reactivity, all on [@liquefy/reactive](https://github.com/erobwen/liquefy/tree/main/reactive#readme).

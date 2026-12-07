@@ -56,7 +56,7 @@ export function llmsTxt({ site = "" } = {}) {
         "",
         "> Cascade is a reactive front end framework for JavaScript, built on temporal signals: components are rendered",
         "> straight onto the real DOM in one pass, in tree order, with an integrated state management system based on",
-        "> JS Proxies. Packages: @liquefy/cascade.reactive, @liquefy/cascade.component, @liquefy/cascade.dom and",
+        "> JS Proxies. Packages: @liquefy/reactive, @liquefy/cascade.component, @liquefy/cascade.dom and",
         "> @liquefy/cascade.ui, on npm.",
         "",
         "This site is Cascade's demo and documentation, built with Cascade. Every page is prerendered as plain HTML.",

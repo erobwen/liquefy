@@ -1,8 +1,10 @@
-# cascade.reactive
+# @liquefy/reactive
 
 **Temporal signals** - reactive programming with ES6 proxies, where the
 readers and writers of the same data are ordered in time. The reactive
-engine of [Cascade](https://github.com/erobwen/liquefy#readme).
+core of [Liquefy](https://github.com/erobwen/liquefy#readme): under Cascade in the browser, and Deepwell
+and Fountain on the server - and usable on its own, as the core of a
+framework of your own.
 
 Signals usually give you one value per object and property, so every
 intermediate result needs a signal of its own, and an explicit dependency
@@ -17,13 +19,16 @@ value per property, for models and everything else - and `temporal()` makes
 temporal ones, for what a pipeline threads through, like a render target.
 
 ```console
-npm install @liquefy/cascade.reactive
+npm install @liquefy/reactive
 ```
+
+Until version 4.1.1 it was published as `@liquefy/cascade.reactive`. The
+code is the same; only the name changed, and the versions go on from there.
 
 ## Temporal signals in one example
 
 ```js
-import getWorld from "@liquefy/cascade.reactive";
+import getWorld from "@liquefy/reactive";
 const { temporal, ensure } = getWorld({ name: "example" });
 
 // The same object, read and written along a pipeline of repeaters.
@@ -45,15 +50,15 @@ layout.width = 1200;
 This is what lets a Cascade component render before its children, measure
 the room it has, and hand that down to them - in the same pass.
 
-cascade.reactive is Liquefy's reactive core, and the successor of
+@liquefy/reactive is Liquefy's reactive core, and the successor of
 [causality](https://github.com/erobwen/liquefy/tree/main/causality#readme), the reactive engine of Flow (itself
 once the standalone `causalityjs`). It keeps causality's API.
 
 # Usage
 
-It is possible to create several instances of cascade.reactive, called worlds, each with its separate config and dependencies. As the name implies, you typically just create one single world for your app to use. But you can sometimes benefit from creating several isolated worlds, where observation and event propagation are isolated within each world.
+It is possible to create several instances of @liquefy/reactive, called worlds, each with its separate config and dependencies. As the name implies, you typically just create one single world for your app to use. But you can sometimes benefit from creating several isolated worlds, where observation and event propagation are isolated within each world.
 
-    import getWorld from "@liquefy/cascade.reactive";
+    import getWorld from "@liquefy/reactive";
     let myWorld = getWorld({name: "myWorld", ...moreOptions}); // Create an instance with possibility to configure it.
     let { observable, ensure } = myWorld;
 
@@ -61,7 +66,7 @@ Calling getWorld multiple times with the same unique name given in the configura
 
 getWorld keeps every world it has made for as long as the program runs. For a world that lives shorter than the program, one for each of many stores or for each test, use newWorld, which gives a world of your own that is gone when nothing refers to it any longer:
 
-    import { newWorld } from "@liquefy/cascade.reactive";
+    import { newWorld } from "@liquefy/reactive";
     let mine = newWorld({ name: "mine" }); // never the same world twice, and not kept
 
 
@@ -69,7 +74,7 @@ getWorld keeps every world it has made for as long as the program runs. For a wo
 
 This is just to show a simple example of what reactive programming with timeless observables is all about, using the simple ensure primitive.
 
-    import getWorld from "@liquefy/cascade.reactive";
+    import getWorld from "@liquefy/reactive";
     let { observable, ensure } = getWorld();
 
     let x = observable({propA: 11});
@@ -140,7 +145,7 @@ Metadata is what is known about an object, or about one of its properties, beyon
     untrackedMeta(object)             // untracked record about the object
     untrackedMeta(object, property)   // untracked record about one property
 
-Each is empty until something is put in it, made the first time it is asked for, and the same ever after. meta() is for what the user interface reads, and is observed like any observable; untrackedMeta() is a plain object, never observed - not meta() read without tracking, but a record of its own - for bookkeeping that must not be observed (cascade.component keeps a component's untracked fields, this.untracked, there - so on a component, the names Component keeps there itself, such as repeater and renderTarget, are taken). cascade.reactive decides no field of either: put values, plain objects or observables in them. A layer that wants a corner of its own keeps one object under a name of its own.
+Each is empty until something is put in it, made the first time it is asked for, and the same ever after. meta() is for what the user interface reads, and is observed like any observable; untrackedMeta() is a plain object, never observed - not meta() read without tracking, but a record of its own - for bookkeeping that must not be observed (cascade.component keeps a component's untracked fields, this.untracked, there - so on a component, the names Component keeps there itself, such as repeater and renderTarget, are taken). @liquefy/reactive decides no field of either: put values, plain objects or observables in them. A layer that wants a corner of its own keeps one object under a name of its own.
 
     Object.assign(meta(contact, "email"), { saved: contact.email, saving: 0 });
     meta(document).sync = observable({ loaded: "unloaded" });
@@ -151,7 +156,7 @@ Each is empty until something is put in it, made the first time it is asked for,
 
 A record is made at the baseline, whoever asks for it first: one first asked for inside a repeater is not that repeater's, and stays when it reruns or is retracted.
 
-innerMeta(object) is cascade.reactive's own bookkeeping about the object, such as innerMeta(object).id, a system wide unique id for that particular object - useful for keys. Read it; only cascade.reactive writes it (save for checkWrite and rebuildTwin, below). Underneath, it is the one property an observable answers itself instead of passing on to its target. Its name is configurable (objectMetaProperty): by default `cascadeMetadataObject`, a long name that no application data is likely to use (until 4.0.0 it was `causality`, after the library this one grew from). Use innerMeta(object), and it does not matter.
+innerMeta(object) is @liquefy/reactive's own bookkeeping about the object, such as innerMeta(object).id, a system wide unique id for that particular object - useful for keys. Read it; only @liquefy/reactive writes it (save for checkWrite and rebuildTwin, below). Underneath, it is the one property an observable answers itself instead of passing on to its target. Its name is configurable (objectMetaProperty): by default `cascadeMetadataObject`, a long name that no application data is likely to use (until 4.0.0 it was `causality`, after the library this one grew from). Use innerMeta(object), and it does not matter.
 
 ## ensure (MobX autorun)
 
@@ -161,14 +166,14 @@ Repeat is typically used to enforce some certain data constraint. Such as reacti
 
     ensure(function() {  x.value = y.value + z.value; });
 
-This will cause x.value to be assigned to y.value + z.value any time either y.value or z.value changes. The good part is that you can write any kind of code inside the function. There can be loops, function calls, recursive functions. Anything. And no matter what code is there, cascade.reactive will always keep track of what data has been read by the repeater function at any given moment.
+This will cause x.value to be assigned to y.value + z.value any time either y.value or z.value changes. The good part is that you can write any kind of code inside the function. There can be loops, function calls, recursive functions. Anything. And no matter what code is there, @liquefy/reactive will always keep track of what data has been read by the repeater function at any given moment.
 
 It will however not detect changes in local variables, so for example if local or global variable y is assigned in this example, there will be no reevaluation of x.value. In practice however, this is in general not a limitation as application code typically reacts to changes to a specific model, rather than changes in local variables.
 
 ### Using ensure with rebuilding keys
-ensure is equipped with some special features when it comes to creating data structures. Assume that you have an algorithm that constructs a data structure. For example a balanced index structure of some sort. However, when the input data is changed and the algorithm needs to repeat once more, you do not want a completely new output data structure.  Instead, you want to execute the algorithm once more, and at the end of it, compare the difference to the result of the last run, and update the previous result in a minimal way. This is something that is supported with cascade.reactive! 
+ensure is equipped with some special features when it comes to creating data structures. Assume that you have an algorithm that constructs a data structure. For example a balanced index structure of some sort. However, when the input data is changed and the algorithm needs to repeat once more, you do not want a completely new output data structure.  Instead, you want to execute the algorithm once more, and at the end of it, compare the difference to the result of the last run, and update the previous result in a minimal way. This is something that is supported with @liquefy/reactive! 
 
-React users might notice that this is actually a generalization of how React works with the synthetic dom. But instead of being limited to just dom structures, cascade.reactive can do this trick for any data structure!
+React users might notice that this is actually a generalization of how React works with the synthetic dom. But instead of being limited to just dom structures, @liquefy/reactive can do this trick for any data structure!
 
 For example: 
 
@@ -178,7 +183,7 @@ For example:
         }
     })
     
-Note that the only difference is that we added a unique build id for each created object in the data structure. This way cascade.reactive will know what previously created object correspond to the objects created at each repetition.
+Note that the only difference is that we added a unique build id for each created object in the data structure. This way @liquefy/reactive will know what previously created object correspond to the objects created at each repetition.
 
 ### Using ensure with time
 
@@ -192,9 +197,9 @@ For example:
         time: 1
     })
 
-To do this, cascade.reactive has a limited number of time levels to divide repeaters into. When you execute an ensure operation, you can set the time of it: an integer from 0 up to, but not including, the world's `timeLevels` (4 by default - `getWorld({ timeLevels })` sets another). A time outside that range is an error. A repeater created inside another's run is part of that one's pipeline, and its own `time` is ignored - it runs where its creator places it.
+To do this, @liquefy/reactive has a limited number of time levels to divide repeaters into. When you execute an ensure operation, you can set the time of it: an integer from 0 up to, but not including, the world's `timeLevels` (4 by default - `getWorld({ timeLevels })` sets another). A time outside that range is an error. A repeater created inside another's run is part of that one's pipeline, and its own `time` is ignored - it runs where its creator places it.
 
-Also, in addition to using time levels, cascade.reactive internally uses a queue for repeater updates, and this by itself is a heuristic that makes it more likley for changes to propagate breadth first. But depending on your dependencies, reevaluation at some stage could potentially occur, so time levels helps to enforce some degree of breadth first.  
+Also, in addition to using time levels, @liquefy/reactive internally uses a queue for repeater updates, and this by itself is a heuristic that makes it more likley for changes to propagate breadth first. But depending on your dependencies, reevaluation at some stage could potentially occur, so time levels helps to enforce some degree of breadth first.  
 
 ### Separate cause and effect (MobX reaction)
 A repeater can mix cause and effect, and there are some preventive measures in place to prevent a repeater from activating itself. So, in many cases it is safe to use a repeater with a single action (comparable to autorun in MobX). However, there could be situations where you would like to distinguish more between cause and effect. To do that, a second argument for the repeater is an action that is not recorded. 
@@ -224,11 +229,11 @@ Here is an example:
         }
     );
 
-In this case, if y.value is changed for instance, it will only mean that the second function is run, setting xIsValid to false. invalidateOnChange is in particularly useful when integrating cascade.reactive with other frameworks. For example, rendering code could be run using invalidateOnChange, and the second function could simply invalidate a certain view-component. 
+In this case, if y.value is changed for instance, it will only mean that the second function is run, setting xIsValid to false. invalidateOnChange is in particularly useful when integrating @liquefy/reactive with other frameworks. For example, rendering code could be run using invalidateOnChange, and the second function could simply invalidate a certain view-component. 
 
 ## withoutRecording and withoutReactions
 
-When working with cascade.reactive it could be useful to sometimes break the rules. Reading data without creating a dependency could for example be useful for debug printouts. In the following code, the debug printout itself would create a false dependency on `z.value`  if it wasnt for the withoutRecording clause.
+When working with @liquefy/reactive it could be useful to sometimes break the rules. Reading data without creating a dependency could for example be useful for debug printouts. In the following code, the debug printout itself would create a false dependency on `z.value`  if it wasnt for the withoutRecording clause.
 
     let x = null
     let y = observable({ value: false });
@@ -270,7 +275,7 @@ onEstablish and onDispose are called on an object built in a rebuild when it is 
 
 ## hasObservers and sourcesOf
 
-Two questions about who depends on what, answered without reaching into how cascade.reactive keeps its observers.
+Two questions about who depends on what, answered without reaching into how @liquefy/reactive keeps its observers.
 
 hasObservers(object, key) tells whether any repeater or invalidator observes that property right now; hasObservers(object), whether anything of the object is observed at all. Use it to keep something going only while it is shown - a server subscription, a polling loop - and stop it when nothing reads the data any more (like hasSinks in the TC39 Signals proposal):
 
@@ -319,7 +324,7 @@ The re building mechanism internally uses a forwarding mechanism that can be use
 
 ## transaction
 
-It is possible to do many changes at once, before cascade.reactive has a chance to respond to any of the changes. This can be done by the use of "transaction".  Here is an example: 
+It is possible to do many changes at once, before @liquefy/reactive has a chance to respond to any of the changes. This can be done by the use of "transaction".  Here is an example: 
 
     transaction(function() {
        x.a = 12;
@@ -354,12 +359,12 @@ A transaction is one outermost transaction(), or postponeInvalidations() ... con
 
 # Comparison to MobX
 
-cascade.reactive is comparable to MobX. 
+@liquefy/reactive is comparable to MobX. 
 
-Early, non-conclusive experiments indicated that causality, the library this one grew from, could be almost twice as fast as MobX; cascade.reactive has not been benchmarked against it. It takes full advantage of ES6 proxies, which makes it comparable to MobX version 5 and above. 
+Early, non-conclusive experiments indicated that causality, the library this one grew from, could be almost twice as fast as MobX; @liquefy/reactive has not been benchmarked against it. It takes full advantage of ES6 proxies, which makes it comparable to MobX version 5 and above. 
 
 It also offers features that can not be found in MobX: temporal signals, and data structure rebuilding using rebuild keys. On the other hand, MobX is a more mature library with a large supporting community and better integration with other libraries.
 
 # Context
 
-cascade.reactive is the core of [Liquefy](https://github.com/erobwen/liquefy#readme): the reactivity under the Cascade front end framework today, and under full stack reactivity tomorrow - [Frozen](https://github.com/erobwen/liquefy/tree/main/frozen#readme), a garbage collected JavaScript object database, and [Fountain](https://github.com/erobwen/liquefy/tree/main/fountain#readme), the server planned on top of it. It is just as useful on its own, to anyone who would like to do [reactive programming](https://en.wikipedia.org/wiki/Reactive_programming) in JavaScript.
+@liquefy/reactive is the core of [Liquefy](https://github.com/erobwen/liquefy#readme): the reactivity under the Cascade front end framework, and under full stack reactivity: [Deepwell](https://github.com/erobwen/liquefy/tree/main/deepwell#readme), a garbage collected JavaScript object database on [Aquifer](https://github.com/erobwen/liquefy/tree/main/aquifer#readme), and [Fountain](https://github.com/erobwen/liquefy/tree/main/fountain#readme), which shares its objects between the server and the browser. It is just as useful on its own, to anyone who would like to do [reactive programming](https://en.wikipedia.org/wiki/Reactive_programming) in JavaScript.

@@ -6,7 +6,7 @@ cascade package is 4.0.0 and expects the others at `^4.0.0`, so upgrade them
 together:
 
 ```console
-npm install @liquefy/cascade.reactive@4 @liquefy/cascade.component@4 @liquefy/cascade.dom@4 @liquefy/cascade.ui@4
+npm install @liquefy/reactive@4 @liquefy/cascade.component@4 @liquefy/cascade.dom@4 @liquefy/cascade.ui@4
 ```
 
 (and `cascade.print`, `cascade.ui.material`, `cascade.prerender` if you use
@@ -62,12 +62,12 @@ unlikely to use them:
 
 Your data can now have fields called `causality` and `timelines`. Code that
 read `object.causality` directly should use `innerMeta(object)`, which works
-whatever the property is called. Using cascade.reactive on its own, you can
+whatever the property is called. Using @liquefy/reactive on its own, you can
 keep the old names by passing them to `getWorld()`.
 
 ## Prototype members are observed once per object (since 3.0.7)
 
-If you come from a version before 3.0.7, and use cascade.reactive on its own
+If you come from a version before 3.0.7, and use @liquefy/reactive on its own
 (hooks or diagnostics, not just components):
 
 - A read that finds a method or getter on the prototype no longer gives that

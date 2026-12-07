@@ -9,7 +9,7 @@ import { text } from "../DOMTextComponent.js";
 // what the previous build constructed in the same place - same class, and
 // for a DOM element the same tag - and keeps its identity, state and DOM,
 // as a key would have (see Component.buildOneStep()'s
-// rebuildShapeAnalysis, and cascade.reactive's "Rebuild shape analysis").
+// rebuildShapeAnalysis, and @liquefy/reactive's "Rebuild shape analysis").
 describe("Pattern matching (rebuilding without keys)", function () {
   let container;
 

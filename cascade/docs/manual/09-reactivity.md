@@ -1,19 +1,19 @@
 # 9. Reactivity in depth
 
-cascade.reactive is a signal library with one twist: **temporal signals**.
+@liquefy/reactive is a signal library with one twist: **temporal signals**.
 Next to ordinary, *timeless* observables - one value per property - it has
 *temporal* ones, whose readers and writers are ordered in time, so one object
 can be read and written along a pipeline - a renderer writing "the next line
 goes here", the next renderer reading it - and a change reruns only the
 readers after it. This chapter covers the whole public API of
-cascade.reactive and how cascade.component uses it.
+@liquefy/reactive and how cascade.component uses it.
 
 ## 9.1 Worlds
 
-cascade.reactive's API comes from a *world*:
+@liquefy/reactive's API comes from a *world*:
 
 ```js
-import getWorld from "@liquefy/cascade.reactive"; // also a named export
+import getWorld from "@liquefy/reactive"; // also a named export
 const world = getWorld({ name: "myApp", timeLevels: 4 });
 const { observable, ensure } = world;
 ```
@@ -36,7 +36,7 @@ What `@liquefy/cascade.component` re-exports from its world: `observable`,
 it: `world.transaction`, `world.withoutReactions`, `world.establish`,
 `world.dispose`, `world.caching`, `world.log`, and, for devtools and
 diagnostics, `world.hasObservers(object, [key])` and `world.sourcesOf(observer)`
-(see the cascade.reactive README).
+(see the @liquefy/reactive README).
 
 Options of `getWorld()` (defaults in brackets):
 

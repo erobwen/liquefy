@@ -7,7 +7,7 @@ import assert from "assert";
 // the content area underneath it sees whatever's left - proving
 // responsive, programmatic top-down layout works through the generalized
 // Component base class (renderOnto/render/plain), not just the toy
-// Leaf/Panel classes in cascade.reactive/src/test/renderOnto.js this is
+// Leaf/Panel classes in reactive/src/test/renderOnto.js this is
 // built from.
 describe("toolbar/main-frame layout (real-time renderOnto)", function () {
 

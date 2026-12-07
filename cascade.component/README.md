@@ -3,13 +3,13 @@
 The component model of [Cascade](https://github.com/erobwen/liquefy#readme):
 components that build reactively into other components, with stable identity,
 state, services and inheritance - on the temporal signals of
-[cascade.reactive](https://github.com/erobwen/liquefy/tree/main/cascade.reactive#readme).
+[@liquefy/reactive](https://github.com/erobwen/liquefy/tree/main/reactive#readme).
 
 It knows nothing about the DOM: [cascade.dom](https://github.com/erobwen/liquefy/tree/main/cascade.DOM#readme)
 renders it in a browser.
 
 ```console
-npm install @liquefy/cascade.component @liquefy/cascade.reactive
+npm install @liquefy/cascade.component @liquefy/reactive
 ```
 
 ## A component
@@ -124,7 +124,7 @@ const field = (key, labelText, control) => div({ key }, div({ key: "label" }, te
 
 Usually the answer is to drop the inner key - static structure is matched by pattern anyway. Where keys inside are really needed, make the helper a component (`view()` makes one from the function as it is): every component's `build()` has keys of its own, so a `ProvenanceRow` component can key its parts `"status"` and `"source"` in every row, and only the rows themselves need keys, as list items.
 
-A matched component is merged into the established one exactly as a keyed one is (see "State during rebuild" below): its properties copied over, its state never. The matching reads the new build through its proxies, without recording any dependencies, and matches it against a plain-data snapshot of the previous build taken at the end of each run - the previous build's own properties are retracted once it's invalidated, so they can't be read back (see cascade.reactive's "Rebuild shape analysis").
+A matched component is merged into the established one exactly as a keyed one is (see "State during rebuild" below): its properties copied over, its state never. The matching reads the new build through its proxies, without recording any dependencies, and matches it against a plain-data snapshot of the previous build taken at the end of each run - the previous build's own properties are retracted once it's invalidated, so they can't be read back (see @liquefy/reactive's "Rebuild shape analysis").
 
 One thing a key does that matching can't: references outside of what build() returns - a variable in a closure, an untracked field - still point to the new, discarded twin after a match - and so does whatever is written through them, meta() and untrackedMeta() records included. A component referred to like that wants a key.
 
@@ -155,19 +155,19 @@ It is important that state is not overwritten during re-creation. In Flow, there
 
 Cascade has a more robust mechanism: a separate function, `initialState()`, that each component can override to declare its state properties. It runs in the constructor, after `setProperties(properties)`, and returns an object whose properties are the component's state properties - their names and default values (which may be based on other component properties).
 
-The key point is that a state property can only be written at initialization time, or from outside the pipeline (an event handler): writing it from a pipeline repeater is an error. cascade.reactive enforces this (see "Implementation" below).
+The key point is that a state property can only be written at initialization time, or from outside the pipeline (an event handler): writing it from a pipeline repeater is an error. @liquefy/reactive enforces this (see "Implementation" below).
 
 ### State during rebuild
 
 State handling during re-build is the most tricky. Because then a new object will be created, sometimes borrowing the object identity of the first object during rebuild (using the forward mechanism), and then at the end of rebuild the properties of the newly created object is copied to the existing object while giving back the object identity. It is important that state properties are NOT copied back to the existing object, as that would reset them to  a default value. 
 
-So cascade.reactive itself is aware of state properties, and treats them differently from other properties: when they're assigned in the pipeline, and when properties are copied during a rebuild.
+So @liquefy/reactive itself is aware of state properties, and treats them differently from other properties: when they're assigned in the pipeline, and when properties are copied during a rebuild.
 
 ### Implementation
 
-- `Component.initialState()` - override it to return `{name: default, ...}`. It runs in the constructor right after `setProperties()`, so a default may derive from a property. The constructor hands the result to cascade.reactive's `declareState(object, defaults)`, which marks the names as state in the object's innerMeta() and writes the defaults at the baseline position (time 0, no writer) - like construction data, not tied to whichever repeater happened to be constructing the component.
-- Writing a state property from inside a repeater throws (`setHandlerObject` in cascade.reactive). Event handlers run outside any repeater and can just assign. From anywhere else, use `Component.setState({name: value})` - it wraps `accessInitialValues()`, so the write lands on the baseline writing the state already lives at, and it rejects names that were never declared.
-- During rebuild, `mergeInto()` (cascade.reactive/src/lib/utility.js) skips state properties when copying the throwaway object's properties onto the established one. That is the only gate - the constructor never tries to detect a rebuild, it just writes its defaults (they go to the throwaway, and are not copied back).
+- `Component.initialState()` - override it to return `{name: default, ...}`. It runs in the constructor right after `setProperties()`, so a default may derive from a property. The constructor hands the result to @liquefy/reactive's `declareState(object, defaults)`, which marks the names as state in the object's innerMeta() and writes the defaults at the baseline position (time 0, no writer) - like construction data, not tied to whichever repeater happened to be constructing the component.
+- Writing a state property from inside a repeater throws (`setHandlerObject` in @liquefy/reactive). Event handlers run outside any repeater and can just assign. From anywhere else, use `Component.setState({name: value})` - it wraps `accessInitialValues()`, so the write lands on the baseline writing the state already lives at, and it rejects names that were never declared.
+- During rebuild, `mergeInto()` (reactive/src/lib/utility.js) skips state properties when copying the throwaway object's properties onto the established one. That is the only gate - the constructor never tries to detect a rebuild, it just writes its defaults (they go to the throwaway, and are not copied back).
 - A dropped sub component (no longer constructed by its creator's build - keyed or matched by pattern) is retracted immediately, in `Component.onDispose()` via `retractRepeater()`, so no already-queued stale rerun of it can run first. A component overriding `onDispose()` must call `super.onDispose()`.
 
 Three kinds of fields, then: *properties* (re-set from the constructing context on every rebuild), *state* (established once, changed by the user, exempt from rebuild copying), and *untracked fields* (`this.untracked`, non-reactive bookkeeping).

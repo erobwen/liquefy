@@ -4,7 +4,7 @@ Status: **implemented.** `src/test/flagged-repeaters.js`,
 `writing-reuse-guard.js`, `writing-reuse-optimization.js`,
 `migrate-overtaken-observers.js`, `multi-pipeline-isolation.js`,
 `flush.js`, `access-initial-values.js`, and `enumeration-timeline.js` cover
-the mechanisms below; the full suite (73 tests in cascade.reactive, plus
+the mechanisms below; the full suite (73 tests in @liquefy/reactive, plus
 5 in cascade.component and 18 in cascade.DOM) passes, and the demo app's
 own real-browser behavior was re-verified against this design (see
 "Status" at the end).

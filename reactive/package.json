@@ -1,7 +1,7 @@
 {
-  "name": "@liquefy/cascade.reactive",
-  "version": "4.1.1",
-  "description": "Temporal signals: reactive programming with ES6 proxies, where readers and writers of the same data are ordered in time. The reactive engine of Cascade.",
+  "name": "@liquefy/reactive",
+  "version": "4.1.2",
+  "description": "Temporal signals: reactive programming with ES6 proxies, where readers and writers of the same data are ordered in time. The reactive core of Liquefy, under Cascade, Deepwell and Fountain - and usable on its own.",
   "keywords": [
     "reactive",
     "signals",
@@ -14,12 +14,12 @@
   "author": "Robert Renbris",
   "license": "ISC",
   "type": "module",
-  "main": "./dist/cascade.reactive.umd.cjs",
+  "main": "./dist/reactive.umd.cjs",
   "module": "./src/cascade.js",
   "exports": {
     ".": {
       "import": "./src/cascade.js",
-      "require": "./dist/cascade.reactive.umd.cjs"
+      "require": "./dist/reactive.umd.cjs"
     }
   },
   "files": [
@@ -38,12 +38,12 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/erobwen/liquefy.git",
-    "directory": "cascade.reactive"
+    "directory": "reactive"
   },
   "bugs": {
     "url": "https://github.com/erobwen/liquefy/issues"
   },
-  "homepage": "https://github.com/erobwen/liquefy/tree/main/cascade.reactive#readme",
+  "homepage": "https://github.com/erobwen/liquefy/tree/main/reactive#readme",
   "devDependencies": {
     "eslint": "^6.8.0",
     "mobx": "^5.15.4",

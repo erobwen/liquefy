@@ -1,12 +1,15 @@
 # Publishes to npm: every package whose version isn't on npm yet (see
-# scripts/publish-new-versions.mjs) - on a pushed version tag, once every
+# scripts/publish-new-versions.mjs) - on a pushed release tag, once every
 # package's tests pass. No token or password: npm trusts this workflow
 # itself (trusted publishing), and records which commit and workflow built
 # each release (provenance).
 #
 # A release: bump the versions of the packages that changed, commit, then
-#   git tag v2.0.0
-#   git push origin main v2.0.0
+#   git tag release-2026-12-07
+#   git push origin main release-2026-12-07
+#
+# A release tag is named by its date, not by a version: each package has a
+# version of its own. (Releases before December 2026 were tagged v*.)
 #
 # Needs, on npmjs.com, each package's Settings > Trusted publishing set to
 # GitHub Actions: user "erobwen", repository "liquefy", workflow "release.yml".
@@ -18,7 +21,7 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["release-*"]
 
 permissions:
   contents: read

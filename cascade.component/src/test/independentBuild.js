@@ -4,7 +4,7 @@ import { RenderContext } from "../RenderContext.js";
 import assert from "assert";
 
 // A component's build repeater is an *independent* repeater (see
-// cascade.reactive's repeat({independent: true}) and Component.js's
+// @liquefy/reactive's repeat({independent: true}) and Component.js's
 // buildOneStep()): its own pipeline at the render's time level,
 // not a child of the render repeater - so render pipeline operations never
 // visit build repeaters. Render and build are parallel pipelines, each

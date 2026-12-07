@@ -11,7 +11,7 @@ import { isObservable } from "./Cascade.js";
  *   }
  *
  * When a component is rebuilt, its new properties are copied onto the
- * established component (cascade.reactive's mergeInto()) - and a property
+ * established component (@liquefy/reactive's mergeInto()) - and a property
  * that is frozen on both sides is compared by content there, not by
  * identity: rebuilt with the same style again, in a new object, it hasn't
  * changed, and nothing that read it reruns. A property that isn't frozen is

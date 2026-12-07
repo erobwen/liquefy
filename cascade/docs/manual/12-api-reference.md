@@ -8,7 +8,7 @@ object, loose children in any order). **Internal** marks something exported
 for other Cascade packages, theme authors or tests - not for application
 code.
 
-## 12.1 @liquefy/cascade.reactive
+## 12.1 @liquefy/reactive
 
 Exports: `getWorld(configuration)` (also the default export). Everything else
 is a member of the world it returns. Applications normally use the

@@ -4,7 +4,7 @@
  * documents/data-model.md; the invariants named here (O1, V9, E1, ...) are its.
  *
  * This code is shared by Deepwell on the server and Fountain's client store.
- * It depends on cascade.reactive, and on neither Aquifer nor a network.
+ * It depends on @liquefy/reactive, and on neither Aquifer nor a network.
  *
  *   const model = createDataModel(world);        // one per Cascade world
  *   class Document extends model.Synchronized { title = "Untitled"; }
@@ -20,7 +20,7 @@ import {
 
 export function createDataModel(world) {
   if (!world || typeof(world.observable) !== "function" || typeof(world.innerMeta) !== "function") {
-    throw new DataModelError("createDataModel() needs a Cascade world, with innerMeta() (cascade.reactive 4.0 or later).");
+    throw new DataModelError("createDataModel() needs a Cascade world, with innerMeta() (@liquefy/reactive 4.0 or later).");
   }
   const { observable, isObservable, innerMeta, untrackedMeta } = world;
   const model = {};
@@ -75,7 +75,7 @@ export function createDataModel(world) {
   /*
    * Checks that layers above add (design section 4): asked before every write to every
    * synchronized object of this data model, after the data model's own check, with the object,
-   * the key, the value, and the operation, as cascade.reactive's innerMeta(object).checkWrite gives
+   * the key, the value, and the operation, as @liquefy/reactive's innerMeta(object).checkWrite gives
    * them. A check refuses a write by throwing.
    */
   const writeChecks = [];

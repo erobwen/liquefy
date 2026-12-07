@@ -216,7 +216,7 @@ describe("DOMElementTarget (real-time DOM renderOnto)", function () {
   });
 
   it("reordering two owned children needs no manual repositioning - a parent that just renders them in the desired order is enough", function () {
-    // Relies on cascade.reactive's own engine-level fix (see
+    // Relies on @liquefy/reactive's own engine-level fix (see
     // structural-order-verifier.js/reconciliation-position-staleness.js,
     // and cascade.js's own attachToCurrentParent()/
     // flagOverlapWithMovedPredecessor()): a repeater found to have moved to
@@ -347,7 +347,7 @@ describe("DOMElementTarget (real-time DOM renderOnto)", function () {
     // invalidate a long-dormant sibling"): does a shared, reactive
     // lastChild cause *unrelated* cells to rerun
     // when a grid resizes, or does the reorder-detection fix (see
-    // cascade.reactive's own attachToCurrentParent()/
+    // @liquefy/reactive's own attachToCurrentParent()/
     // flagOverlapWithMovedPredecessor()) stay properly scoped to just the
     // cells actually affected? Built()-composed and keyed (row/col derives
     // each cell's own key), the idiomatic shape - not hand-cached inside

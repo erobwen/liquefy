@@ -55,7 +55,7 @@ observables, nearly as cheap as plain objects.
 
 | Package | |
 |---|---|
-| [@liquefy/cascade.reactive](cascade.reactive#readme) | Temporal signals - the reactive engine |
+| [@liquefy/reactive](reactive#readme) | Temporal signals - the reactive core, under Deepwell and Fountain too, and usable on its own |
 | [@liquefy/cascade.component](cascade.component#readme) | The component model |
 | [@liquefy/cascade.dom](cascade.DOM#readme) | Rendering in the browser, measurement, animation, routing |
 | [@liquefy/cascade.ui](cascade.ui#readme) | Themed widgets, layout, overlays, color schemes - and the basic theme |
@@ -64,7 +64,7 @@ observables, nearly as cheap as plain objects.
 | [@liquefy/cascade.prerender](cascade.prerender#readme) | Every page of a built app prerendered in a real browser - for search engines, link previews and AI; a Vite plugin and a CLI |
 
 ```console
-npm install @liquefy/cascade.ui @liquefy/cascade.dom @liquefy/cascade.component @liquefy/cascade.reactive
+npm install @liquefy/cascade.ui @liquefy/cascade.dom @liquefy/cascade.component @liquefy/reactive
 ```
 
 And, for documents on paper:
@@ -140,7 +140,7 @@ clients. See [deepwell](deepwell#readme), and
 [the data model](deepwell/documents/data-model.md).
 
 ```console
-npm install @liquefy/deepwell @liquefy/aquifer @liquefy/cascade.reactive
+npm install @liquefy/deepwell @liquefy/aquifer @liquefy/reactive
 ```
 
 ## Fountain
@@ -159,7 +159,7 @@ with batch conversions (`npm run fountain:pictures`). Start with
 [the guide](documents/getting-started.md).
 
 ```console
-npm install @liquefy/fountain @liquefy/deepwell @liquefy/aquifer @liquefy/cascade.reactive
+npm install @liquefy/fountain @liquefy/deepwell @liquefy/aquifer @liquefy/reactive
 ```
 
 ## Development
@@ -178,15 +178,15 @@ npm run build:site        # the whole site, as deployed to GitHub Pages - see .g
 ```
 
 A release: bump the versions of the packages that changed (`npm run release:check`
-lists what would be published), commit, and push a version tag - `git tag v1.0.1`,
-`git push origin main v1.0.1`. GitHub Actions tests and publishes them (see
+lists what would be published), commit, and push a release tag - `git tag release-2026-12-07`,
+`git push origin main release-2026-12-07` (a second release that day: `release-2026-12-07-2`). GitHub Actions tests and publishes them (see
 `.github/workflows/release.yml`).
 
 ## History
 
 Cascade has a predecessor. Its reactive core began as a standalone library,
 `causalityjs`, came here as [causality](causality#readme), and was followed by
-cascade.reactive. On causality stood **Flow**, the framework before Cascade,
+[@liquefy/reactive](reactive#readme) (published as `@liquefy/cascade.reactive` until 4.1.1). On causality stood **Flow**, the framework before Cascade,
 kept here for its history (`flow.*`, and [its demo](https://erobwen.github.io/liquefy/flow/),
 `npm run flow:demo`); it is not developed further. And before this repository
 came the experiments in [reactive-flow](https://github.com/erobwen/reactive-flow).

@@ -49,7 +49,7 @@ const list = synchronized([]);              // an array object
 
 `synchronized(target)` makes a plain object or an array observable. It is the same operation as Cascade's `observable`, under the name that says what it is for at every level of the stack: an object that is kept in step, through repeaters, with whatever depends on it.
 
-**Open.** Whether `synchronized` becomes an alias of `observable` in cascade.reactive itself, or is exported only by Deepwell and Fountain. As an alias, one function serves an object that is shown in a user interface and stored in a database, and both are the same Cascade world.
+**Open.** Whether `synchronized` becomes an alias of `observable` in @liquefy/reactive itself, or is exported only by Deepwell and Fountain. As an alias, one function serves an object that is shown in a user interface and stored in a database, and both are the same Cascade world.
 
 **O1. A synchronized object is an observable of the world it lives in.** On a client, synchronized objects are observables of the same Cascade world as the application's components, so that a component that reads one is updated when it changes. Fields of an object that is not observable are never synchronized.
 *Maintained by:* the object layer, which makes objects only through Cascade, and the write check (V9). *Verified:* tests.
@@ -177,7 +177,7 @@ A map or set held by a synchronized field must not be changed in place. To chang
 A synchronized object is accepted whether it is local or shared. Every synchronized object makes the check on its own fields from the moment it is made, also while it is local, so that when it becomes shared, its fields have already been checked.
 
 The check is made at the moment of writing, on the side that writes, so that the error points at the code that caused it. The server makes the same check on every value it receives, and refuses a transaction that contains a value that fails it.
-*Maintained by:* the object layer, through cascade.reactive's per-object hook `innerMeta(object).checkWrite(key, value, operation)`, which is asked before every write, including deletes and every array method, and refuses by throwing. A delete of an array element is refused, since it would leave a hole (A2). *Verified:* tests, one per refused kind.
+*Maintained by:* the object layer, through @liquefy/reactive's per-object hook `innerMeta(object).checkWrite(key, value, operation)`, which is asked before every write, including deletes and every array method, and refuses by throwing. A delete of an array element is refused, since it would leave a hole (A2). *Verified:* tests, one per refused kind.
 
 Deep checks of frozen values cost time in proportion to their size. A value that has been checked once can be remembered, by identity, in a weak set; since it is frozen, it cannot change afterwards.
 
@@ -333,7 +333,7 @@ This is needed for more than tidiness. Aquifer finds references by looking, at a
 - frozen values by content, deeply, which Cascade does already;
 - dates by time value, maps and sets by their entries in order, binary values byte for byte, also where they occur inside a frozen value, a map, or a set.
 
-The last point is not what Cascade does today: it compares dates, maps, sets, and binary values by identity, also inside frozen values, so that writing an equal date is a change. Comparing them by content is work to be done in cascade.reactive.
+The last point is not what Cascade does today: it compares dates, maps, sets, and binary values by identity, also inside frozen values, so that writing an equal date is a change. Comparing them by content is work to be done in @liquefy/reactive.
 *Maintained by:* the object layer's write handler, through Cascade's comparison. *Verified:* tests.
 
 ---
@@ -354,11 +354,11 @@ The last point is not what Cascade does today: it compares dates, maps, sets, an
 
 | Point | Section |
 |---|---|
-| `synchronized` as an alias of `observable` in cascade.reactive | 2.1 |
+| `synchronized` as an alias of `observable` in @liquefy/reactive | 2.1 |
 | What a local-again object's references to reclaimed objects read as | 2.2 |
 | Support for `bigint` | 3.2 |
 | Stopping in-place changes to held dates, maps, sets, and binary values | 3.5 |
 | Name and rules of the hook after loading | 6 |
 | Declaring fields as not synchronized | 6 |
 | Where in Cascade's reads a reference is resolved | 6 |
-| Comparing dates, maps, sets, and binary values by content in cascade.reactive | 9 |
+| Comparing dates, maps, sets, and binary values by content in @liquefy/reactive | 9 |

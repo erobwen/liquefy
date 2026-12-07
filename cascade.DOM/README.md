@@ -7,7 +7,7 @@ reconciling it separately. A rebuild still touches only the nodes that
 actually changed.
 
 ```console
-npm install @liquefy/cascade.ui @liquefy/cascade.dom @liquefy/cascade.component @liquefy/cascade.reactive
+npm install @liquefy/cascade.ui @liquefy/cascade.dom @liquefy/cascade.component @liquefy/reactive
 ```
 
 ## Hello World

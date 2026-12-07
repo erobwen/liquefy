@@ -4,7 +4,7 @@ Themed widgets, layout, overlays, modals, popovers and color schemes for
 [Cascade](https://github.com/erobwen/liquefy#readme) - and its basic theme.
 
 ```console
-npm install @liquefy/cascade.ui @liquefy/cascade.dom @liquefy/cascade.component @liquefy/cascade.reactive
+npm install @liquefy/cascade.ui @liquefy/cascade.dom @liquefy/cascade.component @liquefy/reactive
 ```
 
 ## Themed widgets

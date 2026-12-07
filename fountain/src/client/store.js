@@ -17,10 +17,10 @@
  *   note.text = "Changed";                       // sent at the end of the transaction
  *   store.world.meta(note, "text").saving;       // 1 until the server confirms it
  *
- * It depends on cascade.reactive and Deepwell's data model only, and runs in a browser.
+ * It depends on @liquefy/reactive and Deepwell's data model only, and runs in a browser.
  */
 
-import { newWorld } from "@liquefy/cascade.reactive";
+import { newWorld } from "@liquefy/reactive";
 import { createDataModel } from "@liquefy/deepwell/dataModel";
 
 const PROTOCOL = 1;

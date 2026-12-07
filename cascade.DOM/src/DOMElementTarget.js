@@ -10,14 +10,14 @@ import { observable, temporal, untrackedMeta, accessInitialValues, withoutRecord
  * created and inserted immediately, in the correct position.
  *
  * "Correct position" comes from `lastChild` - an ordinary observable
- * property, but because cascade.reactive gives every partial its own
+ * property, but because @liquefy/reactive gives every partial its own
  * position in its root repeater's partial chain, each component's *own*
  * read of target.lastChild resolves to whatever the specific component
  * positioned immediately before it (in render order) last wrote there -
  * not whatever the target's "final" value ends up being, and not its own
  * stale value from a previous run either. That's what lets a whole subtree
  * of components append children in turn, each seeing only what came
- * before it - exactly like cascade.reactive/src/test/renderOnto.js's
+ * before it - exactly like reactive/src/test/renderOnto.js's
  * spaceLeft example, just for DOM insertion order instead of a number.
  *
  * (Services - which component an HTML tag or a themed widget turns into -

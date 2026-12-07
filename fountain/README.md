@@ -7,13 +7,13 @@ persistent JavaScript objects as the one model shared by the database, the
 server and every connected client.
 
 ```console
-npm install @liquefy/fountain @liquefy/deepwell @liquefy/aquifer @liquefy/cascade.reactive
+npm install @liquefy/fountain @liquefy/deepwell @liquefy/aquifer @liquefy/reactive
 ```
 
 The one package has both sides: the server, from `@liquefy/fountain` and
 `@liquefy/fountain/websocket`, and the client store, from
 `@liquefy/fountain/client` and `@liquefy/fountain/client/websocket`.
-cascade.reactive is a peer dependency, so that the client's objects share one
+@liquefy/reactive is a peer dependency, so that the client's objects share one
 reactive world with the application's components.
 
 - A central server holds the authoritative object graph. It is built in three
@@ -22,7 +22,7 @@ reactive world with the application's components.
   code loads and writes like any others, and Fountain adds users and clients.
 - Clients subscribe to selections of objects over WebSockets, and receive
   incremental updates as the data changes. On both sides, the reactivity is
-  [cascade.reactive](https://github.com/erobwen/liquefy/tree/main/cascade.reactive#readme)'s.
+  [@liquefy/reactive](https://github.com/erobwen/liquefy/tree/main/reactive#readme)'s.
 - What a client holds is defined by data selectors: functions that select the
   objects that belong together, such as everything in a document. A selection
   follows the graph as it changes.

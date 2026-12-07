@@ -79,7 +79,7 @@ An index is used the same way on objects that are not stored. Nothing in it depe
 *Maintained by:* the data model's write check, asked by the index. *Verified by:* a test with a `keyOf` that writes.
 
 **K3. A key reads stored state only, and what it read is known.** What `keyOf` reads is recorded. The synchronized objects it read a field of, other than the member, are the key's sources (section 7): another object the member refers to, an array or a classless object that is a part of the member, or the index itself. Reading a field of the member that holds a reference is reading the member; reading into what it refers to makes that object a source. A key that read an observable that is not synchronized, or a volatile object, is refused: a write to it could not cause the key to be evaluated again. So is a key that follows a weak reference (`deref()`): its target may be reclaimed, which is no write, and the key would stay filed under what it read before. A key cannot be computed inside `withoutRecording()`, where what it reads cannot be seen; that is refused too.
-*Maintained by:* `evaluate`, from what cascade.reactive's `sourcesOf()` reports. *Verified by:* tests with keys that read a referred object, a part, the index, an observable that is not synchronized, and a volatile object.
+*Maintained by:* `evaluate`, from what @liquefy/reactive's `sourcesOf()` reports. *Verified by:* tests with keys that read a referred object, a part, the index, an observable that is not synchronized, and a volatile object.
 
 **K4. A key is a value of its own.** The key an entry holds is frozen, and shares nothing that can change with the member it was computed from.
 *Maintained by:* `normalizeKey`, which copies dates and arrays and freezes the result.

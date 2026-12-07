@@ -12,8 +12,8 @@ import keyConcepts from "../../../../cascade/images/key-concepts.svg";
 import onelinerAnimation from "../../../../cascade/images/oneliner-animation.png";
 
 // Temporal signals in their smallest form - its printouts as they really
-// are (run it with @liquefy/cascade.reactive).
-const temporalSignalsExample = `import getWorld from "@liquefy/cascade.reactive";
+// are (run it with @liquefy/reactive).
+const temporalSignalsExample = `import getWorld from "@liquefy/reactive";
 const { temporal, ensure } = getWorld({ timeLevels: 3 });
 
 const heading = temporal({ text: "hello world", size: 16 });

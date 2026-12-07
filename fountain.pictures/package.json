@@ -16,7 +16,7 @@
     "@liquefy/aquifer": "^0.1.0",
     "@liquefy/cascade.component": "^4.0.0",
     "@liquefy/cascade.dom": "^4.0.0",
-    "@liquefy/cascade.reactive": "^4.1.0",
+    "@liquefy/reactive": "^4.1.2",
     "@liquefy/cascade.ui": "^4.0.0",
     "@liquefy/deepwell": "^0.1.0",
     "@liquefy/fountain": "^0.1.0"

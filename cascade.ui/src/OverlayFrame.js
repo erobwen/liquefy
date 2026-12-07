@@ -102,7 +102,7 @@ export class OverlayFrame extends Component {
   // never actually reach OverlayFrame's own already-registered dependency
   // on `shownContent`: "time as tree position" means a
   // later-positioned write can never overtake an earlier-positioned
-  // reader, by construction (see cascade.reactive's own
+  // reader, by construction (see @liquefy/reactive's own
   // migrateOvertakenObserversFor) - this is exactly the motivating case
   // flush()/accessInitialValues() were built for (a modal whose frame
   // already rendered needing new content added back into it, in the same

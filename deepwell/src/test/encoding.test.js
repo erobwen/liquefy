@@ -1,5 +1,5 @@
 import assert from "assert";
-import getWorld from "@liquefy/cascade.reactive";
+import getWorld from "@liquefy/reactive";
 import { strongReferences } from "@liquefy/aquifer";
 import { createDataModel, DataModelError } from "../index.js";
 

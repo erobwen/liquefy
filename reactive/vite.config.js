@@ -10,7 +10,7 @@ export default defineConfig({
     rollupOptions: { output: { exports: "named" } },
     lib: {
       entry: resolve(__dirname, 'src/cascade.js'),
-      name: "@liquefy/cascade.reactive"
+      name: "@liquefy/reactive"
     },
   }
 })

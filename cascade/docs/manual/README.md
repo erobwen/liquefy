@@ -6,13 +6,13 @@ the four core packages:
 
 | Package | What it is |
 |---|---|
-| `@liquefy/cascade.reactive` | Temporal signals: observables, repeaters, pipelines, retraction |
+| `@liquefy/reactive` | Temporal signals: observables, repeaters, pipelines, retraction |
 | `@liquefy/cascade.component` | Components: build(), state, properties, keys, context, services |
 | `@liquefy/cascade.dom` | Rendering onto the real DOM, HTML tag functions, measurement, animation, portals, routing |
 | `@liquefy/cascade.ui` | Themed widgets, layout, overlays, modals, drawers, popovers, color schemes |
 
 ```console
-npm install @liquefy/cascade.ui @liquefy/cascade.dom @liquefy/cascade.component @liquefy/cascade.reactive
+npm install @liquefy/cascade.ui @liquefy/cascade.dom @liquefy/cascade.component @liquefy/reactive
 ```
 
 Contents:

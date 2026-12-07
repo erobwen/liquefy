@@ -98,7 +98,7 @@ describe("themed widgets", function () {
     // everything it built) retracted, and an element it had built was
     // rendered before the build reran, reading its own tagName back as
     // undefined. A component's build repeater is now only ever run when its
-    // render repeater pulls it (see Component.js / cascade.reactive's
+    // render repeater pulls it (see Component.js / @liquefy/reactive's
     // scheduleThroughPuller()), so it's always rebuilt first.
     class NamedThemeServiceLocator extends ObservableCompoundServiceLocator {
       constructor() {

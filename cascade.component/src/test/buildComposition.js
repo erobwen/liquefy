@@ -4,9 +4,9 @@ import assert from "assert";
 
 // Same toolbar/main-frame shape as toolbarMainFrame.js, but MainFrame
 // composes its children via build() (keyed) instead of hardcoding them as
-// fields - proving cascade.reactive's own buildId reconciliation
+// fields - proving @liquefy/reactive's own buildId reconciliation
 // (observable(target, buildId), already exercised by
-// cascade.reactive/src/test/rebuild.js) correctly discards each freshly
+// reactive/src/test/rebuild.js) correctly discards each freshly
 // constructed child in favor of the established one from the previous
 // build, merging in whatever changed.
 describe("build()-based composition with key reconciliation", function () {

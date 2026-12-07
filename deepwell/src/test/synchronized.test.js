@@ -1,5 +1,5 @@
 import assert from "assert";
-import getWorld from "@liquefy/cascade.reactive";
+import getWorld from "@liquefy/reactive";
 import { createDataModel, DataModelError } from "../index.js";
 
 const world = getWorld({ name: "deepwell test: synchronized" });

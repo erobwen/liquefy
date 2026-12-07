@@ -338,7 +338,7 @@ what is underneath. Inside the subtree nothing reruns (see 11.16 (d)).
 ## 11.16 Behaviour guarantees (fixed framework bugs)
 
 These used to be bugs and are now fixed in cascade.component's `renderOnto()`
-and `onDispose()`, and cascade.reactive's `refresh()`, `dispose()` and
+and `onDispose()`, and @liquefy/reactive's `refresh()`, `dispose()` and
 `retractRepeater()`. You can rely on them - and needn't work around them:
 
 - **(a) Pending relinked children render in tree order.** A child that is

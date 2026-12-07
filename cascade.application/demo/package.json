@@ -21,7 +21,7 @@
   },
   "homepage": "https://github.com/erobwen/liquefy#readme",
   "dependencies": {
-    "@liquefy/cascade.reactive": "^4.0.0",
+    "@liquefy/reactive": "^4.1.2",
     "@liquefy/cascade.component": "^4.0.0",
     "@liquefy/cascade.dom": "^4.0.0",
     "@liquefy/cascade.print": "^4.0.0",

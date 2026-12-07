@@ -5,7 +5,7 @@ import { Component, aggregateToString } from "@liquefy/cascade.component";
  * exactly one real DOM element, reused (not recreated) across reruns.
  *
  * A rerun's own reactive reads/writes get reconciled automatically by
- * cascade.reactive's timelines, but a real DOM element is a side effect
+ * @liquefy/reactive's timelines, but a real DOM element is a side effect
  * the reactive system knows nothing about. Recreating it on every rerun
  * would be both wasteful and actively wrong for a component with
  * children: if this component's own wrapping element got swapped out
@@ -72,7 +72,7 @@ export class DOMNodeComponent extends Component {
   // Default: ensure the node, then put it at the current position in
   // `target` (a DOMElementTarget) - on every
   // render, not just when it's new. A reused node still needs its position
-  // reconfirmed even though nothing here moves it: cascade.reactive retracts
+  // reconfirmed even though nothing here moves it: @liquefy/reactive retracts
   // a repeater's prior writings - including ones made onto a foreign, shared
   // object like DOMElementTarget's lastChild - the moment that repeater is
   // invalidated for a rerun. If this component reruns for a reason

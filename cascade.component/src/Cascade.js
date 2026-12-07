@@ -1,7 +1,7 @@
-import getWorld from "@liquefy/cascade.reactive";
+import getWorld from "@liquefy/reactive";
 
 /**
- * World (from cascade.reactive)
+ * World (from @liquefy/reactive)
  */
 export const world = getWorld({
   name: "cascade.component",
@@ -16,7 +16,7 @@ export const {
   deeplyObservable,
   isObservable,
   isTemporal,
-  // ensure() is repeat() - the name to use (see cascade.reactive).
+  // ensure() is repeat() - the name to use (see @liquefy/reactive).
   ensure,
   repeat,
   linkRepeater,

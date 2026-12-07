@@ -6,7 +6,7 @@
   "author": "Robert Renbris",
   "license": "ISC",
   "workspaces": [
-    "cascade.reactive",
+    "reactive",
     "cascade.component",
     "cascade.DOM",
     "cascade.print",
@@ -34,7 +34,7 @@
   "scripts": {
     "start": "node scripts/serve-site.mjs",
     "test": "npm test --workspaces --if-present",
-    "build": "npm run build -w @liquefy/causality -w @liquefy/cascade.reactive",
+    "build": "npm run build -w @liquefy/causality -w @liquefy/reactive",
     "demo": "npm start -w @liquefy/cascade-demo",
     "build:demo": "npm run build -w @liquefy/cascade-demo",
     "flow:demo": "npm start -w @liquefy/flow-demo",

@@ -29,7 +29,7 @@ temporal: that is how each component finds where the one before it left
 off.
 
 ```js
-import getWorld from "@liquefy/cascade.reactive";
+import getWorld from "@liquefy/reactive";
 const { temporal, ensure } = getWorld({ name: "example" });
 
 const layout = temporal({ width: 1000 });
@@ -49,7 +49,7 @@ layout.width = 1200;
 console.log(layout.width); // 1000 - read from outside: after the whole pipeline
 ```
 
-(This example makes a world of its own, to show cascade.reactive alone. In an
+(This example makes a world of its own, to show @liquefy/reactive alone. In an
 app, import `observable`, `temporal` and the rest from `@liquefy/cascade.component`, so
 your models live in the same world as your components - see
 [9.1](09-reactivity.md#91-worlds).)

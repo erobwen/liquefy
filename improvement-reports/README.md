@@ -12,7 +12,7 @@ the tests that would show it done. All references are to liquefy at `9da2c93` (2
 | [Workers that die, and jobs that hang](workers-that-die.md) | Fountain: `fork`, jobs | 4 (conversions), 5 (batch) | open |
 | [Login through another system, and HTTP requests](login-and-http.md) | Fountain: sessions, tokens | 2 (local user), 7 (shared servers) | open |
 | [Objects that own folders: a conversion tree](owned-folders.md) | Deepwell: `files`; Aquifer: GC | 3 (the store) | open |
-| [One server per database](one-server-per-database.md) | Aquifer / Deepwell: `open` | 1 (where the database lives) | open |
+| [One server per database](one-server-per-database.md) | Aquifer / Deepwell: `open` | 1 (where the database lives) | in liquefy: Aquifer 0.2.0, not yet released |
 | [Upgrading a vendored Cascade 3 to 4](cascade-4-upgrade.md) | Cascade packages | 0 (done here) | in liquefy: cascade.component 4.1.0, not yet released |
 
 Status values: **open** (written, not yet taken up in liquefy), **in liquefy** (being worked on there), **done**

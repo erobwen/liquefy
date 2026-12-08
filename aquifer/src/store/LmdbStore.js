@@ -14,6 +14,10 @@
  * It is not exported from the package's index, which must also load in a browser: import it
  * from "@liquefy/aquifer/lmdb".
  *
+ * One server process opens a database at a time (lock.js). Opening one that another running
+ * process has open throws a StoreLockError naming it: its host, its process id and since when.
+ * So does opening one on a network filesystem, unless { networkDisk: true } is given.
+ *
  * One difference from MemoryStore: a read of the store itself during a transaction sees that
  * transaction's writes, since LMDB has a single write transaction. Nothing in the database
  * depends on the difference.
@@ -22,6 +26,9 @@
 import { open } from "lmdb";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { lockDatabase, refuseNetworkFilesystem } from "./lock.js";
+
+export { StoreLockError, LOCK_FILE, networkFilesystem } from "./lock.js";
 
 /** The end of the key range of a prefix: keys are ASCII, so this sorts after all of them. */
 const END = "￿";
@@ -30,13 +37,26 @@ export class LmdbStore {
   /**
    * @param path     directory of the database files (created if missing)
    * @param options  passed to lmdb's open(); for example { noSync: true } trades durability of
-   *                 the last transactions for speed, as tests do
+   *                 the last transactions for speed, as tests do. And Aquifer's own:
+   *                 - networkDisk: true opens a database on a network filesystem, which is
+   *                   otherwise refused
+   *                 - warn(message) is told when a lock left by a process that is gone is taken
+   *                   over (console.warn)
+   *                 - networkFilesystem(path), the check for a network filesystem, for tests
    */
-  constructor(path, options = {}) {
+  constructor(path, { networkDisk = false, warn = console.warn, networkFilesystem, ...options } = {}) {
+    mkdirSync(path, { recursive: true });
+    if (!networkDisk) refuseNetworkFilesystem(path, networkFilesystem);
+    this.unlock = lockDatabase(path, { warn });
     // Shared structures: the shape of a record is stored once, not with every value, which makes
     // reading a record about four times faster (measured 2026-12-01: 0.6 µs against 2.2). Values
     // written without it are still read.
-    this.db = open({ path, sharedStructuresKey: Symbol.for("structures"), ...options });
+    try {
+      this.db = open({ path, sharedStructuresKey: Symbol.for("structures"), ...options });
+    } catch (error) {
+      this.unlock();
+      throw error;
+    }
     this.batchTransaction = null; // the write transaction that batch() shares, while one runs
     this.batchFailed = false; // a transaction in the batch threw: the batch is aborted
     this.batchIsAtomic = true; // see batch()
@@ -209,8 +229,15 @@ export class LmdbStore {
     }
   }
 
+  /**
+   * Closes the database, and gives up its lock at once: the store writes only in transactions
+   * that are committed when they return, so nothing of it is left to write, and the same process
+   * may open the database again right away.
+   */
   close() {
-    return this.db.close();
+    const closed = this.db.close();
+    this.unlock();
+    return closed;
   }
 }
 

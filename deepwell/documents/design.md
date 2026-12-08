@@ -229,6 +229,8 @@ Writing a transaction means, in one Aquifer transaction:
 
 From Aquifer, Deepwell takes the commit number, and what the collector did: the objects it reclaimed.
 
+**The only writer.** A database is opened by one process at a time, and Deepwell relies on it: the objects it has loaded are the database's state, with nothing to tell it that another process wrote, and Aquifer's pins end when the database is opened again. `LmdbStore` makes it so: a second process opening the database is refused, and so is a database on a network filesystem ([Aquifer's README](../../aquifer/README.md), "One server process to a database"). The files the application owns (section 9.5) are not the database, and may be elsewhere, on a share too.
+
 **Checks before writes.** A layer above can ask to see each write before it is applied, and refuse it. Fountain uses this for authorization and for gated writes, which must be judged against the state before the write ([protocol](../../fountain/documents/protocol.md) section 7.3). A write that is refused before it is applied leaves nothing to undo.
 
 **Failing after the fact.** If the Aquifer transaction itself fails, nothing is written, and the objects in memory are returned to their state before the transaction, from the old values that Cascade's events carry. This should be rare: values are checked when they are written, and refusals are made before applying.

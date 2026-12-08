@@ -82,6 +82,8 @@ The server opens the same database again, and the tabs reconnect by themselves, 
 - **Changing what an index is keyed by** does not rebuild it. Call its `rebuild()`, or start over.
 - **Starting over** is removing the `data` directory. Early on, it is the quickest way past any change of the model.
 
+**One server to a database.** Starting a second server on the same `data` directory fails, saying which process has it: stop that one first. A server that was killed leaves its lock behind, and the next start takes it over with a warning. The database must be on a local disk, not a network share ([Aquifer](../aquifer/README.md), "One server process to a database").
+
 When the data must be kept, a class has a version and migrations from the versions before it, applied to each object as it is loaded ([the data model](../deepwell/documents/data-model.md)). A deploy that changes the classes reaches the browsers that run the old code by telling them to reload ([code versions](../fountain/documents/code-versions.md)).
 
 **Tests** are mocha, run against a server in the same process. The demo's tests render its page into jsdom against a running server:

@@ -1,6 +1,6 @@
 {
   "name": "@liquefy/fountain",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Users, sessions and clients on top of Deepwell: the server for full stack reactivity.",
   "keywords": [
     "full stack reactivity",
@@ -43,7 +43,7 @@
   },
   "homepage": "https://github.com/erobwen/liquefy/tree/main/fountain#readme",
   "dependencies": {
-    "@liquefy/aquifer": "^0.1.0",
+    "@liquefy/aquifer": "^0.2.0",
     "@liquefy/deepwell": "^0.1.0",
     "ws": "^8.21.3"
   },

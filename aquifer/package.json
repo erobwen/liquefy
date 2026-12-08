@@ -1,6 +1,6 @@
 {
   "name": "@liquefy/aquifer",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Prototype of a persistent JavaScript object store with change-driven garbage collection.",
   "keywords": [
     "database",

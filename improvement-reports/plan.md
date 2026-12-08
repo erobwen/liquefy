@@ -27,6 +27,11 @@ Release: cascade.component 4.1.0 (a new check), and the others only if their REA
 
 ## Step 2. One server per database (phase 1)
 
+**Done** in Aquifer 0.2.0, not yet released, with Deepwell and Fountain 0.1.4, which take it. Checked with the
+picture library: a second server on the same data directory refuses, naming the first; after the first is killed, the
+next start takes the lock over with a warning. Not covered: macOS (nothing is refused there), and a Windows mapped
+drive, which is detected by `fsutil` but could not be tried here.
+
 In Aquifer's `LmdbStore`, so that every layer above it is covered:
 
 1. **A lock on open.** A lock file beside the database, `server.lock`, with host, pid and start time. It is made

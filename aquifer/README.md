@@ -32,6 +32,39 @@ Stores: `MemoryStore`, and `LmdbStore` on [LMDB](https://github.com/kriszyp/lmdb
 `MemoryStore` comes from `@liquefy/aquifer`, which also loads in a browser;
 `LmdbStore` from `@liquefy/aquifer/lmdb`.
 
+## One server process to a database
+
+A database is opened by one process at a time. Any number of users and tabs
+connect to that one server; a second *server* opening the same database is
+refused. Everything above the store assumes it is the only writer: Aquifer
+resets its pins on open, Deepwell keeps the objects it has loaded in memory,
+and Fountain its sessions.
+
+- **A lock.** `LmdbStore` takes a lock as it opens: a file, `server.lock`,
+  beside the database files, with the host, the process id and when it was
+  taken. A second open, by another process or the same one, throws a
+  `StoreLockError` that names them: "The database in data/db is open by the
+  server on host build-7 (pid 4120) since 2026-12-08T10:42:00.000Z". The
+  lock is given up on `close()`, and when the process exits normally.
+- **A process that was killed** leaves its lock behind. The next open on the
+  same host finds that process gone, takes the lock over, and warns. A lock
+  from another host is never taken over, since whether that server is gone
+  cannot be told from here: the error says which file to delete once it is
+  known to be.
+- **Network filesystems are refused.** LMDB's locking is not reliable on NFS,
+  SMB or CIFS, or on WSL's drives of Windows (`/mnt/c`, 9p), and neither is
+  the lock file. Opening a database on one throws, unless
+  `new LmdbStore(path, { networkDisk: true })`. It is told on Linux, by the
+  filesystem's type, and on Windows, for a UNC path (`\\server\share`) or a
+  drive Windows calls a network drive. On other systems nothing is refused.
+  The files an application owns (Deepwell's file root) may still be on a
+  share: only the database must be local.
+
+For many machines, run one server and let the others connect to it: as
+clients, or as [worker clients](https://github.com/erobwen/liquefy/blob/main/fountain/documents/workers.md),
+which may run elsewhere. Several servers on one database are the
+[whitepaper's](https://github.com/erobwen/liquefy/blob/main/fountain/whitepaper.md) later design (8.7), not built.
+
 A `tombstone(id, fields)` hook is asked as each record is reclaimed, and what it
 returns is kept, in the same transaction, until it is cleared: how the layer
 above releases what an object stood for outside the database, such as a file.

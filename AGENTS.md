@@ -57,7 +57,8 @@ node --watch server.js
    it freezes the server, leaks files, or shows users stale or missing state.
 3. The README of the example you copied, its "How it is made" section, and then its source:
    `shared/classes.js` (the model), `server.js` (the session, selectors, jobs), `src/state.js`
-   (the client store and subscriptions), `src/loading.js` (the loading wrapper).
+   (the client store and subscriptions), `src/loading.js` (the loading wrapper, in the picture
+   library).
 4. As reference, when you need it:
 
 | For | Read |
@@ -82,7 +83,7 @@ node --watch server.js
 ```javascript
 // Server
 import { LmdbStore } from "@liquefy/aquifer/lmdb";
-import { open, Synchronized, synchronized, Index } from "@liquefy/deepwell";
+import { open, registerClasses, Synchronized, synchronized, Index } from "@liquefy/deepwell";
 import { fileRoot } from "@liquefy/deepwell/files";
 import { createFountain, Session, Job, runProcess, RemoteError } from "@liquefy/fountain";
 import { serveWebSockets } from "@liquefy/fountain/websocket";
@@ -91,7 +92,7 @@ import { sessionCookie, authenticate } from "@liquefy/fountain/http";
 // Browser
 import { createClientStore } from "@liquefy/fountain/client";
 import { connectWebSocket } from "@liquefy/fountain/client/websocket";
-import { Component } from "@liquefy/cascade.component";
+import { Component, meta } from "@liquefy/cascade.component";
 
 // A worker process started by a job
 import { connectParent } from "@liquefy/fountain/client/parent";

@@ -102,13 +102,10 @@ What each session adds is its memberships, its delivery, and its filter where `c
 
 `applyDelivery(copy, delivery)` is how a client applies one.
 
+A delivery also has `memberships`: for each object whose subscriptions changed, the numbers of those that hold it ([selections](selections.md), section 4). The protocol sends deliveries ([the protocol](protocol.md), section 8), leaving out of a client's own commit the fields it wrote (C2); and a client that reconnects, stating the commit it last saw and what it holds, is sent what it lacks, by Aquifer's `db.lastChanged` (section 11).
+
 ---
 
 # 5. Not done
 
-- **Sending.** Deliveries are kept until taken, and given to listeners; the protocol sends them.
-- **Reconnection** (whitepaper section 8.14): a client that states the commit it last saw and what it holds is sent what it lacks. Aquifer keeps the commit that last changed each record (`db.lastChanged`), which this needs.
-- **A client's own writes:** a delivery sends back to the client what it wrote itself. Whether it is told only that they were confirmed is the protocol's to decide (whitepaper section 3.9).
-- **Gated subscriptions** (whitepaper section 3.10).
-- **Telling a client which of its subscriptions an object belongs to** (whitepaper section 3.7, "Overlapping subscriptions"), and subscription counts.
 - **Observers that survive a restart.** An observer is in memory; what must survive a restart is a persistent repeater (Deepwell's indexes).

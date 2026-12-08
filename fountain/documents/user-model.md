@@ -150,9 +150,9 @@ fountain.call(session, "createDocument", ["Notes"]);
 
 **M5. A grant lasts as long as the sign-in.** `session.grant(object)` lets the session read an object whatever its `canRead` says of the user. It ends with the sign-in (N4).
 
-**M6. What a method returns, a client knows of.** A reference that a remote method returns is a root that the session's clients may subscribe from (whitepaper section 4.5), for as long as the session lives: it gives an identity, not access. After a restart, the session is made anew, and an application sets the fields that refer to its user's roots in `session.signedIn()`, which is called each time the session is bound to a user.
+**M6. What a method returns, a client knows of.** A reference that a remote method returns is a root that the session's clients may subscribe from (whitepaper section 4.5), for as long as the sign-in lasts (N4): it gives an identity, not access. After a restart, the session is made anew, and an application sets the fields that refer to its user's roots in `session.signedIn()`, which is called each time the session is bound to a user.
 
-Arguments and results are not yet checked to be data that can be sent; that belongs with the protocol.
+The protocol checks that a client's arguments and results are data that can be sent: a call whose arguments it cannot read, or whose result it cannot send, such as an object that is not stored, fails ([the protocol](protocol.md), section 9).
 
 ---
 
@@ -215,7 +215,7 @@ The authorization methods are asked against the state before the write. They are
 
 # 8. Subscriptions
 
-A subscription is what makes a session hold objects. Selections per session, with their counts and their delivery to clients, are steps of their own in the roadmap; what is here is what authorization needs of them.
+A subscription is what makes a session hold objects. Selections per session, with their counts and their delivery to clients, are steps of their own in the roadmap ([selections](selections.md), [observation](observation.md) and [the protocol](protocol.md)); what is here is what authorization needs of them.
 
 ```javascript
 const subscription = fountain.subscribe(session, document, "document");   // a selector registered by name: see selections.md
@@ -243,8 +243,6 @@ What is written in a transaction is counted once it is stored, so a client's tra
 
 # 9. Not done
 
-- **The protocol:** connections, messages, sending a session and its selections to its clients, and checking that arguments and results are data.
-- **Selections per session as the roadmap means them:** named selectors, subscription counts, and telling a client to drop what it no longer may read.
 - **Limits** on sign-in attempts and on calls (whitepaper section 8.12).
 - **Admitting on password sign-ins and on resuming.** `admit` is asked at sign-ins through a service only.
 - **Reporting an authorization method that reads outside the client's selection**, which is the client's side.

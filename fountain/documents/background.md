@@ -34,7 +34,7 @@ Nothing runs until `startWork` is called. A server without it stores and serves 
 **B5. It ends with the Fountain.** `fountain.close()` stops the loop. Releases that are under way finish; no new ones are started.
 *Verified by:* a test.
 
-**B6. Old applied transactions are forgotten in the turns.** Each turn also forgets up to 256 records of applied transactions older than they are kept for, and what is remembered of clients quiet for longer (protocol section 10, O2 and O3). Without `startWork` they are forgotten only when their clients say they have the answers.
+**B6. Old applied transactions are forgotten in the turns.** Each turn also forgets up to 256 records of applied transactions older than they are kept for, and what is remembered of clients quiet for longer (protocol section 10, O2 and O3). Without `startWork` they are forgotten only when their clients say they have the answers. Expired tokens are swept in the turns too, up to 256 a turn ([the user model](user-model.md) A6).
 *Verified by:* a test in `transactions.test.js`.
 
 ---

@@ -1,6 +1,6 @@
 # Fountain
 
-*In progress - the user model is implemented: users, the super user, sessions, signing in with a password or through an external login service, the session's remote methods, and authorization through `canRead` and `canWrite`; observation: change sets, observers, and what each session is to be sent after each commit; selections: named selectors, parts that come along, which subscriptions hold what, and incremental selections tested against whole ones; and the protocol: connections, subscriptions, changes, calls, reconnecting, and writes from clients, all or nothing, applied once; the client store, which does the client's side in a Cascade world; presence: cursors and the like, shared with whoever holds what they are at, and gone with their connection; code versions: clients of old code are told to reload, and keep their subscriptions and unconfirmed writes across it; and a WebSocket transport, which connects again when the connection is lost.*
+*In progress - the user model is implemented: users, the super user, sessions, signing in with a password or through an external login service, the session's remote methods, and authorization through `canRead` and `canWrite`; observation: change sets, observers, and what each session is to be sent after each commit; selections: named selectors, parts that come along, which subscriptions hold what, and incremental selections tested against whole ones; and the protocol: connections, subscriptions, changes, calls, reconnecting, and writes from clients, all or nothing, applied once; the client store, which does the client's side in a Cascade world; presence: cursors and the like, shared with whoever holds what they are at, and gone with their connection; code versions: clients of old code are told to reload, and keep their subscriptions and unconfirmed writes across it; queries: live answers that page through an index; jobs: work that takes time, done outside every transaction, with external programs; worker clients: jobs done by another process speaking the protocol; background work: collecting, deleting files, and forgetting old records, in turns; and a WebSocket transport, which connects again when the connection is lost.*
 
 Fountain is the server Liquefy is heading toward: full stack reactivity, with
 persistent JavaScript objects as the one model shared by the database, the
@@ -171,8 +171,8 @@ Fountain 0.2 takes Aquifer 0.2 and Deepwell 0.2: see their READMEs.
 - **Jobs.** A job found running at more than `bootRestarts` starts (3) of a server that did not
   close is failed: it may be what stopped the server. A server that closes queues its running
   jobs itself.
-- **Sessions.** Connections that come with the same token share one session: signing out in one
-  tab ends the sign-in in every tab. A worker's token is kept in memory only.
+- **A worker's token is kept in the server's memory only**, never stored: a worker cannot sign
+  in again after the server has restarted (workers.md W4).
 - `fountain.call(session, "signInWith", ...)` with a login service that answers later fails,
   saying so: server code uses `await fountain.callAsync(...)`.
 

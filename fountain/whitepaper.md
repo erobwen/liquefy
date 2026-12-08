@@ -1,7 +1,7 @@
 # A Reactive Distributed Object Database
 ## Fountain: architecture, synchronization, and security
 
-**Status:** A design, most of which is built. All three layers exist: Aquifer (records and garbage collection), Deepwell (persistent objects, indexes) and Fountain (users, clients, the protocol, queries, worker clients), with two applications on them. Decisions are listed in section 1.3 and what is open in section 8; section 10 says what is built, what is described here and not built, and what is built and described elsewhere. Reviewed against the code 2026-12-05.  
+**Status:** A design, most of which is built. All three layers exist: Aquifer (records and garbage collection), Deepwell (persistent objects, indexes) and Fountain (users, clients, the protocol, queries, worker clients), with two applications on them. Decisions are listed in section 1.3 and what is open in section 8; section 10 says what is built, what is described here and not built, and what is built and described elsewhere. Reviewed against the code 2026-12-05, and its status notes 2026-12-08.  
 **Date:** November 2026, revised December 2026
 
 ---
@@ -401,7 +401,7 @@ The data model itself, which is the encoding of values, the registry of classes,
 
 **What each layer asks of the one below**
 
-Deepwell asks of Aquifer: volatile roots, so that a loaded object is not collected while it is held; the set of changes of each transaction, with a commit number, from which everything reactive is triggered; notification of what was reclaimed, once the step that reclaimed it has committed, so that what is in memory forgets it, and inside that step a record of what a reclaimed object owned outside the store (section 8.19); and the commit that last changed each record (section 7). A notification inside the reclaiming transaction, from which an index could take a member out as it is reclaimed, is not built: an index holds its members (section 5.4).
+Deepwell asks of Aquifer: volatile roots, so that a loaded object is not collected while it is held; the set of changes of each transaction, with a commit number, from which everything reactive is triggered; notification of what was reclaimed, once the step that reclaimed it has committed, so that what is in memory forgets it, and inside that step a record of what a reclaimed object owned outside the store (section 8.19); and the commit that last changed each record (section 7). Inside the reclaiming transaction, the same hook keeps where a member of a secondary index was filed, and Deepwell takes it out of the index right after, with the index's own code (section 5.4).
 
 **The main loop**
 
@@ -1435,7 +1435,7 @@ Of the options above, the lock and the list of words are the natural start, beca
 
 ## 8.5 Metadata
 
-*Status: answered in practice. Every object the client store names has its `sync` metadata; property metadata exists only while a write to the property is pending or an error stands on it.*
+*Status: answered in practice. Every object the client store names has its `sync` metadata; property metadata exists only while a write to the property is pending, an error stands on it, or it is out of sync.*
 
 Which metadata fields should be standard, defined by Cascade or by the synchronization layer, and which should be left to applications?
 
@@ -1443,7 +1443,7 @@ Should property metadata be kept for every property of every object, or only for
 
 ## 8.6 Code versions
 
-*Status: proposed.*
+*Status: built, as proposed ([code versions](documents/code-versions.md)).*
 
 The architecture relies on running the same code on the server and on clients: the same classes, with the same authorization methods.
 
@@ -1518,7 +1518,7 @@ Two things are not. Undoing a removal brings an object back that may have been r
 
 ## 8.12 Limits and abuse
 
-*Status: open.*
+*Status: open. Built: at most `maxSubscriptions` subscriptions for a connection, a thousand by default, and limits on the size of a message and on what a socket leaves unread ([the WebSocket transport](documents/websocket.md) WS1).*
 
 A client can subscribe to large selections, write at a high rate, or create many objects that are collected again. Per user limits are needed on subscription size, write rate, and the number of unconfirmed operations, and the server must be able to end a session that exceeds them.
 
@@ -1538,7 +1538,7 @@ The security condition is the one that sharing selections could not meet in gene
 
 ## 8.14 Reconnecting, and applying a transaction once
 
-*Status: decided; specified in the protocol, and built. The record that a transaction was applied is stored in the transaction itself. Open: for how long the records are kept; nothing removes them yet.*
+*Status: decided; specified in the protocol, and built. The record that a transaction was applied is stored in the transaction itself. How long the records are kept is decided, 2026-12-07: until the client says it has their answers, or thirty days, and a transaction whose record is forgotten is not applied again (protocol O2, O3).*
 
 **Once only.** If a connection is lost after a client has sent a transaction and before the confirmation has arrived, the client cannot know whether the server applied it. Sending it again would apply it twice, which for an insertion into a list is a visible error. Each client transaction therefore carries an identity, and the server remembers, for a while, which it has applied, and answers a repeated one with the confirmation it gave the first time.
 
@@ -1564,7 +1564,7 @@ Overwriting erases the data from the database as applications see it. The bytes 
 
 ## 8.16 Errors in application code on the server
 
-*Status: open in part. Built: an authorization method that throws refuses the write, and a session method that throws writes nothing and answers that the call failed. Not built: the list of members whose key threw; such a key fails the transaction or the background step.*
+*Status: open in part. Built: an authorization method that throws refuses the write, and a session method that throws writes nothing and answers that the call failed, and what the server's own code threw is given to `createFountain({ onError })`. Not built: the list of members whose key threw; such a key fails the transaction or the background step.*
 
 An authorization method that throws refuses the write. That much is clear.
 
@@ -1616,7 +1616,7 @@ Whether it is needed, and at what size, is to be measured with the test bench of
 
 ## 8.19 External resources: files and folders outside the store
 
-*Status: proposed; the core is built.* Directories owned by objects, deleted in the background as the collector reclaims them, with a record of what is left to delete that survives a crash, are implemented: in [Deepwell's design](../deepwell/documents/design.md), section 9.5, and [background work](documents/background.md). Programs outside the server are run as [jobs](documents/jobs.md). Files, the sweep for directories without an owner, and workers in other processes are not built.
+*Status: proposed; the core is built.* Directories owned by objects, deleted in the background as the collector reclaims them, with a record of what is left to delete that survives a crash, are implemented: in [Deepwell's design](../deepwell/documents/design.md), section 9.5, and [background work](documents/background.md). Programs outside the server are run as [jobs](documents/jobs.md), and workers in other processes as [worker clients](documents/workers.md) (section 8.21). The sweep for what lies under the root that nothing owns is built (`files.sweep`). Proxies for single files are not built.
 
 Some data cannot live in the object store. A tool that converts thousands of pictures between formats keeps each picture's working files in a folder, and each conversion's output in files, because the programs that do the work, written in other languages and run as separate processes, need real paths. A blob (section 8.17) whose content is kept in a file is the same case.
 
@@ -1700,7 +1700,7 @@ Message passing between processes is the usual way to parallelism in JavaScript.
 
 **One protocol, three places.** The same worker code can run in a child process (the IPC channel), in a worker thread (a `MessagePort`, which starts faster and copies with structured clone instead of JSON), or on another machine (a WebSocket). On another machine, a worker spreads the computing over machines, though not the database: every write still goes to the one server (section 8.7). The name could be *worker client* for all three, and *child process client* for the first.
 
-**Relation to jobs.** A job runs its handler on the server's thread and starts external programs from there (jobs.md). A worker client is a job whose work is done by another process speaking the protocol, which jobs.md lists as not done: the job starts the worker, tells it what to do, follows its progress in what it writes, and ends it if the job is cancelled.
+**Relation to jobs.** A job runs its handler on the server's thread and starts external programs from there (jobs.md). A worker client is a job whose work is done by another process speaking the protocol, built as `fork` in a job's handler (jobs.md): the job starts the worker, tells it what to do, follows its progress in what it writes, and ends it if the job is cancelled.
 
 **What it would take.** Almost nothing in the protocol, which has every message a worker needs. Wanted:
 
@@ -1843,12 +1843,12 @@ Test every index against one rebuilt from nothing.
 
 - Shared publications for large readerships (section 8.13).
 - Scaling beyond one server (section 8.7).
-- External resources: proxies for files and folders, deleted as the collector reclaims them (section 8.19). Directories owned by objects are built; the rest of that section is not.
+- External resources: proxies for files and folders, deleted as the collector reclaims them (section 8.19). Directories owned by objects, and the sweep, are built; proxies for single files are not.
 - Worker clients: a child process, worker thread or other machine that connects as a client of the protocol, to work in parallel with the server on shared objects (section 8.21). Child processes and worker threads are built, and jobs that start them: specified in [worker clients](documents/workers.md).
 
 ## What is described here and not built
 
-Found by reading the paper against the code, 2026-12-05. Each is still intended unless its section says otherwise.
+Found by reading the paper against the code, 2026-12-05, and checked again 2026-12-08. Each is still intended unless its section says otherwise.
 
 - **Detection of stale writes where synchronization is not gated** (sections 8.9 and 3.11): a write over a value its writer had not seen is applied without a mark. A gated subscription refuses it (section 3.10).
 - **The read-write lock** (section 3.12), and of gated synchronization what its status line lists.
@@ -1858,7 +1858,7 @@ Found by reading the paper against the code, 2026-12-05. Each is still intended 
 - **Selectors as functions in Fountain** (sections 3.4 and 3.5): a selector registered for clients is a table of rules by class name. Deepwell's `load` takes a function.
 - **Volatile observers inside the transaction** (section 3.6): selections and queries are brought up to date inside it; `observe` and everything that makes deliveries run after the commit.
 - **Persistent repeaters as a construct of their own** (section 5.3): the one that exists is the key of an index, kept in the member's record and in the index, not an object.
-- **Indexes that hold their members weakly** (sections 5.4 and 7), member sets that follow a selection, lazy indexes, a rebuild when an index's class changes, and coarse dependency records (sections 5.2, 5.7 and 8.6).
+- **Member sets that follow a selection**, lazy indexes, a rebuild when an index's class changes, and coarse dependency records (sections 5.2, 5.7 and 8.6).
 - **Live queries as server-local objects** (sections 5.5 and 5.6): a query is a volatile synchronized object that its client subscribes to and pages by writing its range ([queries](documents/queries.md)).
 - **The client's own subscriptions and loading as synchronized state of its session** (section 4.1): they are state of the client store.
 - **Unloading by hold count** (sections 2.6 and 3.7): an object that nothing holds stays in memory until JavaScript's own collector takes it.

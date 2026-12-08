@@ -79,7 +79,7 @@ The server opens the same database again, and the tabs reconnect by themselves, 
 - **Adding a field** needs nothing. Objects stored before it do not have it, so code reads it as possibly `undefined`.
 - **Changing a class's version**, or adding a class, changes the classes the server has. Tabs that are open are told to reload, and keep what they had not saved.
 - **Renaming or removing a class** whose objects are stored makes them impossible to load: reading one fails with "Unknown class". Keep the old name registered, or start over.
-- **Changing what an index is keyed by** does not rebuild it. Call its `rebuild()`, or start over.
+- **Changing what an index is keyed by**, or whether it is weak, does not rebuild it. Call its `rebuild()`, or start over.
 - **Starting over** is removing the `data` directory. Early on, it is the quickest way past any change of the model.
 
 **One server to a database.** Starting a second server on the same `data` directory fails, saying which process has it: stop that one first. A server that was killed leaves its lock behind, and the next start takes it over with a warning. The database must be on a local disk, not a network share ([Aquifer](../aquifer/README.md), "One server process to a database").
@@ -96,7 +96,7 @@ npm test -w @liquefy/fountain.demo
 
 # 4. Backups
 
-A database on LMDB is written to disk at every commit, unless the server runs with `LMDB_NOSYNC=1`.
+A database on LMDB is written to disk at every commit, unless it is opened with `noSync`, as the picture library is when it runs with `LMDB_NOSYNC=1`.
 
 **Back up** while the server runs, with Aquifer's `backup`, which copies the database as it is at one commit:
 
@@ -106,7 +106,7 @@ await fountain.well.db.backup("backups/2026-12-06");
 
 The directory must not hold a database already. The copy is marked as a backup: opened, it takes a new identity of its own.
 
-**Restore** with the server stopped: put the copy where the database was (its `data.mdb`, in `data/db` for the examples), and start the server. Every client that knew the database before is told to reload, and starts over: what it held, its subscriptions and what it had not saved name objects of the database it knew, which the restored one may have given to other objects ([the protocol](../fountain/documents/protocol.md), L3). Users stay signed in if their tokens are in the copy. What was written after the backup is lost.
+**Restore** with the server stopped: put the copy where the database was (its `data.mdb`, in `data` for the demo and `data/db` for the picture library), and start the server. Every client that knew the database before is told to reload, and starts over: what it held, its subscriptions and what it had not saved name objects of the database it knew, which the restored one may have given to other objects ([the protocol](../fountain/documents/protocol.md), L3). Users stay signed in if their tokens are in the copy. What was written after the backup is lost.
 
 **Copying the files** of a stopped database is a backup too, but it keeps the database's identity. Restored, only the commit tells clients apart: a client that had not seen as many commits as the copy has resumes without starting over. Use `backup`.
 

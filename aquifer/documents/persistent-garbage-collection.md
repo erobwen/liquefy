@@ -1,7 +1,7 @@
 # Persistent Garbage Collection with Regions
 ## A concrete design for the object store under the reactive object database
 
-**Status:** Design proposal, intended to be prototyped  
+**Status:** Design proposal, prototyped in `aquifer/src` (§16.3)  
 **Date:** November 2026  
 **Builds on:** [the original proposal](original-proposal.md), sections 8–15, which was part of [the Fountain whitepaper](../../fountain/whitepaper.md). Related work is listed in §17.
 
@@ -166,9 +166,9 @@ So the object model distinguishes **weak references**. A weak reference:
 
 - is stored in the object record like any other field, and is included in `y/` with a `weak` marker, or kept out of `y/` entirely;
 - is ignored by the collector: it creates no entry flag, never rescues, never counts as a referrer in a check, and is never a tree edge;
-- may dangle after its target is reclaimed. Resolving a dangling weak reference yields `null`, and the holder is expected to drop or repair the entry. Reclamation writes no tombstone; an id that does not resolve is simply gone.
+- may dangle after its target is reclaimed. Resolving a dangling weak reference yields `null`, and the holder is expected to drop or repair the entry. Reclamation writes no tombstone unless the layer above asks for one (the `tombstone` hook, [backlog](backlog.md), "The interface upward"); an id that does not resolve is simply gone.
 
-Indexes maintained as ordinary persistent structures (whitepaper §5) should hold their entries weakly and tolerate dangling entries, which is how database indexes behave anyway. Whether a field is weak is declared by the application class.
+Indexes maintained as ordinary persistent structures (whitepaper §5) should hold their entries weakly and tolerate dangling entries, which is how database indexes behave anyway. (Deepwell's secondary indexes do, and take the entries of reclaimed members out with the index's own code; its primary indexes, the collections that own their members, hold them strongly: its [indexes](../../deepwell/documents/indexes.md), section 9.) Whether a field is weak is declared by the application class.
 
 ---
 

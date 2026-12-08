@@ -73,4 +73,4 @@ Attached to an HTTP server, the server's side takes the upgrades to its path onl
 
 - **Limits** on the server: how many sockets a client may open, and how many messages it may send.
 - **Compression** of messages (`permessage-deflate`).
-- **Back pressure.** A client that reads slowly is sent everything, and the server buffers it.
+- **Back pressure.** A client that reads slowly is sent everything, and the server buffers it, up to `maxBuffered` (WS1).

@@ -312,4 +312,6 @@ imports, previews, converts, chains conversions, fails on a broken picture, remo
 preview go, verifies the originals in a worker client, finds those missing or changed, and
 stops it when its job is cancelled, searches by name as the names change, pages through every
 picture, gives a client the page it shows and no more of the library, and migrates a library kept
-in pages, against a running server, with a client over a WebSocket.
+in pages; tags originals and shows the paths of tags, live; makes thumbnails in a worker client;
+and runs, shares and scrubs batch conversions; against a running server, with a client over a
+WebSocket.

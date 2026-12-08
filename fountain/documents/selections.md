@@ -38,6 +38,8 @@ fountain.subscribe(session, document, "document", { sub: 7 });
 
 **N3. A subscription is numbered by the client.** Its number is the client's to choose, unique within the session (the protocol's `sub`). A number in use is refused; one is given if the client gives none.
 
+A subscription may be gated or locked (whitepaper sections 3.10 and 3.12): what that changes is [the protocol](protocol.md)'s, sections 6.4, 7.4 and 7.5.
+
 ---
 
 # 3. What a selection contains
@@ -88,7 +90,6 @@ A whole selector runs as one repeater: it applies the rules from the starting ob
 # 6. Not done
 
 - **Selectors as functions.** A selector is a table of rules. A function that fills the whole selection is what Deepwell's `load` also takes, but it cannot be kept from passing through objects the user may not read, so Fountain takes tables only. A table registered as whole is what a function would be.
-- **Gated subscriptions** (whitepaper section 3.10).
 - **A store that waits.** Parts are found from their records, read at once.
 - **Removal that lags.** The whitepaper allows removal to lag behind addition (section 3.5); here both are immediate.
 - **A subscription made inside a reactive computation**, released when it is disposed (whitepaper section 3.7). That is the client's.

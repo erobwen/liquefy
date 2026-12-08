@@ -38,7 +38,7 @@ query.more;                                       // whether the range has more 
 query.pageAfter = query.end;                      // the next page: computed again on the server
 ```
 
-`fountain.query(target, index, range, { filter, keys, scan })` makes a query for a session, computes it, gives the session the query (user model S1), and returns it. `filter(member)` is a function of server code, kept in memory; `keys: true` sends the keys of the result too; `scan` is the most entries one computation examines (Q4).
+`fountain.query(target, index, range, { filter, keys, scan, maxLimit })` makes a query for a session, computes it, gives the session the query (user model S1), and returns it. `filter(member)` is a function of server code, kept in memory; `keys: true` sends the keys of the result too; `scan` is the most entries one computation examines (Q4); `maxLimit` is the largest `limit` a client may write (Q7).
 
 A query is a method of Fountain's, called by a session method, and not a method of the session: every method of a session class is a remote method.
 
@@ -61,10 +61,10 @@ The index and the filter are not fields of the query: the client knows the query
 
 # 3. Rules
 
-**Q1. A query gives its range, filtered, as the index has it.** The result is the members of `index.members(range)` that `filter` accepts and that the session's user may read (`canRead`, user model A2), in the index's order, the first `limit` of them. `more` is whether one more such member exists.
+**Q1. A query gives its range, filtered, as the index has it.** The result is the members of `index.members(range)` that `filter` accepts and that the session's user may read (`canRead`, user model Z5), in the index's order, the first `limit` of them. `more` is whether one more such member exists.
 *Maintained by:* the query's computation, which reads `limit + 1` accepted members. *Verified by:* the oracle (Q10).
 
-**Q2. A query is computed again in the transaction that touches it.** When a transaction writes a field that the query's last computation read, of any object, the query is computed again before the transaction is stored: after the indexes have moved their entries (indexes.md T1), and before the selections settle. `items` is changed to the new result by one splice, of what lies between what the two have in common at their beginning and at their end, and the other fields that differ are written, in that transaction. What a client is sent of the change that caused it, and of the new result, is one delivery (observation.md D8).
+**Q2. A query is computed again in the transaction that touches it.** When a transaction writes a field that the query's last computation read, of any object, the query is computed again before the transaction is stored: after the indexes have moved their entries (indexes.md T1), and before the selections settle. `items` is changed to the new result by one splice, of what lies between what the two have in common at their beginning and at their end, and the other fields that differ are written, in that transaction. What a client is sent of the change that caused it, and of the new result, is one delivery (observation.md section 1).
 *Why in the transaction:* a query computed after the commit would make a second commit, and a client would see the data change and then, separately, the list that shows it.
 *Maintained by:* a step of Deepwell's flush that Fountain is given (section 4), and a map from each identity to the queries that read it, so that a commit looks at the queries it touched, not at every query. *Verified by:* tests that count commits, and that the delivery of a write that moves a member holds the query's new order.
 
@@ -106,7 +106,7 @@ From the client store: `Fountain.Query` as a built-in class, like `Fountain.Job`
 
 # 5. The test bed
 
-The picture library ([its README](../../fountain.pictures/README.md)): an index of its pictures by name, `PicturesByName` in `server.js`, built at startup if the database has none and kept by the import and the removal; a session method `search(text)` that returns a query of the names beginning with the text, a hundred a page; a selector `"search"` that selects the query's items and their thumbnails; and a search box, with a previous and a next page, that the client searches again from after reconnecting. Renaming a picture moves it in every client that shows the search, in the commit that renamed it, and a picture imported meanwhile appears where it belongs.
+The picture library ([its README](../../fountain.pictures/README.md)): an index of its pictures by name, `PicturesByName` in `server.js`, built at startup if the database has none and kept by the import and the removal; a session method `search(text)` that returns a query of the names beginning with the text, a hundred a page; the selector `"pictures"`, which selects the query's items and their thumbnails; and a search box, with a previous and a next page, that the client searches again from after reconnecting. Renaming a picture moves it in every client that shows the search, in the commit that renamed it, and a picture imported meanwhile appears where it belongs.
 
 *Verified by:* the picture library's tests, against a running server with a client over a WebSocket: a rename that moves a picture into the results and out again, a removal, a released subscription that stops the query, and paging through every picture and back. Its bench measures a client that pages through every name: at 3,000 pictures the first page comes in 63 ms and 53 kB, where the whole library takes 1.4 s and 1.5 MB.
 

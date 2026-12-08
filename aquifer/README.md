@@ -52,8 +52,8 @@ and Fountain its sessions.
   cannot be told from here: the error says which file to delete once it is
   known to be.
 - **Network filesystems are refused.** LMDB's locking is not reliable on NFS,
-  SMB or CIFS, or on WSL's drives of Windows (`/mnt/c`, 9p), and neither is
-  the lock file. Opening a database on one throws, unless
+  SMB or CIFS, Ceph, AFS, NCP, GPFS or Lustre, or on WSL's drives of Windows
+  (`/mnt/c`, 9p), and neither is the lock file. Opening a database on one throws, unless
   `new LmdbStore(path, { networkDisk: true })`. It is told on Linux, by the
   filesystem's type, and on Windows, for a UNC path (`\\server\share`) or a
   drive Windows calls a network drive. On other systems nothing is refused.

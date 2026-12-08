@@ -99,10 +99,10 @@ The server answers with exactly one of:
 - **`welcome`**: the connection is open.
 
   ```json
-  { "type": "welcome", "database": "9c41e0b27d5a83f6c2e1d4a0", "commit": 18240, "session": "v81", "methods": ["signIn", "signOut", "publish"] }
+  { "type": "welcome", "database": "9c41e0b27d5a83f6c2e1d4a0", "commit": 18240, "session": "v81", "connection": "v82", "methods": ["signIn", "signOut", "publish"] }
   ```
 
-  `database` is the identity of the server's database (L3). `commit` is the server's latest commit. `session` is the identity of the session object. `methods` are the names of the session's remote methods (section 9).
+  `database` is the identity of the server's database (L3). `commit` is the server's latest commit. `session` is the identity of the session object, and `connection` that of the connection object (section 12). `methods` are the names of the session's remote methods (section 9).
 
 - **`reload`**: the client's code is too old, or its classes do not match. The client should reload, and reconnect with new code (whitepaper section 8.6). The server closes the connection.
 
@@ -112,7 +112,7 @@ The server answers with exactly one of:
 
   With reason `database`, the server's database is not the one the client knew (L3), and the message carries `database`, the identity of the server's.
 
-- **`refused`**: the token is invalid (also one past its lifetime while other connections still use the session made from it), the client identity is not one (section 2), the client is over a limit, or the server is shutting down. The server closes the connection.
+- **`refused`**: the protocol is another version (reason `protocol`), the token is invalid (`token`; also one past its lifetime while other connections still use the session made from it), the client identity is not one (`client`, section 2), the identity the transport verified has no user, or is not admitted (`identity`, [the WebSocket transport](websocket.md) WS8), the client is over a limit, or the server is shutting down. The server closes the connection.
 
 **L1. Nothing before welcome.** The client sends nothing but `hello` until it has received `welcome`. The server sends nothing but the answer to `hello` before `welcome`.
 *Maintained by:* both stores. *Verified:* the simulator, with a protocol checker on every channel.
@@ -126,7 +126,7 @@ Immediately after `welcome`, the server delivers the session object to the clien
 
 The session's class is server-only code (whitepaper section 4.5). The client does not have it, and does not register it. On the client, the session is an object of a built-in class, with the fields the server delivers, and one method for each name in `methods`, which sends a `call` (section 9).
 
-A client without a token gets an anonymous session. It signs in by calling a session method, which binds the session to a user and returns a token for later connections. Signing in changes the session object, which reaches every client of the session as a `volatile` message.
+A client without a token gets an anonymous session, unless the transport signed it in, by a cookie or by an identity it verified ([the WebSocket transport](websocket.md) WS7, WS8), or the server has a local user, whose session it then is ([the user model](user-model.md) N6). It signs in by calling a session method, which binds the session to a user and returns a token for later connections. Signing in changes the session object, which reaches every client of the session as a `volatile` message.
 
 **Tokens outlive sessions.** A session is not stored, and is gone after a restart. A token is: the server keeps, for each token it has issued and not revoked, a stored record naming the user. A connection that presents a valid token gets a session for that user, made anew if the server has none.
 
@@ -197,7 +197,7 @@ The server answers with a `selection`, or with:
 { "type": "subscribeRefused", "sub": 7, "reason": "start" }
 ```
 
-The session may refuse a selector or a starting object (whitepaper section 4.5), and the server refuses a starting object that the user may not read, and a part (an array or a classless object) that the server did not give the session (user-model.md S1). A connection has at most `maxSubscriptions` subscriptions (an option of the Fountain, a thousand by default); one more is refused with reason `limit`.
+A selector that is not registered is refused with reason `selector`, and a subscription number already in use with `sub`. The session may refuse a selector or a starting object (whitepaper section 4.5), with reason `selector`, and the server refuses, with reason `start`, a starting object that the user may not read, and a part (an array or a classless object) that the server did not give the session (user-model.md S1). A connection has at most `maxSubscriptions` subscriptions (an option of the Fountain, a thousand by default); one more is refused with reason `limit`.
 
 ## 6.2 The selection message
 
@@ -361,8 +361,8 @@ This requires the server to keep the splices of each positional array for a whil
 }
 ```
 
-- `reason`: `gated` (a gated check failed), `authorization` (`canWrite` refused), `value` (a value or class failed the check), `missing` (a written object no longer exists, is not held, or depends on something refused), `forgotten` (the transaction was answered before, and the server has forgotten the answer: it is not applied again, section 10), or `limit`.
-- `at`: the first write that failed.
+- `reason`: `gated` (a gated check failed), `authorization` (`canWrite` refused), `value` (a value or class failed the check), `missing` (a written object no longer exists, is not held, or depends on something refused), `locked` (another connection has a written object locked, section 6.4), `forgotten` (the transaction was answered before, and the server has forgotten the answer: it is not applied again, section 10), or `limit`.
+- `at`: the first write that failed: `{ id, field }`, or `{ create, field }` for an object in `create`, without `field` where no field failed.
 - `current`: the server's current values of every field the transaction wrote, for objects the client may still read.
 
 The client, on receiving `refused` for a reason other than `gated`:
@@ -435,7 +435,7 @@ For every commit that changes something a client holds, or that changes a client
 
 - `commit`: the commit's number.
 - `tx` and `created`: present only on the client whose transaction this commit is. `created` maps its temporary identities to the identities the server gave.
-- `changes`: changes to objects the client holds, in the order they are to be applied. Array changes are positional, `insert`, `remove` and `splice`, and each position is in the array as the changes before it in the same message have left it.
+- `changes`: changes to objects the client holds, in the order they are to be applied. Array changes are positional, `insert` (`{ at, elements }`), `remove` (`{ at, count }`) and `splice` (`{ at, remove, elements }`), and each position is in the array as the changes before it in the same message have left it.
 - `objects`: records of objects that joined the client's selections in this commit and that it did not hold.
 - `stubs`: classes of newly referenced objects that the client neither holds nor knows (S2).
 - `pending`: members that joined whose records come later, by class (S1). A `commit` message that brings records announced before has `objects` and no `changes`; its `commit` is the last the client was sent.
@@ -641,6 +641,8 @@ Per object, in an observable record at `meta(object).sync`:
 | `loaded` | `"unloaded"` for a stub, `"loading"` while a subscription that will deliver it is being answered, `"loaded"` when its fields are present. |
 | `subscriptions` | The number of the client's subscriptions whose selection contains the object. |
 | `gated` | Whether one of those subscriptions is gated. |
+| `locked` | `"mine"` or `"other"` while the object is locked (section 6.4), else `false`. |
+| `outOfSync` | In a gated subscription: a field of the object, or the array, differs from the saved value (section 7.5). |
 | `left` | Set when the object has left every selection while the client had unconfirmed changes to it (section 8.3). |
 
 Per field, in the observable record `meta(object, field)`, made only for fields that need it:

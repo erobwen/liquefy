@@ -60,7 +60,7 @@ load(well.root, selectLibrary, () => {
 object like any other. What a stored object comes to refer to is stored with
 it; a reference is loaded when it is first read; each Cascade transaction is
 written as one Aquifer transaction. `load(start, selector, action)` holds a
-selection in memory, and pins it in Aquifer, until it is released; what
+selection in memory, and keeps Aquifer from reclaiming it, until it is released; what
 nothing holds is unloaded, and read from its record again when needed. A
 selector is a function that fills the whole selection, or a table of local
 rules by class name, `{ Node: (node, selection) => selection.add(node.left, node.right) }`,

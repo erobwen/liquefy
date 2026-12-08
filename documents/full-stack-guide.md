@@ -1,6 +1,6 @@
 # Building on the liquefy stack
 
-*A guide, first draft (2026-12-01), with what is built brought up to date on 2026-12-07. For people and for coding agents who build an application on the whole stack: [Cascade](../cascade.component#readme) in the browser, [Fountain](../fountain#readme) between browser and server, [Deepwell](../deepwell#readme) for persistent objects, and [Aquifer](../aquifer#readme) for storage and garbage collection. It says how an application is meant to be written, and what it must not do. [The picture library](../fountain.pictures#readme) is an example application that follows it, and [the demo](../fountain.demo#readme) the smallest whole one. What is not built yet is marked so.*
+*A guide, first draft (2026-12-01), with what is built brought up to date on 2026-12-08. For people and for coding agents who build an application on the whole stack: [Cascade](../cascade.component#readme) in the browser, [Fountain](../fountain#readme) between browser and server, [Deepwell](../deepwell#readme) for persistent objects, and [Aquifer](../aquifer#readme) for storage and garbage collection. It says how an application is meant to be written, and what it must not do. [The picture library](../fountain.pictures#readme) is an example application that follows it, and [the demo](../fountain.demo#readme) the smallest whole one. What is not built yet is marked so.*
 
 ---
 
@@ -53,7 +53,7 @@ picture.preview = null;                                // the preview's files wi
 - Claim a name only if anyone who arrives at it wants exactly what is in it. A directory claimed again may hold what an earlier owner left, also unfinished: write a file last, or keep in an object whether it is finished, and check before you use it.
 - Never remove such a directory yourself. Nothing else may write under the store's file root.
 - A directory inside another keeps the outer one alive. The outer one is deleted last, or with it.
-- A tree that is on disk already is taken over with `files.adopt`; a claimed directory is renamed or moved with `files.rename` and `files.move`, never on disk by hand. `fileRoot(well, dir, { grace })` keeps released directories in `.removed/` for a while, and claiming one again brings it back. `files.sweep()` reports what lies under the root that nothing owns.
+- A tree that is on disk already is taken over with `files.adopt`; a claimed directory is renamed or moved with `files.rename` and `files.move`, never on disk by hand. `fileRoot(well, dir, { grace })` keeps released directories in `.removed/` for a while, and claiming one again brings it back. `files.sweep()` reports what lies under the root, and in claimed directories, that nothing owns; `files.sweep({ act: "aside" })` moves it to `.unowned/`, and `consider(path)` passes over an application's own folders.
 - A directory that stays when it should go is kept by something: `well.whyAlive(object)` says what, often an index the object was not taken out of. `well.pendingReleases` counts what is still to be deleted, for a status shown to people.
 
 **An object is kept by one index, and ordered by the others.** An index is a primary index by default: it keeps what is in it, as an array does. Give each kind of object one primary index, the collection it lives in, and make every other order of the same objects a secondary index, with `static weak = true` ([indexes](../deepwell/documents/indexes.md), section 9). A secondary index does not keep its members: once an object is out of what keeps it, the collector reclaims it, and it leaves every secondary index by itself, with nothing forgotten that would keep it and its files.
@@ -155,7 +155,7 @@ export function defineClasses({ Synchronized, synchronized }) {
 
 **A client calls the server only through methods of its session.** Every method of the application's session class can be called by a client, runs as one transaction, and is all or nothing. There is nothing else to secure.
 
-**Rights are methods of the classes.** `canRead(user)` and `canWrite(user, field, value)` on a class decide for its objects. The server asks them for every selection and every write. A client's writes need no method: it writes the objects it holds, and the server refuses what it may not write.
+**Rights are methods of the classes.** `canRead(user)` and `canWrite(user, field, value)` on a class decide for its objects, and `canCreate(user)` whether a client may make one. The server asks them for every selection and every write. A client's writes need no method: it writes the objects it holds, and the server refuses what it may not write.
 
 - Use a session method for what needs the server: starting work, creating users, anything that reads what the client does not hold.
 - Use a plain write for the rest: renaming, reordering, editing.
@@ -163,7 +163,7 @@ export function defineClasses({ Synchronized, synchronized }) {
 
 **An application on one person's own machine needs no sign-in.** `createFountain({ localUser: { name: "local" } })` signs every connection without a token in as one stored user, so the rights and the session's methods are the same code as with sign-in ([the user model](../fountain/documents/user-model.md), N6). `serveWebSockets` then takes connections over loopback only, from pages on `localhost`.
 
-**Only the application's own pages connect.** `serveWebSockets` refuses a page of another site, which a user's browser would otherwise let connect with the user's cookies; serve the page and the socket from one origin, or name the page's origin in `allowedOrigins`. Where people are signed in by another system already, such as an intranet's cookie or a header a proxy in front sets, `accept(request)` reads it and returns `{ identity: { issuer, subject, claims } }`: the socket's session is signed in as that user, made the first time and asked about by `admit` each time, with no token ([WebSocket](../fountain/documents/websocket.md), WS6 and WS8). On a server that others reach, check where pages come from with `allowedOrigins` ([the WebSocket transport](../fountain/documents/websocket.md), WS6).
+**Only the application's own pages connect.** `serveWebSockets` refuses a page of another site, which a user's browser would otherwise let connect with the user's cookies; serve the page and the socket from one origin, or name the page's origin in `allowedOrigins`. Where people are signed in by another system already, such as an intranet's cookie or a header a proxy in front sets, `accept(request)` reads it and returns `{ identity: { issuer, subject, claims } }`: the socket's session is signed in as that user, made the first time and asked about by `admit` each time, with no token ([WebSocket](../fountain/documents/websocket.md), WS6 and WS8).
 
 ## 2.7 Long work goes in steps
 
@@ -172,7 +172,7 @@ Nothing on the server may run for long without returning to the event loop: not 
 - Do large work as jobs, a bounded piece each.
 - An import of a hundred thousand files is many small transactions with a pause between batches, not one loop.
 - Start `fountain.startWork()` once ([background work](../fountain/documents/background.md)). It runs the collector and the deletion of files between the messages of clients.
-- Work that can hang or crash goes in a worker client or an external program, with limits: `fork(module, { heartbeat, timeout, killTree, stopGrace })` and `runProcess(..., { killTree })`, and jobs with `retry` and `timeout` ([workers](../fountain/documents/workers.md), section 1; [jobs](../fountain/documents/jobs.md)). `await worker.exited` says how it ended; when it is not `"done"`, write that into the object the work was for, so the page shows it.
+- Work that can hang or crash goes in a worker client or an external program, with limits: `fork(module, { heartbeat, timeout, killTree, stopGrace })` and `runProcess(..., { killTree })`, and jobs with `retry` and `timeout` ([workers](../fountain/documents/workers.md), section 1; [jobs](../fountain/documents/jobs.md)). `await worker.exited` says how it ended; when its `reason` is not `"done"`, write that into the object the work was for, so the page shows it.
 
 ---
 
@@ -232,7 +232,7 @@ A component then reads `store.session.home.pictures`, and is built again when it
 |---|---|
 | Why it is built this way | [the whitepaper](../fountain/whitepaper.md) |
 | What a field may hold, classes, identity | [the data model](../deepwell/documents/data-model.md) |
-| Users, sessions, `canRead` and `canWrite` | [the user model](../fountain/documents/user-model.md) |
+| Users, sessions, `canRead`, `canWrite` and `canCreate` | [the user model](../fountain/documents/user-model.md) |
 | Selectors and subscriptions | [selections](../fountain/documents/selections.md) |
 | The client: `meta`, saving, reconnecting | [the client store](../fountain/documents/client-store.md) |
 | Cursors and who is here | [presence](../fountain/documents/presence.md) |

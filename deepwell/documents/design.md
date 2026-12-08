@@ -1,6 +1,6 @@
 # Deepwell design
 
-*Design, draft. Nothing here runs yet. Sections 6 to 8 were moved here from [the Fountain whitepaper](../../fountain/whitepaper.md) in November 2026, where they were sections 5.1 to 5.4, 5.7 and 6.*
+*Design, draft. Most of it is built: section 11 says what. Sections 6 to 8 were moved here from [the Fountain whitepaper](../../fountain/whitepaper.md) in November 2026, where they were sections 5.1 to 5.4, 5.7 and 6.*
 
 Deepwell is the layer between [Aquifer](../../aquifer#readme) and [Fountain](../../fountain#readme). Aquifer stores records and collects garbage. Deepwell turns those records into persistent JavaScript objects that server code loads, reads and writes like any others. Fountain adds users, sessions and clients.
 
@@ -470,7 +470,7 @@ Most of what Deepwell needs exists in Aquifer: transactions, `create`, `get`, `s
 
 1. **Volatile roots.** Keeping an object across transactions for as long as a load holds it, by a pin that Aquifer makes only when it would otherwise reclaim the object (section 3.3). Pins are in memory only, and are cleared when a store is opened.
 2. **A commit number per transaction**, from one counter, and a report of what the collector did. The field-level change set is built by Deepwell itself, from Cascade's events (section 4).
-3. **Notification of a reclaim**, `onReclaimed(ids)`, so that an index removes its entry for a member (section 7.2), weak references are cleared, and an object still in memory becomes local again (section 3.5). It comes right after the collector's step has committed, before anything else runs, rather than inside the step: what Deepwell does with it is in memory, and must not act on a reclaim that could still be rolled back. An index's entry for a reclaimed member is removed in Deepwell's next transaction, and dangles, weakly, until then.
+3. **Notification of a reclaim**, `onReclaimed(ids)`, so that an index removes its entry for a member (section 7.2), weak references are cleared, and an object still in memory becomes local again (section 3.5). It comes right after the collector's step has committed, before anything else runs, rather than inside the step: what Deepwell does with it is in memory, and must not act on a reclaim that could still be rolled back. An index's entry for a reclaimed member is removed at Deepwell's next step of background work, from the member's tombstone, and is passed over until then (section 7.2).
 4. **The commit that last changed each record.** Deepwell does not need it itself. Fountain does, for reconnecting clients, and it is Aquifer that knows.
 5. **The size of the collector's backlog**, so that Deepwell can report pressure (section 9.4). Collector steps already exist (`collector.run`), are bounded, and end when there is nothing to do.
 
@@ -496,7 +496,7 @@ The data model, which is the encoding, the registry of classes, the check on wha
 
 ## 9.4 Background work, and who schedules it
 
-Aquifer's collector does its work in steps. Each step is one transaction of bounded size, roughly constant in time, and steps can be interleaved with the application's transactions in any order (Aquifer's invariant B1). Deepwell has background work of the same kind: persistent repeaters that catch up in the background (section 7.3), and migrations that are being completed (section 8).
+Aquifer's collector does its work in steps. Each step is one transaction of bounded size, roughly constant in time, and steps can be interleaved with the application's transactions in any order (Aquifer's invariant B1). Deepwell has background work of the same kind: persistent repeaters that catch up in the background (section 7.3), migrations that are being completed (section 8), and members of secondary indexes that were reclaimed, to be taken out (section 7.2).
 
 Nothing runs on its own. Background work stays synchronous, and the program at the top decides when background work is done. Deepwell offers one call for all of it:
 
@@ -514,7 +514,7 @@ Used alone, Deepwell's application decides the ratio. Under Fountain, Fountain's
 
 `work(steps, { flush: true })` also takes up cuts that the collector has deferred, without waiting for their time: for a store that is otherwise quiet, where no later transaction would bring it. The result also says whether external resources are waiting to be released (`releases`, section 9.5), which is work of another kind: asynchronous, and not done by `work`.
 
-**Open.** The defaults: the ratio, the backlog size that counts as pressure, and how memory is measured. To be set from measurements.
+**Open.** The defaults: the ratio, the backlog size that counts as pressure, and how memory is measured. To be set from measurements. Until then, `pressure` is always false.
 
 ---
 
@@ -528,7 +528,7 @@ Some of what an application keeps cannot live in the store: files and directorie
 
 - **A release waits for its class to be ready.** A class whose static `canRelease(well)` says false is passed over, and its tombstones wait without counting as failures. `Directory` waits so for the file root: the order in which a server opens its store and gives the root cannot go wrong.
 - **A release that keeps failing is given up.** After `releaseAttempts` failures (10, counted since the store was opened), the class's static `abandon(fields, well, error)` is called, if it has one, to put the resource where people find it; the tombstone is cleared; and the release's promise is rejected with an error that says so, whose `cause` is the last failure, so that Fountain's background work reports it (`startWork({ onError })`). If `abandon` throws, the tombstone stays.
-- **What is waiting is counted.** `well.pendingReleases` is the number of tombstones not yet cleared, observable: a status shown to people, "deleting 3 folders", follows it. It is counted again when a collector step leaves tombstones, and when one is cleared.
+- **What is waiting is counted.** `well.pendingReleases` is the number of tombstones of releases not yet cleared, observable: a status shown to people, "deleting 3 folders", follows it. It is counted again when a collector step leaves tombstones, and when one is cleared.
 - **What keeps an object alive.** `well.whyAlive(object)` gives the path of references from the root to it, `[{ id, class, field }, ..., { id, class }]`, or null if nothing keeps it. An index that still holds it shows as the index and the nodes of its tree; a path whose first field is `$pins` means only a load holds it. It answers "why is this folder still on disk?". It reads every record it has to, as the collector does (Aquifer's `db.pathTo`): for debugging and tools.
 
 The object itself is not there when its resource is released, and may never have been in memory. `release` is therefore static, and is given the record's fields, with references read as `null`.
@@ -627,7 +627,7 @@ Each step is tested against a model before the next is begun, as Aquifer was: a 
    - An object made from an older record is migrated before `make` returns it. The migration's changes are collected apart from those of a transaction under way, and written at once, in an Aquifer transaction of their own, reported to `onCommit` listeners with `migration: true`. The checks before writes are not asked, and a running computation does not record what the migration read.
    - An object that a migration reads is loaded, and migrated, first, in a transaction of its own.
    - `well.completeMigrations()` and `work` complete migrations in the background, fifty records for each step. The pass lists every stored identity when it starts, which is too much for a large database; it should walk the store with a cursor.
-   - **Not yet:** telling an index about objects that are not yet migrated (section 8, "Indexes"), which waits for indexes. With a store that waits, a migration can read only what is in memory.
+   - **Not yet:** telling an index about objects that are not yet migrated (section 8, "Indexes"; [indexes](indexes.md) section 10). With a store that waits, a migration can read only what is in memory.
 8. **Indexes**: a B-tree of persistent objects, with key repeaters that read only their member (sections 6 and 7). Every index tested against one rebuilt from nothing. *Done*, in `src/indexes.js` and `src/well.js`, specified in [indexes](indexes.md). How it came out:
    - `class ByPrice extends Index { keyOf(product) { return product.price; } }`, registered like any class. `add`, `delete`, `members(range)`, `keys(range)`, `entries(range)`, `rebuild()`, and `check()`, which verifies the specification's invariants.
    - `well.addFlushStep(step)`: `step(events)` runs at the end of every transaction that wrote something, after the indexes have moved their entries and before the selections settle and anything is stored; what it writes is part of the transaction. Fountain's queries are computed again there.

@@ -53,6 +53,8 @@ picture.preview = null;                                // the preview's files wi
 - Claim a name only if anyone who arrives at it wants exactly what is in it. A directory claimed again may hold what an earlier owner left, also unfinished: write a file last, or keep in an object whether it is finished, and check before you use it.
 - Never remove such a directory yourself. Nothing else may write under the store's file root.
 - A directory inside another keeps the outer one alive. The outer one is deleted last, or with it.
+- A tree that is on disk already is taken over with `files.adopt`; a claimed directory is renamed or moved with `files.rename` and `files.move`, never on disk by hand. `fileRoot(well, dir, { grace })` keeps released directories in `.removed/` for a while, and claiming one again brings it back. `files.sweep()` reports what lies under the root that nothing owns.
+- A directory that stays when it should go is kept by something: `well.whyAlive(object)` says what, often an index the object was not taken out of. `well.pendingReleases` counts what is still to be deleted, for a status shown to people.
 
 ## 2.2 Shared state, not messages
 

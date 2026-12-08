@@ -28,6 +28,8 @@
  *   db.isDead(id), db.deadCheck()                in a cohort being reclaimed: about to be deleted
  *   tombstone(id, fields), db.tombstones(),      what to keep of a reclaimed object, written
  *   db.clearTombstone(id)                        in the transaction that deletes it
+ *   db.tombstoneCount()                          how many tombstones are not yet cleared
+ *   db.pathTo(id)                                what keeps an object alive: a path from ROOT
  *   db.collector.backlog()                       how much collector work is pending
  *   db.identity, db.backup(path)                 which database this is; a copy, which is
  *                                                another database once it is opened
@@ -37,7 +39,7 @@ import { MemoryStore } from "./store/MemoryStore.js";
 import { applyBarrier } from "./gc/barrier.js";
 import { Collector } from "./gc/Collector.js";
 import { GcState, ROOT, ROOT_REGION, keys, clusterRecord } from "./gc/GcState.js";
-import { strongReferences, ref } from "./model.js";
+import { strongReferences, ref, isRef, isWeak } from "./model.js";
 
 /**
  * The field of ROOT that holds the pins (volatile roots). It is Aquifer's: get() leaves it out,
@@ -298,6 +300,53 @@ export class Database {
     return this.store.keysBetween(prefix, prefix + "￿", limit).map((key) => ({ id: key.slice(prefix.length), value: this.store.get(key) }));
   }
 
+  /** How many tombstones are not yet cleared. Reads their keys only. */
+  tombstoneCount() {
+    const prefix = keys.tombstonePrefix;
+    return this.store.keysBetween(prefix, prefix + "\uffff").length;
+  }
+
+  /**
+   * What keeps an object alive: a shortest path of strong references from ROOT to it, as
+   * `[{ id, field }, ..., { id }]`, where each step's `field` is the field of its record that
+   * refers to the next, or null if nothing does and the collector will reclaim it. A path through
+   * ROOT's pins (field `$pins`) is given only if there is no other: the object is a volatile root.
+   *
+   * It reads every record it reaches, as the collector would: for debugging and tools, not for a
+   * request.
+   */
+  pathTo(id) {
+    if (id === ROOT) return [{ id: ROOT }];
+    if (this.lastChanged(id) === undefined) return null;
+    const search = (throughPins) => {
+      const from = new Map([[ROOT, null]]); // id → { id, field } of the step before it
+      let frontier = [ROOT];
+      while (frontier.length > 0) {
+        const next = [];
+        for (const at of frontier) {
+          const record = this.store.get(keys.objectKey(at));
+          if (record === undefined) continue;
+          for (const field of Object.keys(record)) {
+            if (at === ROOT && field === PINS_FIELD && !throughPins) continue;
+            for (const target of referencesIn(record[field])) {
+              if (from.has(target)) continue;
+              from.set(target, { id: at, field });
+              if (target === id) {
+                const path = [{ id }];
+                for (let step = from.get(id); step !== null; step = from.get(step.id)) path.unshift(step);
+                return path;
+              }
+              next.push(target);
+            }
+          }
+        }
+        frontier = next;
+      }
+      return null;
+    };
+    return search(false) || search(true);
+  }
+
   /** Whether any tombstone is left. */
   hasTombstones() {
     return this.store.first(keys.tombstonePrefix) !== undefined;
@@ -312,6 +361,16 @@ export class Database {
   objectIds() {
     return this.store.keys("o/").map((key) => key.slice(2));
   }
+}
+
+/** The identities a field's value refers to strongly, in order. */
+function referencesIn(value, found = []) {
+  if (value === null || typeof value !== "object") return found;
+  if (isRef(value)) found.push(value.$ref);
+  else if (isWeak(value)) return found;
+  else if (Array.isArray(value)) for (const element of value) referencesIn(element, found);
+  else for (const inner of Object.values(value)) referencesIn(inner, found);
+  return found;
 }
 
 export class ObjectTransaction {

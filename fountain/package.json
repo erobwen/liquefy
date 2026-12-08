@@ -44,7 +44,7 @@
   "homepage": "https://github.com/erobwen/liquefy/tree/main/fountain#readme",
   "dependencies": {
     "@liquefy/aquifer": "^0.2.0",
-    "@liquefy/deepwell": "^0.1.0",
+    "@liquefy/deepwell": "^0.2.0",
     "ws": "^8.21.3"
   },
   "peerDependencies": {

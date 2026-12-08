@@ -408,6 +408,7 @@ describe("tombstones", function () {
     assert.deepEqual(db.tombstones().map(({ id, value }) => [id, value.path]).sort(), [[folder, "a"], [inner, "a/b"]].sort());
     assert.equal(db.get(folder), undefined);
     assert.equal(db.hasTombstones(), true);
+    assert.equal(db.tombstoneCount(), 2);
     assertIntegrity(db);
 
     // They are in the store: a database opened on it again still has them.
@@ -623,5 +624,42 @@ describe("lazy pins (H2)", function () {
     assert.equal(db.get(note), undefined, "reclaimed, not kept until the database is opened again");
     assert.equal(db.lazyPins.size, 0);
     assertIntegrity(db);
+  });
+});
+
+describe("what keeps an object alive (pathTo)", function () {
+  it("gives a shortest path of strong references from ROOT, and null for what nothing keeps", function () {
+    const { db } = setup();
+    let shelf, book, note, loose;
+    db.transaction((tx) => {
+      book = tx.create({ title: "b" });
+      shelf = tx.create({ books: [ref(book)] });
+      note = tx.create({ about: weak(book) });
+      loose = tx.create({ title: "loose" });
+      tx.set(ROOT, "shelf", ref(shelf));
+      tx.set(ROOT, "note", ref(note));
+      tx.set(ROOT, "long", ref(tx.create({ next: ref(tx.create({ next: ref(book) })) })));
+    });
+    assert.deepEqual(db.pathTo(book), [{ id: ROOT, field: "shelf" }, { id: shelf, field: "books" }, { id: book }]);
+    assert.deepEqual(db.pathTo(ROOT), [{ id: ROOT }]);
+    assert.equal(db.pathTo(loose), null, "created, and referred to by nothing");
+    assert.equal(db.pathTo("no-such-id"), null);
+    db.transaction((tx) => tx.delete(ROOT, "shelf"));
+    assert.equal(db.pathTo(book).length, 4, "the longer path, now that the short one is gone");
+  });
+
+  it("names the pins only when nothing else keeps the object", function () {
+    const { db } = setup();
+    let kept;
+    db.transaction((tx) => {
+      kept = tx.create({ title: "pinned" });
+      tx.set(ROOT, "kept", ref(kept));
+      tx.pin(kept);
+    });
+    assert.deepEqual(db.pathTo(kept), [{ id: ROOT, field: "kept" }, { id: kept }]);
+    db.transaction((tx) => tx.delete(ROOT, "kept"));
+    const path = db.pathTo(kept);
+    assert.equal(path[0].field, PINS_FIELD);
+    assert.equal(path[path.length - 1].id, kept);
   });
 });

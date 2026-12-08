@@ -68,6 +68,8 @@ which may run elsewhere. Several servers on one database are the
 A `tombstone(id, fields)` hook is asked as each record is reclaimed, and what it
 returns is kept, in the same transaction, until it is cleared: how the layer
 above releases what an object stood for outside the database, such as a file.
+`db.tombstoneCount()` says how many wait. `db.pathTo(id)` gives the path of
+strong references from ROOT that keeps an object alive, for debugging.
 
 ```console
 npm test -w @liquefy/aquifer

@@ -72,6 +72,23 @@ From the login report, the part the studio needs first:
 
 ## Step 4. Objects that own folders (phase 3)
 
+**Done** in Deepwell 0.2.0 and Aquifer 0.2.0 (`db.pathTo`, `db.tombstoneCount`), not yet released, except weakly
+held index members (item 7's second half), which is a step of its own. How it differs from what is written below:
+
+- Item 1: the order at start is made safe by having the releases wait, not by `open({ files })`. A class with a
+  static `canRelease(well)` that says false has its tombstones passed over, without counting as failures, and
+  `Directory` says false until the file root is given. Deepwell's index, which loads in a browser, cannot import
+  `files`, and the waiting covers every order.
+- Item 3: the give-up is general. After `releaseAttempts` (10) failures, a class's static `abandon` is called,
+  and the tombstone cleared; `Directory.abandon` moves the folder to `.unowned/`. It reaches the application as a
+  rejected release, which Fountain's `startWork({ onError })` already reports.
+- Item 4: `sweep` judges the top level of the root only. Fresh names are listed apart as `unchecked`, since
+  telling which have objects would read the whole store.
+- Item 6: only claimed folders are renamed and moved. A folder made by `inside()` within one that moves is
+  refused when it is next used, with an error that says why.
+
+Adopting 10,500 nested folders took about four seconds on a store in memory.
+
 In `@liquefy/deepwell/files`. Most of the model exists; these close the gaps, roughly by how soon the studio hits
 them:
 

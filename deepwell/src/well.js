@@ -155,8 +155,15 @@ export class Well {
 
     // External resources (design section 9.5): what is to be released, and how it went.
     this.releasing = new Set(); // identities whose release is under way
-    this.releaseFailures = new Map(); // identity → { error, at }: tried again after a while
+    this.releaseFailures = new Map(); // identity → { error, at, attempts }: tried again after a while
     this.releaseRetry = options.releaseRetry ?? 5000;
+    // After this many failed attempts, a release is given up: the class's `abandon` is called, if
+    // it has one, and the tombstone cleared. Counted since the store was opened.
+    this.releaseAttempts = options.releaseAttempts ?? 10;
+    // How many releases are waiting or under way, observable: for a status that says "deleting 3
+    // folders". Counted again when a collector step leaves tombstones, and when one is cleared.
+    this.releaseStatus = this.world.observable({ pending: 0 });
+    this.tombstonesWritten = false;
 
     this.db = new Database({
       store,
@@ -172,6 +179,7 @@ export class Well {
       tombstone: (id, record) => this.tombstoneFor(record),
     });
     this.lastCommit = this.db.commit();
+    this.countReleases();
     this.direct++;
     this.root = this.objectFor(ROOT);
     this.direct--;
@@ -1187,6 +1195,10 @@ export class Well {
    * reclaimed with it and is not in memory is gone: such a reference reads as null.
    */
   reclaimed(ids) {
+    if (this.tombstonesWritten) {
+      this.tombstonesWritten = false;
+      this.countReleases();
+    }
     const objects = [];
     for (const id of ids) {
       const object = this.inMemory(id);
@@ -1246,12 +1258,59 @@ export class Well {
     }
     if (!entry || typeof(entry.Class.release) !== "function") return undefined;
     const { $indexes, $dependents, ...kept } = record;
+    this.tombstonesWritten = true;
     return { record: kept };
   }
 
   /** Whether anything is waiting to be released, or being released. */
   hasReleases() {
     return this.releasing.size > 0 || this.db.hasTombstones();
+  }
+
+  /**
+   * How many external resources are waiting to be released, or being released: observable, so
+   * that a status shown to people follows it (design section 9.5).
+   */
+  get pendingReleases() {
+    return this.releaseStatus.pending;
+  }
+
+  countReleases() {
+    const pending = this.db.tombstoneCount();
+    if (this.releaseStatus.pending !== pending) this.releaseStatus.pending = pending;
+  }
+
+  /** The fields a tombstone kept of a record, with references read as null: what `release` is given. */
+  releaseFields(record) {
+    const fields = {};
+    for (const key of Object.keys(record)) {
+      if (key === "$class" || key === "$version") continue;
+      // References are not followed: what they named may be gone too.
+      fields[unescapeKey(key)] = this.model.decodeValue(record[key], { strong: () => null, weak: () => null });
+    }
+    return fields;
+  }
+
+  /**
+   * What keeps an object alive in the store: the path of references from the root to it, as
+   * `[{ id, class, field }, ..., { id, class }]`, where each step's `field` refers to the next.
+   * Null if nothing does: the object is not stored, or the collector will reclaim it. A path
+   * whose first field is `$pins` means it is pinned, because a load holds it, and that nothing
+   * else keeps it. An index that holds it shows as the index, and the nodes of its tree.
+   *
+   * It reads every record it has to, as the collector would: for debugging and tools.
+   */
+  whyAlive(object) {
+    const id = this.model.identityOf(object);
+    if (id === undefined || id.startsWith("v")) return null;
+    const path = this.db.pathTo(id);
+    if (path === null) return null;
+    return path.map((step) => {
+      const record = this.db.get(step.id);
+      const named = { id: step.id, class: record && typeof(record.$class) === "string" ? record.$class : null };
+      if (step.field !== undefined) named.field = step.field.startsWith("$$") ? unescapeKey(step.field) : step.field; // $elements, $indexes and $pins are the encoding's
+      return named;
+    });
   }
 
   /**
@@ -1264,36 +1323,59 @@ export class Well {
    * way at once. It must do no harm when called again for what is released already, since a
    * crash after the work and before the tombstone is cleared makes it run again. If it throws,
    * the tombstone stays, and it is tried again after a while (`options.releaseRetry`).
+   *
+   * A class whose static `canRelease(well)` says false is not released yet: its tombstones wait,
+   * without counting as failures. `Directory` waits so for the file root.
+   *
+   * After `options.releaseAttempts` failures (10), the release is given up: the class's static
+   * `abandon(fields, well, error)` is called, if it has one, to put the resource where people
+   * find it, the tombstone is cleared, and the promise is rejected with an error that says so,
+   * whose `cause` is the last failure. If `abandon` throws, the tombstone stays.
    */
   releaseNext() {
     const now = Date.now();
     let next = null;
-    for (const { id, value } of this.db.tombstones(this.releasing.size + this.releaseFailures.size + 1)) {
-      const failure = this.releaseFailures.get(id);
-      if (this.releasing.has(id) || (failure !== undefined && now - failure.at < this.releaseRetry)) continue;
-      next = { id, value };
-      break;
+    // Tombstones that are under way, failed recently, or wait for their class are passed over; as
+    // many as are asked for at first, more if those were all passed over.
+    for (let limit = this.releasing.size + this.releaseFailures.size + 1; next === null; limit *= 2) {
+      const found = this.db.tombstones(limit);
+      for (const { id, value } of found) {
+        const failure = this.releaseFailures.get(id);
+        if (this.releasing.has(id) || (failure !== undefined && now - failure.at < this.releaseRetry)) continue;
+        // A class that is not registered, or not yet ready, cannot release: its tombstones wait.
+        let Class;
+        try {
+          Class = this.model.classByName(value.record.$class).Class;
+        } catch (error) {
+          continue;
+        }
+        if (typeof(Class.canRelease) === "function" && !Class.canRelease(this)) continue;
+        next = { id, value, Class };
+        break;
+      }
+      if (found.length < limit) break;
     }
     if (next === null) return null;
-    const { id, value } = next;
+    const { id, value, Class } = next;
     this.releasing.add(id);
-    const run = async () => {
-      const record = value.record;
-      const Class = this.model.classByName(record.$class).Class;
-      const fields = {};
-      for (const key of Object.keys(record)) {
-        if (key === "$class" || key === "$version") continue;
-        // References are not followed: what they named may be gone too.
-        fields[unescapeKey(key)] = this.model.decodeValue(record[key], { strong: () => null, weak: () => null });
-      }
-      await Class.release(fields, this);
+    const fields = this.releaseFields(value.record);
+    const cleared = () => {
       this.db.clearTombstone(id);
       this.releaseFailures.delete(id);
+      this.countReleases();
+    };
+    const run = async () => {
+      await Class.release(fields, this);
+      cleared();
       return id;
     };
-    return run().catch((error) => {
-      this.releaseFailures.set(id, { error, at: Date.now() });
-      throw error;
+    return run().catch(async (error) => {
+      const attempts = (this.releaseFailures.get(id)?.attempts ?? 0) + 1;
+      this.releaseFailures.set(id, { error, at: Date.now(), attempts });
+      if (attempts < this.releaseAttempts) throw error;
+      if (typeof(Class.abandon) === "function") await Class.abandon(fields, this, error);
+      cleared();
+      throw new Error("Gave up releasing " + value.record.$class + " " + id + " after " + attempts + " attempts" + (typeof(Class.abandon) === "function" ? ", and abandoned it" : "") + ": " + error.message, { cause: error });
     }).finally(() => this.releasing.delete(id));
   }
 

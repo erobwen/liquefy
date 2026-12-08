@@ -1,10 +1,10 @@
 import assert from "assert";
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readdirSync, readFileSync, mkdirSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryStore, checkIntegrity } from "@liquefy/aquifer";
-import { open, Synchronized, synchronized, registerClasses } from "../index.js";
+import { open, Synchronized, synchronized, registerClasses, Index, repeat } from "../index.js";
 import { fileRoot, Directory } from "../files.js";
 
 // A picture as the application sees it: an object that owns a work directory, and may own a
@@ -453,5 +453,302 @@ describe("directories at chosen paths", function () {
     assert.equal(await well.releaseAll(), 2, "the frames, and the gif directory around them");
     assert.ok(!existsSync(files.pathOf(gif)));
     assert.ok(existsSync(files.pathOf(picture.work)));
+  });
+});
+class Node extends Synchronized {
+  constructor(name, folder = null) {
+    super();
+    this.name = name;
+    this.folder = folder;
+    this.format = "pef";
+  }
+}
+class NodesByFormat extends Index {
+  keyOf(node) { return node.format; }
+}
+registerClasses({ FilesNode: Node, FilesNodesByFormat: NodesByFormat });
+
+/** Every directory under a root, as relative paths, sorted: what is on disk. */
+function tree(root, under = "") {
+  const found = [];
+  for (const entry of readdirSync(join(root, under), { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const path = under === "" ? entry.name : under + "/" + entry.name;
+    found.push(path, ...tree(root, path));
+  }
+  return found.sort();
+}
+
+async function until(condition, what) {
+  const end = Date.now() + 2000;
+  while (!condition()) {
+    if (Date.now() > end) throw new Error("Timed out waiting for " + what + ".");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+describe("owned directories over time: adopting, sweeping, grace, renaming", function () {
+  let base;
+  let well;
+  let store;
+  let files;
+  let time;
+
+  beforeEach(function () {
+    base = mkdtempSync(join(tmpdir(), "deepwell-owned-"));
+    store = new MemoryStore();
+    time = Date.UTC(2026, 11, 8, 10, 0, 0);
+    well = open({ store, options: { releaseRetry: 0, releaseAttempts: 3 } });
+    files = fileRoot(well, join(base, "work"));
+  });
+  afterEach(function () {
+    well.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  const collect = () => well.workUntilIdle();
+  const reopen = (options = {}) => {
+    well.close();
+    well = open({ store, options: { releaseRetry: 0, releaseAttempts: 3 } });
+    files = fileRoot(well, join(base, "work"), options);
+  };
+
+  it("waits to release a Directory until the store has its file root, and counts it meanwhile", async function () {
+    let node;
+    well.atomic(() => {
+      node = new Node("book", files.claim(null, "book"));
+      well.root.node = node;
+    });
+    const path = files.ensure(node.folder);
+    well.close();
+    well = open({ store, options: { releaseRetry: 0 } }); // no file root yet
+    well.atomic(() => { delete well.root.node; });
+    collect();
+    assert.equal(well.pendingReleases, 1);
+    assert.equal(well.releaseNext(), null, "it waits, and does not fail");
+    assert.ok(existsSync(path));
+    files = fileRoot(well, join(base, "work"));
+    assert.equal(await well.releaseAll(), 1);
+    assert.ok(!existsSync(path));
+    assert.equal(well.pendingReleases, 0);
+  });
+
+  it("counts the releases waiting, observably", async function () {
+    const seen = [];
+    repeat(() => { seen.push(well.pendingReleases); });
+    well.atomic(() => {
+      well.root.a = new Node("a", files.claim(null, "a"));
+      well.root.b = new Node("b", files.directory("b"));
+    });
+    files.ensure(well.root.a.folder);
+    well.atomic(() => {
+      delete well.root.a;
+      delete well.root.b;
+    });
+    collect();
+    assert.equal(seen[seen.length - 1], 2);
+    await well.releaseAll();
+    assert.equal(seen[seen.length - 1], 0);
+  });
+
+  it("gives up a release that keeps failing, and puts the directory in .unowned/", async function () {
+    files = fileRoot(well, join(base, "work"), { remove: () => Promise.reject(new Error("The disk is read-only.")) });
+    well.atomic(() => { well.root.node = new Node("book", files.directory("book")); });
+    const path = files.ensure(well.root.node.folder);
+    writeFileSync(join(path, "book.epub"), "the book");
+    const name = well.root.node.folder.path;
+    well.atomic(() => { delete well.root.node; });
+    collect();
+    await assert.rejects(well.releaseNext(), /read-only/);
+    await assert.rejects(well.releaseNext(), /read-only/);
+    await assert.rejects(well.releaseNext(), (error) => /Gave up releasing Deepwell.Directory .* after 3 attempts, and abandoned it/.test(error.message) && /read-only/.test(error.cause.message));
+    assert.ok(!existsSync(path));
+    assert.ok(existsSync(join(files.root, ".unowned", name, "book.epub")), "kept where people find it");
+    assert.equal(well.pendingReleases, 0);
+    assert.equal(well.releaseNext(), null);
+  });
+
+  it("adopts a tree that is on disk, in batches that go on where they stopped, making and deleting nothing", function () {
+    this.timeout(20000);
+    const items = 50, conversions = 20; // 1050 directories
+    for (let i = 0; i < items; i++) {
+      for (let c = 0; c < conversions; c++) mkdirSync(join(files.root, "item-" + i, "to-" + c), { recursive: true });
+      writeFileSync(join(files.root, "item-" + i, "book.epub"), "book " + i);
+    }
+    const before = tree(files.root);
+    assert.throws(() => well.atomic(() => files.adopt(null, "no-such-item")), /no directory at "no-such-item"/);
+    const adoptBatch = (from, to) => well.atomic(() => {
+      if (well.root.items === undefined) well.root.items = synchronized([]);
+      for (let i = from; i < to; i++) {
+        const folder = files.adopt(null, "item-" + i);
+        const node = new Node("item-" + i, folder);
+        node.conversions = synchronized([]);
+        for (let c = 0; c < conversions; c++) node.conversions.push(new Node("to-" + c, files.adopt(folder, "to-" + c)));
+        well.root.items[i] = node;
+      }
+    });
+    for (let from = 0; from < 50; from += 10) adoptBatch(from, from + 10);
+    reopen(); // stopped halfway
+    const first = well.root.items[3].folder;
+    adoptBatch(0, 10); // done again: the same objects
+    assert.equal(well.root.items[3].folder, first);
+    for (let from = 10; from < items; from += 10) adoptBatch(from, from + 10);
+    assert.equal(well.root["Deepwell.files"].keys().length, items * (conversions + 1));
+    collect();
+    assert.deepEqual(tree(files.root), before, "no directory made or deleted");
+    assert.equal(well.pendingReleases, 0);
+  });
+
+  it("reports what lies under the root that nothing owns, and moves it aside when asked, deleting nothing", function () {
+    let node;
+    well.atomic(() => {
+      node = new Node("book", files.claim(null, "book"));
+      node.scratch = files.directory("scratch");
+      well.root.node = node;
+    });
+    files.ensure(node.folder);
+    files.ensure(node.scratch);
+    mkdirSync(join(files.ensure(node.folder), "steps")); // the content of an owned directory
+    mkdirSync(join(files.root, "copied-by-hand"));
+    writeFileSync(join(files.root, "copied-by-hand", "a.txt"), "a");
+    writeFileSync(join(files.root, "loose-file.txt"), "a file, not a directory");
+    // A claim whose transaction failed, after its directory was made.
+    assert.throws(() => well.atomic(() => {
+      files.ensure(files.claim(null, "never-stored"));
+      throw new Error("The transaction fails.");
+    }), /fails/);
+    const report = files.sweep();
+    assert.deepEqual(report.unowned.sort(), ["copied-by-hand", "never-stored"]);
+    assert.deepEqual(report.unchecked, [node.scratch.path]);
+    assert.ok(existsSync(join(files.root, "copied-by-hand")), "a report moves nothing");
+    files.sweep({ act: "aside" });
+    assert.ok(existsSync(join(files.root, ".unowned", "copied-by-hand", "a.txt")));
+    assert.ok(!existsSync(join(files.root, "copied-by-hand")));
+    assert.ok(existsSync(join(files.pathOf(node.folder), "steps")));
+    assert.ok(existsSync(join(files.root, "loose-file.txt")));
+    assert.deepEqual(files.sweep().unowned, []);
+    assert.throws(() => files.sweep({ act: "delete" }), /act is/);
+  });
+
+  it("keeps a released directory for a grace period, brings it back when its path is claimed, and deletes it after", async function () {
+    reopen({ grace: 7 * 24 * 3600e3, now: () => time });
+    let item, conversion;
+    well.atomic(() => {
+      item = new Node("book", files.claim(null, "book"));
+      conversion = files.claim(item.folder, "to-pef");
+      item.conversion = conversion;
+      well.root.item = item;
+    });
+    writeFileSync(join(files.ensure(conversion), "book.pef"), "an hour of work");
+    well.atomic(() => { delete well.root.item; });
+    collect();
+    assert.equal(await well.releaseAll(), 2);
+    assert.ok(!existsSync(join(files.root, "book")));
+    assert.deepEqual(readdirSync(join(files.root, ".removed")), ["20261208T100000000Z+book"]);
+    // Regretted, two days later.
+    time += 2 * 24 * 3600e3;
+    well.atomic(() => {
+      item = new Node("book", files.claim(null, "book"));
+      item.conversion = files.claim(item.folder, "to-pef");
+      well.root.item = item;
+    });
+    assert.equal(readFileSync(join(files.pathOf(item.conversion), "book.pef"), "utf8"), "an hour of work");
+    assert.deepEqual(readdirSync(join(files.root, ".removed")), []);
+    // Let go again, and the grace period passes.
+    well.atomic(() => { delete well.root.item; });
+    collect();
+    await well.releaseAll();
+    assert.equal(readdirSync(join(files.root, ".removed")).length, 1);
+    time += 8 * 24 * 3600e3;
+    files.purge();
+    await until(() => readdirSync(join(files.root, ".removed")).length === 0 && readdirSync(files.root).every((name) => !name.startsWith(".removing-")), "the purge");
+    well.atomic(() => { well.root.again = new Node("book", files.claim(null, "book")); });
+    assert.ok(!existsSync(files.pathOf(well.root.again.folder)), "nothing to bring back");
+  });
+
+  it("renames and moves a claimed directory with the claimed ones inside it, the disk following the commit", async function () {
+    let item, conversion, other;
+    well.atomic(() => {
+      item = new Node("a", files.claim(null, "a"));
+      conversion = files.claim(item.folder, "to-pef");
+      item.conversion = conversion;
+      other = new Node("other", files.claim(null, "other"));
+      well.root.item = item;
+      well.root.other = other;
+    });
+    writeFileSync(join(files.ensure(conversion), "book.pef"), "pef");
+    files.ensure(other.folder);
+    well.atomic(() => files.rename(item.folder, "b"));
+    assert.equal(item.folder.path, "b");
+    assert.equal(conversion.path, "b/to-pef");
+    assert.ok(existsSync(join(files.root, "a")), "the disk follows after the commit");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(!existsSync(join(files.root, "a")));
+    assert.equal(readFileSync(join(files.pathOf(conversion), "book.pef"), "utf8"), "pef");
+    well.atomic(() => {
+      assert.equal(files.claim(item.folder, "to-pef"), conversion, "found at its new path");
+      well.root.fresh = new Node("a", files.claim(null, "a"));
+      assert.notEqual(well.root.fresh.folder, item.folder, "the old path is free");
+    });
+    // Moved into another, and used at once.
+    well.atomic(() => files.move(conversion, other.folder));
+    assert.equal(readFileSync(join(files.ensure(conversion), "book.pef"), "utf8"), "pef", "ensure waits for nothing");
+    assert.equal(conversion.path, "other/to-pef");
+    assert.equal(conversion.parent, other.folder);
+    // Refused.
+    assert.throws(() => well.atomic(() => files.rename(item.folder, "other")), /claimed already/);
+    mkdirSync(join(files.root, "taken"));
+    assert.throws(() => well.atomic(() => files.rename(item.folder, "taken")), /on disk already/);
+    assert.throws(() => well.atomic(() => files.move(other.folder, other.folder)), /into itself/);
+    assert.throws(() => well.atomic(() => files.rename(files.directory("x"), "y")), /chosen path/);
+    // The released conversion at its last path, after the move.
+    well.atomic(() => { delete well.root.item; delete well.root.other; });
+    collect();
+    await well.releaseAll();
+    assert.ok(!existsSync(join(files.root, "other")));
+    assert.ok(!existsSync(join(files.root, "b")));
+  });
+
+  it("completes a rename at the next start when the server stopped before the disk followed", function () {
+    well.atomic(() => { well.root.item = new Node("a", files.claim(null, "a")); });
+    files.ensure(well.root.item.folder);
+    well.atomic(() => files.rename(well.root.item.folder, "b"));
+    reopen(); // before the disk followed
+    assert.ok(existsSync(join(files.root, "b")));
+    assert.ok(!existsSync(join(files.root, "a")));
+    assert.equal(well.root["Deepwell.files.moves"].pending.length, 0);
+  });
+
+  it("says so when a directory made by inside() is in one that was renamed", function () {
+    let scratch;
+    well.atomic(() => {
+      well.root.item = new Node("a", files.claim(null, "a"));
+      scratch = files.inside(well.root.item.folder, "scratch");
+      well.root.item.scratch = scratch;
+    });
+    well.atomic(() => files.rename(well.root.item.folder, "b"));
+    assert.throws(() => files.pathOf(scratch), /made by files.inside\(\) in one that was renamed/);
+  });
+
+  it("names what keeps an object alive, such as an index it was not taken out of", async function () {
+    let node;
+    well.atomic(() => {
+      node = new Node("book", files.claim(null, "book"));
+      well.root.byFormat = new NodesByFormat();
+      well.root.byFormat.add(node);
+      well.root.shelf = synchronized([node]);
+    });
+    const path = files.ensure(node.folder);
+    assert.deepEqual(well.whyAlive(node)[0], { id: "root", class: well.whyAlive(well.root)[0].class, field: "shelf" });
+    well.atomic(() => { well.root.shelf.splice(0, 1); });
+    const why = well.whyAlive(node);
+    assert.equal(why[0].field, "byFormat");
+    assert.equal(why[1].class, "FilesNodesByFormat");
+    assert.equal(why[why.length - 1].class, "FilesNode");
+    well.atomic(() => { well.root.byFormat.delete(node); });
+    assert.equal(well.whyAlive(node), null);
+    collect();
+    await well.releaseAll();
+    assert.ok(!existsSync(path), "its folder released");
   });
 });

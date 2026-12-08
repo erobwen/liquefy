@@ -80,7 +80,12 @@ directory under a root of the store's, deleted when the object is reclaimed
 ([design](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/design.md), section 9.5). A directory has a fresh name, never
 given twice, or a chosen one (`files.claim(parent, "to-gif")`), which has one
 object that all its owners share, and is found again, with what is in it, by a
-claim made before its directory is deleted.
+claim made before its directory is deleted. A tree on disk is taken over with
+`files.adopt`, a claimed directory is renamed or moved with `files.rename` and
+`files.move`, a grace period keeps released directories in `.removed/` for a
+while, and `files.sweep()` reports what lies under the root that nothing owns.
+`well.pendingReleases` counts what is waiting to be released, and
+`well.whyAlive(object)` says what keeps an object alive.
 
 **Indexes** (`src/indexes.js`, specified in [documents/indexes.md](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/indexes.md)):
 a class that extends `Index` and defines `keyOf(member)` is a B-tree of

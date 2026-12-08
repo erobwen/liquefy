@@ -690,8 +690,8 @@ function handlersFor(fountain) {
         give: { library, verification },
         env: { ORIGINALS: originals, VERIFY_DELAY: String(context.verifyDelay) },
       });
-      const code = await worker.exited;
-      if (code !== 0 && !signal.aborted) throw new Error("The verifier ended with code " + code + ".");
+      const end = await worker.exited; // { code, signal, reason, error, stderr }
+      if (end.reason !== "done" && !signal.aborted) throw new Error("The verifier " + end.reason + (end.error ? ": " + end.error : "") + ".");
     },
 
     /**
@@ -707,8 +707,8 @@ function handlersFor(fountain) {
         give: { library, thumbnailing },
         env: { ORIGINALS: originals, THUMBNAIL_DELAY: String(context.thumbnailDelay) },
       });
-      const code = await worker.exited;
-      if (code !== 0 && !signal.aborted) throw new Error("The thumbnailer ended with code " + code + ".");
+      const end = await worker.exited; // { code, signal, reason, error, stderr }
+      if (end.reason !== "done" && !signal.aborted) throw new Error("The thumbnailer " + end.reason + (end.error ? ": " + end.error : "") + ".");
     },
 
     /**

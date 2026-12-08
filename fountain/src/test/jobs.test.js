@@ -2,6 +2,8 @@ import assert from "assert";
 import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { MemoryStore } from "@liquefy/aquifer";
 import { Synchronized, synchronized, registerClasses } from "@liquefy/deepwell";
 import { Session, Job, runProcess } from "../index.js";
@@ -48,6 +50,7 @@ function clientStore() {
   return store;
 }
 
+const CRASHING_SERVER = fileURLToPath(new URL("./fixtures/crashingJobServer.js", import.meta.url));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A program that takes a while, writes a file into a directory, and can be told to fail. */
@@ -290,5 +293,146 @@ describe("jobs", function () {
     assert.ok(slowest < 150, "the slowest call took " + slowest + " ms");
     assert.equal(pictures.filter((picture) => picture.result === "done" && picture.job.state === "done").length, 200);
     assert.deepEqual(store.errors, []);
+  });
+});
+
+describe("jobs that fail, hang, or stop their server", function () {
+  this.timeout(30000);
+  let world = null;
+  let base;
+  beforeEach(function () { base = mkdtempSync(join(tmpdir(), "fountain-jobs-end-")); });
+  afterEach(function () {
+    if (world !== null) {
+      world.fountain.close();
+      world.well.close();
+      world = null;
+    }
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  const queued = (kind, fields) => world.well.atomic(() => world.fountain.enqueue(new Job(kind, fields)));
+
+  it("tries a failing job again, as retry says, and then fails it with how many attempts it had", async function () {
+    world = server({ Session: JobSession });
+    const due = [];
+    const runner = world.fountain.startJobs({
+      retry: { max: 3, backoff: (attempt) => attempt * 20 },
+      handlers: { flaky: async (job) => { due.push(job.retryAt); throw new Error("the disk is full"); } },
+    });
+    const job = queued("flaky");
+    await sleep(15);
+    assert.equal(job.state, "queued", "waiting to be tried again");
+    assert.equal(job.error, "the disk is full");
+    assert.equal(typeof(job.retryAt), "number");
+    await runner.settled();
+    assert.equal(job.state, "failed");
+    assert.equal(job.attempts, 3);
+    assert.equal(job.error, "3 attempts; last: the disk is full");
+    assert.equal(job.retryAt, null);
+  });
+
+  it("tries again only what retry.when says, and runs other jobs meanwhile", async function () {
+    world = server({ Session: JobSession });
+    const order = [];
+    const runner = world.fountain.startJobs({
+      concurrency: 1,
+      retry: { max: 5, backoff: () => 100, when: (error) => error.message !== "a bad book" },
+      handlers: {
+        flaky: async (job) => { order.push("flaky"); if (job.attempts < 2) throw new Error("busy"); },
+        bad: async () => { order.push("bad"); throw new Error("a bad book"); },
+        quick: async () => { order.push("quick"); },
+      },
+    });
+    const flaky = queued("flaky");
+    const bad = queued("bad");
+    const quick = queued("quick");
+    await runner.settled();
+    assert.deepEqual(order, ["flaky", "bad", "quick", "flaky"], "the others ran while it waited");
+    assert.equal(flaky.state, "done");
+    assert.equal(bad.state, "failed");
+    assert.equal(bad.error, "a bad book");
+    assert.equal(quick.state, "done");
+  });
+
+  it("fails a job that runs longer than its kind's timeout, and stops it through its signal", async function () {
+    world = server({ Session: JobSession });
+    let aborted = false;
+    const runner = world.fountain.startJobs({
+      timeout: { slow: 60 },
+      handlers: {
+        slow: (job, { signal }) => new Promise((resolve) => signal.addEventListener("abort", () => { aborted = true; resolve(); })),
+        fast: async () => {},
+      },
+    });
+    const slow = queued("slow");
+    const fast = queued("fast");
+    await runner.settled();
+    assert.equal(aborted, true);
+    assert.equal(slow.state, "failed");
+    assert.equal(slow.error, "Timed out after 60 ms.");
+    assert.equal(fast.state, "done");
+  });
+
+  it("queues its running jobs again when the server closes, without counting a restart", async function () {
+    const store = new MemoryStore();
+    world = server({ store, Session: JobSession });
+    world.fountain.startJobs({ handlers: { slow: () => sleep(10000) } });
+    const job = queued("slow");
+    await sleep(30);
+    assert.equal(job.state, "running");
+    world.fountain.close();
+    assert.equal(job.state, "queued");
+    world.well.close();
+    world = server({ store, Session: JobSession, superUser: undefined });
+    let ran = 0;
+    await world.fountain.startJobs({ handlers: { slow: async () => { ran++; } } }).settled();
+    assert.equal(ran, 1);
+    assert.equal(world.well.root.fountain.jobs.first(), undefined);
+  });
+
+  it("fails a job found running at the start of a server, after bootRestarts, when it kills its server each time", async function () {
+    const database = join(base, "db");
+    const log = join(base, "log");
+    for (let run = 0; run < 4; run++) {
+      await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [CRASHING_SERVER, database, log], { stdio: ["ignore", "inherit", "inherit"] });
+        child.on("exit", resolve);
+        child.on("error", reject);
+      });
+    }
+    const runs = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(runs.map((run) => [run.state, run.boots]), [["queued", 0], ["queued", 1], ["queued", 2], ["failed", 3]]);
+    assert.match(runs[3].error, /running when the server stopped without closing, 3 times/);
+  });
+
+  it("tells onChange of a job cancelled while no runner runs", async function () {
+    world = server({ Session: JobSession });
+    const changes = [];
+    const runner = world.fountain.startJobs({ onChange: (job, from, to) => changes.push(from + ">" + to), handlers: {} });
+    await runner.stop();
+    const job = queued("later");
+    world.fountain.cancelJob(job);
+    assert.equal(job.state, "cancelled");
+    assert.deepEqual(changes, ["queued>cancelled"]);
+  });
+
+  it("stops the programs a program started, with killTree", async function () {
+    const pidfile = join(base, "pid");
+    const script = `
+      const { spawn } = require("node:child_process");
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      require("node:fs").writeFileSync(${JSON.stringify(pidfile)}, String(child.pid));
+      setInterval(() => {}, 1000);`;
+    const controller = new AbortController();
+    const running = runProcess(process.execPath, ["-e", script], { signal: controller.signal, killTree: true, stopGrace: 300 });
+    const end = Date.now() + 5000;
+    while (!existsSync(pidfile) && Date.now() < end) await sleep(10);
+    const grandchild = Number(readFileSync(pidfile, "utf8"));
+    controller.abort();
+    await assert.rejects(running, /Cancelled/);
+    const gone = Date.now() + 5000;
+    const alive = () => { try { process.kill(grandchild, 0); return true; } catch (error) { return error.code === "EPERM"; } };
+    while (alive() && Date.now() < gone) await sleep(20);
+    assert.equal(alive(), false, "the program's own program is gone too");
   });
 });

@@ -17,6 +17,9 @@
  */
 
 import { fork as forkProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { Queries, Query } from "./queries.js";
 import { Synchronized, synchronized, Index, registerClasses, model, world } from "@liquefy/deepwell";
@@ -26,6 +29,7 @@ import { isPart, withParts, wholeSelection } from "./selections.js";
 import { ServerConnection, PROTOCOL, classesDigest } from "./protocol.js";
 import { transactionClasses, AppliedTransaction, TempIdentity, AppliedByTx, AppliedByClient, AppliedByTime, AppliedClient, AppliedClientsById, AppliedClientsByTime, TempsByClient, SpliceHistory, isMemberKey, counterOf } from "./transactions.js";
 import { Job, JobsBySequence, JobRunner, jobClasses, runProcess } from "./jobs.js";
+import { killProcess, detachForTree, crashIn, tail } from "./processes.js";
 
 export { AuthenticationError, jwtVerifier, ChangeSet, ALL, applyDelivery, ServerConnection, PROTOCOL, classesDigest, Job, runProcess, Query };
 
@@ -494,7 +498,7 @@ function logError(error, { what }) {
 }
 
 export class Fountain {
-  constructor({ well, Session: SessionClass = Session, superUser, localUser = null, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true, maxSubscriptions = 1000, appliedTransactions = {}, onError = logError } = {}) {
+  constructor({ well, Session: SessionClass = Session, superUser, localUser = null, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true, maxSubscriptions = 1000, appliedTransactions = {}, onError = logError, onWorkerEnd = null } = {}) {
     if (!well) throw new Error("createFountain() needs a Deepwell store: { well }.");
     if (SessionClass !== Session && !(SessionClass.prototype instanceof Session)) throw new Error("A Fountain's session class extends Session.");
     if (!registered) {
@@ -531,6 +535,8 @@ export class Fountain {
     // What the server's own code threw where a client is told only that something failed (protocol
     // M3): a query's computation, and a message the server could not handle. `onError(error, { what })`.
     this.onError = onError;
+    // Told of each worker client that ends, with how (workers.md): (end, { session, user, given }).
+    this.onWorkerEnd = onWorkerEnd;
     // Gradual delivery (whitepaper 8.18, observation.md D10): when more than `threshold`
     // objects join a session at once, their records are sent `batch` at a time, in turns of
     // their own, and the rest are announced meanwhile. A client's subscription is computed
@@ -552,6 +558,9 @@ export class Fountain {
     this.lockNoted = new Set(); // the views to be told of locks that changed
     this.lockListeners = new Map(); // view → what tells its client
     this.liveSessions = new Map(); // token hash → the session made for it, while it has connections
+    this.workerTokens = new Map(); // token hash → the session of a worker client: never stored (workers.md)
+    this.workers = new Set(); // the worker clients started, until they end: stopped when the Fountain closes
+    this.jobChange = () => {}; // the jobs' onChange, kept for cancelJob when no runner runs
     this.actor = null; // the session whose user is acting, or null: the system, with full access
     this.sessions = new Map(); // user → the sessions that are signed in as that user
     this.decoyPassword = hashPassword(newToken(), scrypt);
@@ -791,6 +800,7 @@ export class Fountain {
    */
   startJobs(options = {}) {
     if (this.jobRunner !== null) return this.jobRunner;
+    if (typeof(options.onChange) === "function") this.jobChange = options.onChange;
     this.jobRunner = new JobRunner(this, options);
     return this.jobRunner;
   }
@@ -801,6 +811,7 @@ export class Fountain {
     if (job.state !== "queued") return;
     this.well.atomic(() => {
       job.state = "cancelled";
+      this.jobChange(job, "queued", "cancelled");
       if (this.state.jobs.has(job)) this.state.jobs.delete(job);
     });
   }
@@ -809,6 +820,7 @@ export class Fountain {
     this.closed = true;
     if (this.jobRunner) this.jobRunner.stop();
     if (this.worker) this.worker.stop();
+    for (const worker of [...this.workers]) worker.stop(); // started by fork, in a job or not
     for (const connection of [...this.connections]) connection.close();
     for (const view of [...this.views]) this.closeView(view);
     this.removeCheck();
@@ -853,12 +865,26 @@ export class Fountain {
    * child under the same names. It is given no rights by this: it reads and writes what its user
    * may. `args`, `env` and `execArgv` go to the child.
    *
-   * Returns `{ child, session, exited, stop() }` (`{ worker, ... }` for a thread): `exited`
-   * resolves with the exit code. When the worker exits, its connection closes and its sign-in
-   * ends, with its token.
+   * How it ends (documents/workers.md, "How a worker ends"):
+   * - `heartbeat: { every, missed }`: the server pings it every `every` milliseconds, which
+   *   `connectParent` answers by itself; after `missed` pings without a word from it, it is
+   *   killed, as "unresponsive". `onAlive(time)` is told of each answer.
+   * - `timeout`: the most milliseconds it may live, then it is stopped, as "timeout".
+   * - `stopGrace`: `stop()` sends SIGTERM, and SIGKILL after this many milliseconds (5000). A
+   *   thread is terminated at once.
+   * - `killTree`: signals reach the processes it started too, and theirs (its process group on
+   *   POSIX, `taskkill /T` on Windows).
+   * - `stderr`: how many characters of the end of its stderr are kept (8192). What it writes there
+   *   is also written to the server's stderr.
+   *
+   * Returns `{ child, session, exited, stop(), pid, started }` (`{ worker, ... }` for a thread).
+   * `exited` always resolves, with `{ code, signal, reason, error, stderr }`, where `reason` is
+   * "done", "failed", "crashed", "stopped", "unresponsive", "timeout" or "spawn-failed". When the
+   * worker ends, its connection closes and its sign-in ends. Its token is never stored.
    */
-  fork(module, { user, give = {}, args = [], env = {}, execArgv, thread = false } = {}) {
+  fork(module, { user, give = {}, args = [], env = {}, execArgv, thread = false, heartbeat = null, timeout = 0, stopGrace = 5000, killTree = false, stderr: keep = 8192, onAlive = null } = {}) {
     if (!user || !user.account) throw new Error("A worker client signs in as a user with an account: fork(module, { user }).");
+    if (user.disabled) throw new Error("A worker client cannot sign in as a user who is disabled.");
     const given = {};
     for (const [name, object] of Object.entries(give)) {
       const id = model.identityOf(object);
@@ -866,60 +892,184 @@ export class Fountain {
       given[name] = { id, class: model.classNameOf(object) };
     }
     const session = this.createSession();
-    const token = this.well.atomic(() => this.bind(session, user.account));
+    this.signInAs(session, user, { token: false });
+    // The worker's token is kept in memory only (D5): its sign-in lasts exactly as long as it.
+    const token = newToken();
+    const hash = tokenHash(token);
+    this.workerTokens.set(hash, session);
     for (const object of Object.values(give)) this.give(session, object);
     const workerEnv = { ...process.env, ...env, FOUNTAIN_TOKEN: token, FOUNTAIN_CODE: this.code === null ? "" : this.code, FOUNTAIN_GIVEN: JSON.stringify(given) };
-    const ended = (connection, code) => {
-      connection.close();
-      if (!this.closed) this.unbind(session, true); // its token ends with it
-      return code;
+
+    const started = Date.now();
+    let lastSeen = started;
+    let reason = null; // set by what ends it: stop(), a missed heartbeat, the timeout
+    let error = null; // a thread's uncaught error, or the error of starting it
+    let stderr = { text: "" };
+    let connection = null;
+    let finished = false;
+    let kill = () => {};
+    const timers = [];
+    let settle;
+    const exited = new Promise((resolve) => { settle = resolve; });
+    const handle = { session, exited, started, pid: undefined, stop: () => exited };
+    const finish = ({ code = null, signal = null } = {}) => {
+      if (finished) return;
+      finished = true;
+      for (const timer of timers) clearTimeout(timer);
+      if (connection !== null) connection.close();
+      this.workerTokens.delete(hash);
+      this.workers.delete(handle);
+      if (!this.closed) this.unbind(session, false);
+      let why = reason;
+      let message = error === null ? null : String(error && error.message !== undefined ? error.message : error);
+      if (why === null) {
+        const crash = code === 0 ? null : crashIn(stderr.text);
+        if (message !== null || signal !== null) why = "crashed";
+        else if (code === 0) why = "done";
+        else if (crash !== null) {
+          why = "crashed";
+          message = crash;
+        } else why = "failed";
+      }
+      const end = { code, signal, reason: why, error: message, stderr: stderr.text };
+      if (this.onWorkerEnd !== null) {
+        try {
+          this.onWorkerEnd(end, { session, user, given: give });
+        } catch (failure) {
+          this.onError(failure, { what: "onWorkerEnd" });
+        }
+      }
+      settle(end);
     };
+    const later = (ms, action) => {
+      const timer = setTimeout(action, ms);
+      if (typeof(timer.unref) === "function") timer.unref();
+      timers.push(timer);
+    };
+    const seen = () => { lastSeen = Date.now(); };
+    // What the worker's side of the channel says to the server, apart from the protocol.
+    const control = (message) => {
+      if (message.$worker === "pong" && typeof(onAlive) === "function") onAlive(lastSeen);
+    };
+
+    // A module that is not there is not started: Node would start, and fail to load it.
+    const file = module instanceof URL || String(module).startsWith("file:") ? fileURLToPath(module) : String(module);
+    if (!existsSync(resolvePath(file))) {
+      reason = "spawn-failed";
+      error = new Error("There is no module at " + file + ".");
+      finish();
+      return handle;
+    }
+    this.workers.add(handle);
+
     if (thread) {
-      const worker = new Worker(module, { argv: args, env: workerEnv, ...(execArgv ? { execArgv } : {}) });
+      let worker;
+      try {
+        worker = new Worker(module, { argv: args, env: workerEnv, stderr: true, ...(execArgv ? { execArgv } : {}) });
+      } catch (failure) {
+        reason = "spawn-failed";
+        error = failure;
+        finish();
+        return handle;
+      }
       let open = true;
-      const connection = this.connect((message) => {
+      connection = this.connect((message) => {
         if (open) worker.postMessage(message);
       });
-      worker.on("message", (message) => connection.receive(message));
-      worker.on("error", () => {}); // an error it does not catch ends it, with exit code 1
-      const exited = new Promise((resolve) => {
-        worker.on("exit", (code) => {
-          open = false;
-          resolve(ended(connection, code));
-        });
+      stderr = tail(worker.stderr, keep, process.stderr);
+      worker.on("message", (message) => {
+        seen();
+        if (message !== null && typeof(message) === "object" && message.$worker !== undefined) return control(message);
+        connection.receive(message);
       });
-      return {
-        worker,
-        session,
-        exited,
-        stop: () => {
-          if (open) worker.terminate();
-          return exited;
-        },
+      worker.on("error", (failure) => { if (error === null) error = failure; }); // uncaught: it ends, with code 1
+      worker.on("exit", (code) => {
+        open = false;
+        finish({ code });
+      });
+      kill = () => { if (open) worker.terminate(); };
+      handle.worker = worker;
+      handle.pid = process.pid;
+      handle.stop = () => {
+        if (!finished && reason === null) reason = "stopped";
+        kill();
+        return exited;
+      };
+    } else {
+      const child = forkProcess(module, args, {
+        env: workerEnv,
+        ...(execArgv ? { execArgv } : {}),
+        serialization: "json",
+        stdio: ["inherit", "inherit", "pipe", "ipc"],
+        detached: detachForTree(killTree),
+      });
+      connection = this.connect((message) => {
+        if (child.connected) child.send(message);
+      });
+      stderr = tail(child.stderr, keep, process.stderr);
+      child.on("message", (message) => {
+        seen();
+        if (message !== null && typeof(message) === "object" && message.$worker !== undefined) return control(message);
+        connection.receive(message);
+      });
+      child.on("exit", (code, signal) => {
+        // What it wrote last to stderr may still be on its way: until the pipe ends, or a moment,
+        // since a process it started may hold the pipe open.
+        let done = false;
+        const end = () => {
+          if (done) return;
+          done = true;
+          finish({ code, signal });
+        };
+        if (child.stderr && !child.stderr.readableEnded) {
+          child.stderr.once("end", end);
+          setTimeout(end, 200).unref();
+        } else end();
+      });
+      child.on("error", (failure) => {
+        if (child.pid === undefined) {
+          reason = "spawn-failed";
+          error = failure;
+          finish();
+        } else if (error === null) error = failure;
+      });
+      kill = (signal) => killProcess(child, signal, killTree);
+      handle.child = child;
+      handle.pid = child.pid;
+      handle.stop = () => {
+        if (finished) return exited;
+        if (reason === null) reason = "stopped";
+        kill("SIGTERM");
+        later(stopGrace, () => kill("SIGKILL"));
+        return exited;
       };
     }
-    const child = forkProcess(module, args, {
-      env: workerEnv,
-      ...(execArgv ? { execArgv } : {}),
-      serialization: "json",
-    });
-    const connection = this.connect((message) => {
-      if (child.connected) child.send(message);
-    });
-    child.on("message", (message) => connection.receive(message));
-    const exited = new Promise((resolve) => {
-      child.on("exit", (code) => resolve(ended(connection, code)));
-    });
-    child.on("error", () => connection.close());
-    return {
-      child,
-      session,
-      exited,
-      stop: (signal = "SIGTERM") => {
-        if (child.exitCode === null) child.kill(signal);
-        return exited;
-      },
-    };
+
+    if (heartbeat !== null && heartbeat !== false) {
+      const { every = 5000, missed = 3 } = heartbeat === true ? {} : heartbeat;
+      let count = 0;
+      const send = handle.child ? (message) => { if (handle.child.connected) handle.child.send(message); } : (message) => handle.worker.postMessage(message);
+      const beat = () => {
+        if (finished) return;
+        if (Date.now() - lastSeen > every * missed) {
+          if (reason === null) reason = "unresponsive";
+          kill("SIGKILL");
+          return;
+        }
+        send({ $worker: "ping", n: ++count });
+        later(every, beat);
+      };
+      later(every, beat);
+    }
+    if (timeout > 0) {
+      later(timeout, () => {
+        if (finished) return;
+        if (reason === null) reason = "timeout";
+        kill("SIGTERM");
+        later(stopGrace, () => kill("SIGKILL"));
+      });
+    }
+    return handle;
   }
 
   /**
@@ -974,6 +1124,9 @@ export class Fountain {
    */
   sessionForToken(token) {
     const hash = tokenHash(token);
+    // A worker client's token, kept in memory only: good while the worker lives and its user may.
+    const worker = this.workerTokens.get(hash);
+    if (worker !== undefined) return worker.user !== null && !worker.user.disabled ? worker : null;
     const live = this.liveSessions.get(hash);
     if (live !== undefined && live.user !== null) {
       const found = this.state.tokens.get(hash)[0];

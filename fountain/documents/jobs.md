@@ -31,16 +31,26 @@ const runner = fountain.startJobs({
 });
 ```
 
-A job has a `kind`, which names its handler; a `state`, which is `queued`, `running`, `done`, `failed` or `cancelled`; `progress`, from 0 to 1, for handlers that can tell; `error`, the message of what failed it; and `attempts`. An application gives it fields of its own, here `target`, or extends `Job`.
+A job has a `kind`, which names its handler; a `state`, which is `queued`, `running`, `done`, `failed` or `cancelled`; `progress`, from 0 to 1, for handlers that can tell; `error`, the message of what failed it; `attempts`, how many times it was started; `retryAt`, when a job that is to be tried again is due; `worker`, the worker client it started, while that lives; and `boots`, how many times it was found running at a start. An application gives it fields of its own, here `target`, or extends `Job`.
 
-`runProcess(command, args, { signal, cwd, env, timeout, input })` runs a program and waits for it. It resolves with `{ code, stdout, stderr }` when the program exits with code 0, and rejects otherwise, with the end of what the program wrote to stderr. Programs are started by a thread of their own (`src/spawner.js`): starting a process blocks the thread that does it, on Windows for 5 to 20 ms each, and 24 at once blocked the server's thread for 300 ms. During the picture library's previews, the server answered in 34 ms (median) while it started a converter for each; it answers in 11 ms now.
+```javascript
+fountain.startJobs({
+    handlers,
+    retry: { max: 3, backoff: (attempt) => 2 ** attempt * 1000, when: (error, job) => true },   // J9
+    bootRestarts: 2,                                                                              // J10
+    timeout: { convert: 3600e3 },                                                                 // J11
+});
+```
+
+`runProcess(command, args, { signal, cwd, env, timeout, input, killTree, stopGrace })` runs a program and waits for it. When it is stopped, by `signal` or `timeout`, it is sent SIGTERM, and SIGKILL after `stopGrace` milliseconds (5,000) if it is still there; with `killTree`, so are the programs it started (workers.md, W8). It resolves with `{ code, stdout, stderr }` when the program exits with code 0, and rejects otherwise, with the end of what the program wrote to stderr. Programs are started by a thread of their own (`src/spawner.js`): starting a process blocks the thread that does it, on Windows for 5 to 20 ms each, and 24 at once blocked the server's thread for 300 ms. During the picture library's previews, the server answered in 34 ms (median) while it started a converter for each; it answers in 11 ms now.
 
 `fork(module, options)`, in a handler's context, starts a worker client, as `fountain.fork` does ([worker clients](workers.md)): a process of its own that connects as a client, and does the job's work on shared objects off the server's thread. The worker is stopped when the job is cancelled, and when the jobs are stopped; `stop()` resolves when the workers that handlers started have exited. The handler awaits `exited`:
 
 ```javascript
 verify: async (job, { signal, fork }) => {
     const worker = fork("./verifier.js", { user: library.verifier, give: { library, verification: job.target } });
-    if (await worker.exited !== 0 && !signal.aborted) throw new Error("The verifier failed.");
+    const end = await worker.exited;
+    if (end.reason !== "done" && !signal.aborted) throw new Error("The verifier " + end.reason + ": " + end.error);
 },
 ```
 
@@ -59,10 +69,10 @@ On a client, a job is an object of the built-in class `store.Job`, with those fi
 **J3. A handler runs outside every transaction, and reports through the store.** The handler of a job's kind is awaited. What it writes, it writes as transactions of their own: `update(action)` makes one of several writes. Clients that hold what it writes are sent each as it is stored. The job's own state is written by the runner: `running` when it starts, and `done` when the handler returns. A handler that throws fails its job, with the error's message in `error`; the jobs after it run. A job of a kind without a handler fails.
 *Verified by:* tests of a client following a job from queued to done; of an external program that succeeds, and one that exits with an error; and of a kind without a handler.
 
-**Counts.** `startJobs({ onChange(job, from, to) })` is called in each transaction that changes a job's state after it was queued: starting, finishing, failing, cancelling, and queuing again after a restart. An application keeps counts that clients see, such as how many jobs are running, in a stored object, written there.
+**Counts.** `startJobs({ onChange(job, from, to) })` is called in each transaction that changes a job's state after it was queued: starting, finishing, failing, cancelling, queuing again for a retry, and queuing again after a restart. It is kept when the jobs stop, so that a job cancelled then is counted too. An application keeps counts that clients see, such as how many jobs are running, in a stored object, written there.
 
-**J4. A job that was running when the server stopped is queued again.** The queue and the jobs' states are stored. When jobs are started, every job in the queue that is `running` is made `queued`, and runs again, from the beginning, in its place. A handler must therefore do no harm when run twice: a converter that writes its result into a directory of the job's own does none.
-*Verified by:* a test that stops the server with two jobs running and one queued, and starts it again on the same store.
+**J4. A job that was running when the server stopped is queued again.** The queue and the jobs' states are stored. A server that closes (`fountain.close()`, or `runner.stop()`) tells its running jobs to stop, and makes them `queued`. A server that stopped without closing leaves them `running`: when jobs are next started, every job in the queue that is `running` is made `queued`, as many times as J10 allows. Either way the job runs again, from the beginning, in its place. A handler must therefore do no harm when run twice: a converter that writes its result into a directory of the job's own does none.
+*Verified by:* a test that stops the server with two jobs running and one queued, and starts it again on the same store; and one that closes a server with a job running, which is queued then, and runs once at the next start.
 
 **J5. A job can be cancelled.** `fountain.cancelJob(job)` makes a queued job `cancelled`, and it never runs. For a running job it aborts the handler's `signal`, which `runProcess` answers by stopping the program; the job is `cancelled` when the handler has returned or thrown.
 *Verified by:* a test that cancels a queued job, and a running one whose program would have taken five seconds; and tests of a worker client that a job started, stopped when the job is cancelled, and when the jobs are stopped.
@@ -74,12 +84,23 @@ On a client, a job is an object of the built-in class `store.Job`, with those fi
 **J8. Clients are answered while jobs run.** Nothing of a job is done in a client's call, and each of a handler's writes is a small transaction among the others.
 *Verified by:* a test with a batch of two hundred jobs, eight at once, and a client that calls the server all the while: no call waits, and the client is told of every job's end.
 
+**J9. A job that fails can be tried again.** With `retry: { max, backoff, when }`, a job whose handler throws, or that runs out of time (J11), is made `queued` again, with the error's message in `error`, if it has been started fewer than `max` times (3) and `when(error, job)` says so (always, by default). It waits `backoff(attempts)` milliseconds (none, by default), with the time it is due in `retryAt`, while the jobs after it run. After its last attempt it is `failed`, and `error` says how many it had: "3 attempts; last: the disk is full". A cancelled job is not retried.
+*Verified by:* a test of a job that fails three times, waiting between, and then is failed; and one where `when` refuses an error, and the other jobs run while a job waits for its retry.
+
+**J10. A job that stops its server is not run for ever.** A job found `running` when jobs are started, which is one the server was running when it stopped without closing (J4), counts it in `boots`. When that is more than `bootRestarts` (3), it is `failed` instead of queued, with an error that says it may be what stopped the server.
+*Verified by:* a test that starts, four times, a server in a process of its own whose one job kills it with SIGKILL: queued three times, and failed the fourth.
+
+**J11. A job has a time limit.** `timeout`, in milliseconds, for every kind or by kind (`{ convert: 3600e3 }`): a job that runs longer has its `signal` aborted, which stops its programs and its workers, and is `failed`, "Timed out after 3600000 ms.", or tried again (J9).
+*Verified by:* a test of a job that outlives its kind's limit, stopped through its signal, while a job of another kind is done.
+
+**J12. A job shows the worker it started.** While a worker client that a handler started with `fork` lives, the job's `worker` is `{ pid, started, lastSeen }`, a frozen value written by the server; `lastSeen` follows the worker's heartbeat, at most once a second (workers.md, W7). It is null when the worker has ended. A page shows "worker alive, last heard from 2 s ago" from it, without asking.
+*Verified by:* a test of a job whose worker answers its heartbeat.
+
 ---
 
 # 3. Not done
 
 - **Workers that take jobs from the queue.** Handlers run in the server's process; one can start a worker client for its job (`fork`), which does the work in a process of its own. The queue being in the database, workers elsewhere could take jobs from it themselves, as clients of the protocol; nothing does.
-- **Retrying.** A failed job stays failed. An application queues a new one.
 - **Priorities, and fairness between users.** The queue is in order of arrival. One user's batch of a thousand is ahead of everyone who comes after.
 - **Progress from an external program.** `runProcess` gives what the program wrote when it has ended. A program that reports how far it is, a line at a time, needs its output as it comes.
 - **Limits** on how much a session may queue.

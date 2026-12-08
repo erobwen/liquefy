@@ -9,7 +9,7 @@ the tests that would show it done. All references are to liquefy at `9da2c93` (2
 
 | Report | Liquefy part | Blocks phase | Status |
 |---|---|---|---|
-| [Workers that die, and jobs that hang](workers-that-die.md) | Fountain: `fork`, jobs | 4 (conversions), 5 (batch) | open |
+| [Workers that die, and jobs that hang](workers-that-die.md) | Fountain: `fork`, jobs | 4 (conversions), 5 (batch) | in liquefy: Fountain 0.2.0, not yet released |
 | [Login through another system, and HTTP requests](login-and-http.md) | Fountain: sessions, tokens | 2 (local user), 7 (shared servers) | in liquefy: phase 2's part (local user, origins, `signInAs`, `setPassword`) in Fountain 0.2.0, not yet released; the rest open |
 | [Objects that own folders: a conversion tree](owned-folders.md) | Deepwell: `files`; Aquifer: GC | 3 (the store) | in liquefy: Deepwell 0.2.0, not yet released, all but weakly held index members (use `whyAlive`, and remove nodes from indexes, meanwhile) |
 | [One server per database](one-server-per-database.md) | Aquifer / Deepwell: `open` | 1 (where the database lives) | in liquefy: Aquifer 0.2.0, not yet released |

@@ -116,6 +116,17 @@ them:
 
 ## Step 5. Workers that die, and jobs that hang (phases 4 and 5)
 
+**Done** in Fountain 0.2.0, not yet released, with step 3. The breaking change to `exited` is in the same version.
+How it differs from what is written below:
+
+- A process that dies of an error is told from one that exits with a code by what Node prints on stderr as it
+  dies, its error and stack, or V8's fatal error. A thread's error comes from the thread itself.
+- A module that is not there is found before anything is started, and is `spawn-failed`. Node would start, and
+  fail to load it.
+- A server that closes now queues its running jobs itself. Only a server that stopped without closing leaves jobs
+  `running`, so only a crash counts towards `bootRestarts`, and a deploy does not.
+- Process groups on POSIX are built, and tested on Windows only, where `taskkill /T` is used.
+
 In Fountain, `fork` and `jobs.js`. Breaking: `exited` resolves to an object instead of a code. It is released as
 0.x minor, and `end.code` is kept.
 

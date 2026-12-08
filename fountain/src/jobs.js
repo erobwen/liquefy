@@ -41,6 +41,8 @@ export class Job extends Synchronized {
     this.progress = 0; // from 0 to 1, for handlers that can tell
     this.error = null;
     this.attempts = 0;
+    this.retryAt = null; // when a job that failed and is to be tried again is due, as a time
+    this.worker = null; // { pid, started, lastSeen } of the worker client it started, while that lives
     this.sequence = null; // its place in the queue, given when it is queued
     for (const [key, value] of Object.entries(fields)) this[key] = value;
   }
@@ -61,13 +63,15 @@ export const jobClasses = { "Fountain.Job": Job, "Fountain.JobsBySequence": Jobs
 /**
  * Runs a program, and waits for it: resolves with `{ code, stdout, stderr }` when it exits
  * with code 0, and rejects otherwise, with the end of what it wrote to stderr. `signal` stops
- * it, as does `timeout`, in milliseconds.
+ * it, as does `timeout`, in milliseconds: SIGTERM, then SIGKILL after `stopGrace` (5000) if it
+ * is still there. With `killTree`, the programs it started are stopped with it: a PHP script
+ * that started Java leaves no Java behind (its process group on POSIX, `taskkill /T` on Windows).
  *
  * The program is started by a thread of its own (spawner.js): starting a process blocks the
  * thread that does it, on Windows for 5 to 20 ms, and a server that starts one for each job
  * answered its clients that much later each time (the picture library's previews, 2026-12-02).
  */
-export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, input = null } = {}) {
+export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, input = null, killTree = false, stopGrace = 5000 } = {}) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) return reject(new Error("Cancelled."));
     const spawner = spawnerThread();
@@ -83,7 +87,7 @@ export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, 
       else resolve(result);
     };
     const stop = () => {
-      spawner.worker.postMessage({ kill: id });
+      spawner.worker.postMessage({ kill: id, grace: stopGrace });
       end(new Error("Cancelled."));
     };
     spawner.pending.set(id, (message) => {
@@ -95,11 +99,11 @@ export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, 
     if (signal) signal.addEventListener("abort", stop, { once: true });
     if (timeout > 0) {
       timer = setTimeout(() => {
-        spawner.worker.postMessage({ kill: id });
+        spawner.worker.postMessage({ kill: id, grace: stopGrace });
         end(new Error("Timed out after " + timeout + " ms: " + command));
       }, timeout);
     }
-    spawner.worker.postMessage({ run: id, command, args, cwd, env, input });
+    spawner.worker.postMessage({ run: id, command, args, cwd, env, input, tree: killTree });
   });
 }
 
@@ -129,9 +133,18 @@ function spawnerThread() {
 /**
  * The runner of a Fountain's jobs (documents/jobs.md): takes queued jobs in order, at most
  * `concurrency` at a time, and awaits the handler of each one's kind.
+ *
+ * - `retry: { max, backoff(attempt), when(error, job) }`: a job that fails is queued again, after
+ *   `backoff` milliseconds (none by default), until it has been tried `max` times in all, if
+ *   `when` says so (always, by default). It is then failed, with how many attempts it had.
+ * - `bootRestarts`: a job found running when jobs are started, which is one the server was
+ *   running when it stopped without closing, is run again this many times (3), and then failed:
+ *   it may be what stopped the server.
+ * - `timeout`: milliseconds, or milliseconds by kind (`{ convert: 3600e3 }`). A job that runs
+ *   longer is told to stop through its signal, and failed.
  */
 export class JobRunner {
-  constructor(fountain, { handlers = {}, concurrency = 4, onError = () => {}, onChange = () => {} } = {}) {
+  constructor(fountain, { handlers = {}, concurrency = 4, onError = () => {}, onChange = () => {}, retry = null, bootRestarts = 3, timeout = null } = {}) {
     this.onChange = onChange; // (job, from, to), in the transaction that changes the job's state
     this.fountain = fountain;
     this.well = fountain.well;
@@ -139,15 +152,32 @@ export class JobRunner {
     this.concurrency = concurrency;
     this.onError = onError;
     this.running = new Map(); // job → AbortController
+    this.timedOut = new Set(); // running jobs whose time is up
+    this.retrying = new Map(); // job → the timer that queues it again when its retry is due
+    this.retry = retry === null ? null : { max: 3, backoff: () => 0, when: () => true, ...retry };
+    this.timeout = timeout;
     this.workers = new Set(); // the worker clients that handlers started, until they exit
     this.stopped = false;
     this.scheduled = false;
     this.waiting = []; // resolvers of settled()
-    // Jobs that were running when the server stopped are queued again (J4).
+    // Jobs that were running when the server stopped are queued again (J4), as many times as
+    // bootRestarts allows (J10). A server that closes queues its running jobs itself (stop), so
+    // these are jobs of a server that stopped without closing.
     this.well.atomic(() => {
       for (const job of fountain.state.jobs.members()) {
+        if (job.state === "queued" && typeof(job.retryAt) === "number") this.retryLater(job);
         if (job.state !== "running") continue;
+        job.boots = (job.boots || 0) + 1;
+        if (job.boots > bootRestarts) {
+          job.state = "failed";
+          this.onChange(job, "running", "failed");
+          job.error = "It was running when the server stopped without closing, " + job.boots + " times: it may be what stopped it.";
+          job.worker = null;
+          fountain.state.jobs.delete(job);
+          continue;
+        }
         job.state = "queued";
+        job.worker = null;
         this.onChange(job, "running", "queued");
       }
     });
@@ -170,12 +200,12 @@ export class JobRunner {
     if (this.stopped) return;
     while (this.running.size < this.concurrency) {
       // The queue holds queued and running jobs: the first that is not running is next.
-      const candidates = this.fountain.state.jobs.members({ limit: this.running.size + 1 });
-      const job = candidates.find((candidate) => !this.running.has(candidate) && candidate.state === "queued");
+      const candidates = this.fountain.state.jobs.members({ limit: this.running.size + this.retrying.size + 1 });
+      const job = candidates.find((candidate) => !this.running.has(candidate) && !this.retrying.has(candidate) && candidate.state === "queued");
       if (job === undefined) break;
       this.start(job);
     }
-    if (this.running.size === 0 && this.fountain.state.jobs.first() === undefined) {
+    if (this.running.size === 0 && this.retrying.size === 0 && this.fountain.state.jobs.first() === undefined) {
       for (const resolve of this.waiting.splice(0)) resolve();
     }
   }
@@ -189,7 +219,17 @@ export class JobRunner {
       this.onChange(job, from, "running");
       job.attempts = (job.attempts || 0) + 1;
       job.error = null;
+      job.retryAt = null;
     });
+    const limit = typeof(this.timeout) === "number" ? this.timeout : this.timeout !== null && typeof(this.timeout) === "object" ? this.timeout[job.kind] : undefined;
+    let timer = null;
+    if (typeof(limit) === "number" && limit > 0) {
+      timer = setTimeout(() => {
+        this.timedOut.add(job);
+        controller.abort(new Error("Timed out after " + limit + " ms."));
+      }, limit);
+      if (typeof(timer.unref) === "function") timer.unref();
+    }
     const context = {
       signal: controller.signal,
       fountain: this.fountain,
@@ -197,7 +237,7 @@ export class JobRunner {
       /** Writes as one transaction: what clients see of it, they see at once. */
       update: (action) => this.well.atomic(action),
       /** Starts a worker client (fountain.fork), which is stopped when the job is cancelled or the jobs are stopped. */
-      fork: (module, options) => this.fork(controller.signal, module, options),
+      fork: (module, options) => this.fork(job, controller.signal, module, options),
     };
     const handler = this.handlers[job.kind];
     Promise.resolve()
@@ -205,20 +245,83 @@ export class JobRunner {
         if (typeof(handler) !== "function") throw new Error("No handler for jobs of kind \"" + String(job.kind) + "\".");
         return handler(job, context);
       })
-      .then(() => this.finish(job, controller.signal.aborted ? "cancelled" : "done", null), (error) => {
-        if (!controller.signal.aborted) this.onError(error, job);
-        this.finish(job, controller.signal.aborted ? "cancelled" : "failed", controller.signal.aborted ? null : String(error && error.message ? error.message : error));
+      .then(() => {
+        if (this.timedOut.has(job)) throw controller.signal.reason;
+        this.finish(job, controller.signal.aborted ? "cancelled" : "done", null);
+      })
+      .catch((error) => {
+        const timedOut = this.timedOut.has(job);
+        if (controller.signal.aborted && !timedOut) return this.finish(job, "cancelled", null);
+        this.onError(error, job);
+        this.failed(job, timedOut ? controller.signal.reason : error);
+      })
+      .finally(() => {
+        if (timer !== null) clearTimeout(timer);
+        this.timedOut.delete(job);
       });
   }
 
-  fork(signal, module, options) {
-    const worker = this.fountain.fork(module, options);
+  /** A job whose handler failed, or ran out of time: tried again if `retry` says so, failed otherwise. */
+  failed(job, error) {
+    const message = String(error && error.message ? error.message : error);
+    const retry = this.retry;
+    let again = false;
+    if (retry !== null && !this.stopped && job.attempts < retry.max) {
+      try {
+        again = retry.when(error, job) !== false;
+      } catch (failure) {
+        this.onError(failure, job);
+      }
+    }
+    if (!again) return this.finish(job, "failed", job.attempts > 1 ? job.attempts + " attempts; last: " + message : message);
+    this.running.delete(job);
+    const delay = Math.max(0, Number(retry.backoff(job.attempts)) || 0);
+    try {
+      this.well.atomic(() => {
+        job.state = "queued";
+        this.onChange(job, "running", "queued");
+        job.error = message;
+        job.retryAt = Date.now() + delay;
+        job.worker = null;
+      });
+    } catch (failure) {
+      this.onError(failure, job);
+    }
+    this.retryLater(job);
+    this.schedule();
+  }
+
+  /** Keeps a job that is to be tried again out of the queue's way until its retry is due. */
+  retryLater(job) {
+    if (this.retrying.has(job)) return;
+    const timer = setTimeout(() => {
+      this.retrying.delete(job);
+      this.schedule();
+    }, Math.max(0, job.retryAt - Date.now()));
+    if (typeof(timer.unref) === "function") timer.unref();
+    this.retrying.set(job, timer);
+  }
+
+  fork(job, signal, module, options = {}) {
+    // While the worker lives, the job says so, and when it was last heard from (J12).
+    let written = 0;
+    const onAlive = (time) => {
+      if (typeof(options.onAlive) === "function") options.onAlive(time);
+      if (this.stopped || job.worker === null || time - written < 1000) return;
+      written = time;
+      this.well.atomic(() => { job.worker = Object.freeze({ ...job.worker, lastSeen: time }); });
+    };
+    const worker = this.fountain.fork(module, { ...options, onAlive });
     this.workers.add(worker);
+    if (worker.pid !== undefined) {
+      this.well.atomic(() => { job.worker = Object.freeze({ pid: worker.pid, started: worker.started, lastSeen: worker.started }); });
+    }
     const stop = () => worker.stop();
     signal.addEventListener("abort", stop, { once: true });
     worker.exited.then(() => {
       this.workers.delete(worker);
       signal.removeEventListener("abort", stop);
+      if (!this.stopped && !this.fountain.closed && job.worker !== null) this.well.atomic(() => { job.worker = null; });
     });
     if (signal.aborted) stop();
     return worker;
@@ -226,7 +329,7 @@ export class JobRunner {
 
   finish(job, state, error) {
     this.running.delete(job);
-    // Stopped with the server: the job stays as it is, running, and is queued again next time (J4).
+    // Stopped with the server: the job was queued again by stop() (J4).
     if (this.stopped) return;
     try {
       this.well.atomic(() => {
@@ -234,6 +337,7 @@ export class JobRunner {
         job.state = state;
         this.onChange(job, from, state);
         job.error = error;
+        job.worker = null;
         if (state === "done") job.progress = 1;
         if (this.fountain.state.jobs.has(job)) this.fountain.state.jobs.delete(job);
       });
@@ -251,11 +355,18 @@ export class JobRunner {
       return;
     }
     if (job.state !== "queued") return;
+    const timer = this.retrying.get(job);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.retrying.delete(job);
+    }
     this.well.atomic(() => {
       job.state = "cancelled";
       this.onChange(job, "queued", "cancelled");
+      job.retryAt = null;
       if (this.fountain.state.jobs.has(job)) this.fountain.state.jobs.delete(job);
     });
+    this.schedule();
   }
 
   /** A promise of the moment no job is queued or running. */
@@ -268,14 +379,29 @@ export class JobRunner {
   }
 
   /**
-   * Stops taking jobs. Those that are running are told to stop, and are queued again when jobs
-   * are next started. Returns a promise of the moment the worker clients they started have exited.
+   * Stops taking jobs. Those that are running are told to stop, and queued again, to run when
+   * jobs are next started. Returns a promise of the moment the worker clients they started have
+   * exited.
    */
   stop() {
     const exited = Promise.all([...this.workers].map((worker) => worker.exited));
     if (this.stopped) return exited;
     this.stopped = true;
     this.removeCommitListener();
+    for (const timer of this.retrying.values()) clearTimeout(timer);
+    this.retrying.clear();
+    try {
+      this.well.atomic(() => {
+        for (const job of this.running.keys()) {
+          if (job.state !== "running") continue;
+          job.state = "queued";
+          job.worker = null;
+          this.onChange(job, "running", "queued");
+        }
+      });
+    } catch (failure) {
+      this.onError(failure, null); // the store closed first: the jobs are queued again at the next start
+    }
     for (const controller of this.running.values()) controller.abort();
     for (const resolve of this.waiting.splice(0)) resolve();
     if (this.fountain.jobRunner === this) this.fountain.jobRunner = null;

@@ -153,6 +153,7 @@ Nothing on the server may run for long without returning to the event loop: not 
 - Do large work as jobs, a bounded piece each.
 - An import of a hundred thousand files is many small transactions with a pause between batches, not one loop.
 - Start `fountain.startWork()` once ([background work](../fountain/documents/background.md)). It runs the collector and the deletion of files between the messages of clients.
+- Work that can hang or crash goes in a worker client or an external program, with limits: `fork(module, { heartbeat, timeout, killTree, stopGrace })` and `runProcess(..., { killTree })`, and jobs with `retry` and `timeout` ([workers](../fountain/documents/workers.md), section 1; [jobs](../fountain/documents/jobs.md)). `await worker.exited` says how it ended; when it is not `"done"`, write that into the object the work was for, so the page shows it.
 
 ---
 

@@ -7,7 +7,7 @@ do. (An agent asked to change Liquefy itself should read the README and document
 it changes instead.)
 
 Liquefy is not in any model's training data. Everything you need is in this repository: read it,
-and do not fill gaps with what other frameworks do. The stack is at version 0.1: ready for
+and do not fill gaps with what other frameworks do. The stack is at version 0.2: ready for
 internal tools, not yet for the open internet. Expect rough edges.
 
 ## What kind of application this is

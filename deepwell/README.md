@@ -123,6 +123,21 @@ the encoding of values and records.
 npm test -w @liquefy/deepwell
 ```
 
+## Upgrading from 0.1
+
+Deepwell 0.2 takes Aquifer 0.2, and its lock: see Aquifer's README.
+
+- A Directory's release waits until the store has its file root, whatever order a server starts
+  in, and one that fails `releaseAttempts` times (10) is given up: its folder is moved to
+  `.unowned/` under the root, where a person decides, and `releaseNext()` rejects, saying so.
+- Claimed names may now be what people type: letters of any language, spaces, punctuation. Names
+  that were refused before are still refused if Windows refuses them.
+- `files.sweep()` looks in every claimed directory too, and reports paths relative to the root,
+  such as `book/stray`. Pass `consider(path)` to leave an application's own folders out.
+- Indexes keep their members, as before. An index that only orders objects kept elsewhere can now
+  say `static weak = true`, a secondary index ([indexes](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/indexes.md), section 9). An index made weak keeps the members
+  it holds strongly until `rebuild()`.
+
 ## Documents
 
 - [design.md](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/design.md) - what Deepwell is for, loading and

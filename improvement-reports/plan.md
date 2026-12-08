@@ -10,7 +10,7 @@ Aquifer, Deepwell and Fountain for the rest, each a minor version while at 0.x.
 
 ## Step 1. Cascade 4 upgrade: small, documents and one guard (phase 0, done in the studio)
 
-**Done** in cascade.component 4.1.0, not yet released. The import map was checked in a browser: the manual's example
+**Done** in cascade.component 4.1.0. The import map was checked in a browser: the manual's example
 runs with no bundler.
 
 1. `cascade/docs/upgrading-to-4.md`: a first section, "The reactive package is renamed": `@liquefy/cascade.reactive`
@@ -27,7 +27,7 @@ Release: cascade.component 4.1.0 (a new check), and the others only if their REA
 
 ## Step 2. One server per database (phase 1)
 
-**Done** in Aquifer 0.2.0, not yet released, with Deepwell and Fountain 0.1.4, which take it. Checked with the
+**Done** in Aquifer 0.2.0, with Deepwell and Fountain 0.2.0, which take it. Checked with the
 picture library: a second server on the same data directory refuses, naming the first; after the first is killed, the
 next start takes the lock over with a warning. Not covered: macOS (nothing is refused there), and a Windows mapped
 drive, which is detected by `fsutil` but could not be tried here.
@@ -52,7 +52,7 @@ over; a replaced `statfs` that says `nfs`.
 
 ## Step 3. A trusted local user (phase 2)
 
-**Done** in Fountain 0.2.0, not yet released (it also takes Aquifer 0.2.0, from step 2). One change from what is
+**Done** in Fountain 0.2.0 (it also takes Aquifer 0.2.0, from step 2). One change from what is
 written below: `serveWebSockets` attached to an HTTP server does not decide where that server listens, so it
 cannot refuse to listen. With a local user, it refuses every connection that does not arrive over loopback, and
 reports through `onError` when the server listens beyond it. On a port of its own, it listens on `127.0.0.1`. A
@@ -72,7 +72,7 @@ From the login report, the part the studio needs first:
 
 ## Step 4. Objects that own folders (phase 3)
 
-**Done** in Deepwell 0.2.0 and Aquifer 0.2.0 (`db.pathTo`, `db.tombstoneCount`), not yet released, except weakly
+**Done** in Deepwell 0.2.0 and Aquifer 0.2.0 (`db.pathTo`, `db.tombstoneCount`), except weakly
 held index members (item 7's second half), which is step 7. How it differs from what is written below:
 
 - Item 1: the order at start is made safe by having the releases wait, not by `open({ files })`. A class with a
@@ -116,7 +116,7 @@ them:
 
 ## Step 5. Workers that die, and jobs that hang (phases 4 and 5)
 
-**Done** in Fountain 0.2.0, not yet released, with step 3. The breaking change to `exited` is in the same version.
+**Done** in Fountain 0.2.0, with step 3. The breaking change to `exited` is in the same version.
 How it differs from what is written below:
 
 - A process that dies of an error is told from one that exits with a code by what Node prints on stderr as it
@@ -162,7 +162,7 @@ grandchildren, needs a Windows variant.
 
 ## Step 6. Login through another system, and HTTP (phase 7)
 
-**Done** in Fountain 0.2.0, not yet released, with steps 3 and 5. The user model, A3a and A5 to A8, says so.
+**Done** in Fountain 0.2.0, with steps 3 and 5. The user model, A3a and A5 to A8, says so.
 How it differs from what is written below:
 
 - The cookie is not set over the socket, which cannot set one. `sessionCookie(fountain, options)` is a small
@@ -198,7 +198,7 @@ How it differs from what is written below:
 
 ## Step 7. Primary and secondary indexes (phase 3)
 
-**Done** in Deepwell 0.2.0 and Aquifer 0.2.0, not yet released, with step 4. Deepwell's indexes.md, section 9
+**Done** in Deepwell 0.2.0 and Aquifer 0.2.0, with step 4. Deepwell's indexes.md, section 9
 (W1 to W6), says what it does; the guide, section 2.1, teaches both kinds.
 
 Decision D4, as Robert put it: both kinds are needed. An index keeps its members by default, a **primary** index,

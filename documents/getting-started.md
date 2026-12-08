@@ -13,7 +13,7 @@ It is four parts, named for the path water takes from under ground to the user:
 | [Fountain](../fountain#readme) | on the server | Users, sessions and rules for reading and writing, and the protocol: each client is sent what its subscriptions select, and every change to it. |
 | [Cascade](../cascade.component#readme) | in the browser | The front end: components that render the objects a client holds, and change only what changed. |
 
-**Status.** Cascade is released on npm, and so are Aquifer, Deepwell and Fountain, which are prototypes, at 0.1.0. The stack is ready to try for internal tools, not yet for the open internet.
+**Status.** Cascade is released on npm, and so are Aquifer, Deepwell and Fountain, which are prototypes, at 0.2.0 (each package's README says what changed from 0.1). The stack is ready to try for internal tools, not yet for the open internet.
 
 ---
 

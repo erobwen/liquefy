@@ -101,6 +101,17 @@ needs from it:
   a transaction can neither read nor write it, and `onReclaimed` comes when
   it is gone.
 
+## Upgrading from 0.1
+
+- An `LmdbStore` locks its directory while it is open (`server.lock`). A second opening, by
+  another process or the same one, throws a `StoreLockError` naming the first: close a store
+  before opening it again, also in tests. A lock left by a process that was killed, on the same
+  host, is taken over with a warning.
+- A database on a network disk is refused. Move it to a local disk, or open it with
+  `{ networkDisk: true }` if you have made sure only one process ever opens it.
+- The `tombstone(id, fields, isDead)` hook is given a third argument, which a hook that does not
+  need it ignores.
+
 ## Documents
 
 - [persistent-garbage-collection.md](https://github.com/erobwen/liquefy/blob/main/aquifer/documents/persistent-garbage-collection.md) - the collector's design

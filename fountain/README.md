@@ -155,6 +155,27 @@ node tools/simulate.js --seeds 1-500            # a sweep
 node tools/simulate.js --seeds 282 --kind memory   # one run again
 ```
 
+## Upgrading from 0.1
+
+Fountain 0.2 takes Aquifer 0.2 and Deepwell 0.2: see their READMEs.
+
+- **The protocol's records name their identity `$id`, and a client's new objects `$temp`**,
+  where they were `id` and `temp`. The server and its clients must be of 0.2 together; a tab
+  open on older code is reloaded through code versions, as for any deploy. A field of the
+  application's named `id` or `temp` now arrives as its own.
+- **`serveWebSockets` refuses pages of another origin.** Serve the page and the socket from one
+  origin, or name the page's origin in `allowedOrigins`; `allowedOrigins: false` lets any page
+  connect, as 0.1 did.
+- **A worker's `exited` resolves to `{ code, signal, reason, error, stderr }`**, where it gave the
+  exit code. `end.code` is still the code.
+- **Jobs.** A job found running at more than `bootRestarts` starts (3) of a server that did not
+  close is failed: it may be what stopped the server. A server that closes queues its running
+  jobs itself.
+- **Sessions.** Connections that come with the same token share one session: signing out in one
+  tab ends the sign-in in every tab. A worker's token is kept in memory only.
+- `fountain.call(session, "signInWith", ...)` with a login service that answers later fails,
+  saying so: server code uses `await fountain.callAsync(...)`.
+
 ## Documents
 
 The design is in [the whitepaper](https://github.com/erobwen/liquefy/blob/main/fountain/whitepaper.md), which lists the decisions

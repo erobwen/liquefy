@@ -1287,7 +1287,7 @@ A persistent repeater must be triggered by changes to objects that are not in me
 
 A key that reads only its member needs no stored dependencies: any write to the member evaluates the key again. A key that reads other objects stores a dependency record for each, and a write to such an object triggers the members that depend on it. Work caused by an object that very many keys read is done in the background, and its dependency records can be replaced by a single coarse one.
 
-An index holds its members weakly, and its own removal code is called before a member is reclaimed.
+A secondary index holds its members weakly, and its own removal code is called for a member that is reclaimed; a primary index, the collection that owns its members, holds them strongly.
 
 The mechanism is described in [Deepwell's design](../deepwell/documents/design.md), section 7.2.
 
@@ -1362,7 +1362,7 @@ In brief:
 **What the layers above need from it**
 
 - **Volatile roots.** An object held by a selection, by a `load`, or by a client's undo history must not be reclaimed, though nothing in the database may refer to it any longer (sections 3.7 and 8.11).
-- **Weak references.** An index holds its members weakly, and its own removal code is called before a member is reclaimed (section 5.4).
+- **Weak references.** A secondary index holds its members weakly, and its own removal code is called for a member that is reclaimed (section 5.4).
 - **The same write barrier for migrations.** A lazy migration changes references while an object is being loaded, and must go through the barrier like any other transaction (section 6).
 - **A change set per transaction, and the commit that last changed each record.** Everything reactive is triggered from the first (section 3.6), and reconnecting clients are served from the second (section 8.14).
 - **Regions, possibly, as a unit of other things**: of selection (section 3.5), and of distribution between servers (section 8.7).

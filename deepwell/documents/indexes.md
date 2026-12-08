@@ -2,9 +2,9 @@
 
 *Specification, draft. Part of [Deepwell](../README.md), with [its design](design.md), whose sections 6 and 7 it details for steps 8 and 9 of the roadmap: a B-tree of persistent objects, with keys that read their member, and keys that read other objects. It is implemented in `src/indexes.js`, with what a store adds in `src/well.js`.*
 
-This document states what an index is, what a key is, how the tree is stored, what a member knows of its indexes, when a key is evaluated again, and how a key that reads other objects is evaluated again when one of them is written. Each rule that can be checked is stated as an invariant, with who maintains it and how it is verified, in the style of [the data model](data-model.md).
+This document states what an index is, what a key is, how the tree is stored, what a member knows of its indexes, when a key is evaluated again, how a key that reads other objects is evaluated again when one of them is written, and how an index that holds its members weakly lets them go. Each rule that can be checked is stated as an invariant, with who maintains it and how it is verified, in the style of [the data model](data-model.md).
 
-What is not done is listed in section 9.
+What is not done is listed in section 10.
 
 ---
 
@@ -19,6 +19,8 @@ What is not done is listed in section 9.
 - **Filed under.** A member is filed under the key of its entry. That may differ from its key now only inside the transaction that wrote the member (T2), or while the member is stale (D3).
 - **Source.** A synchronized object, other than the member, that a member's key read a field of.
 - **Stale.** A member is stale when one of its sources was written and its key has not been computed since. An index is stale while it has stale members.
+- **Primary index.** An index that holds its members strongly, which is the default: what is in it is kept because it is in it. The collection that owns a kind of object, such as every picture of a library.
+- **Secondary index.** An index that holds its members weakly (`static weak = true`, section 9): it orders objects that something else keeps, such as the same pictures by date, and a member that nothing else keeps is reclaimed, and leaves it.
 
 ---
 
@@ -64,7 +66,19 @@ A range is `{ from, to, after, before, limit, reverse }`, all optional. `from` a
 
 `keyChanged(member, oldKey, newKey)` is called when a member's key is found to have changed (T1). What it does by default is move the entry. A subclass that maintains more than the tree extends it.
 
-`static order` is the most entries a node may hold: 32 by default, at least 4. `static immediate` is how many keys may read one object and still be computed again in the transaction that writes it: 16 by default (D3).
+`static order` is the most entries a node may hold: 32 by default, at least 4. `static immediate` is how many keys may read one object and still be computed again in the transaction that writes it: 16 by default (D3). `static weak = true` makes a secondary index, which does not keep its members (section 9):
+
+```javascript
+class Pictures extends Index {                       // primary: it keeps every picture
+    keyOf(picture) { return picture.name; }
+}
+class PicturesByDate extends Index {                 // secondary: it orders what is kept elsewhere
+    static weak = true;
+    keyOf(picture) { return picture.taken; }
+}
+```
+
+An object is kept by one primary index, or by another reference, and is in as many secondary indexes as it is ordered by. To remove it, it is taken out of what keeps it; the secondary indexes let it go by themselves. With primary indexes only, it would be kept until it was taken out of every one of them, and one that is forgotten keeps it, and the files it owns, for ever (`whyAlive` finds which).
 
 An index is used the same way on objects that are not stored. Nothing in it depends on a store, except what section 5 says of records.
 
@@ -156,7 +170,7 @@ This is what makes a write to a member find its entry, with nothing looked up in
 **M2. A member's record of an index is stored when it changes.** A stored member whose record of an index changed is written in that transaction, also when none of its fields changed.
 *Maintained by:* `Well.noteChanged`.
 
-**M3. A member does not keep an index alive, and an index keeps its members.** The reference from a member to an index is weak. The references from the leaves to the members are strong: a member of a stored index is stored, and is not reclaimed while it is a member.
+**M3. A member does not keep an index alive, and a primary index keeps its members.** The reference from a member to an index is weak. In a primary index, the references from the leaves to the members are strong: a member of a stored index is stored, and is not reclaimed while it is a member. In a secondary index they are weak (W1).
 
 **M4. An index that is gone is forgotten.** A member's record of an index whose record has been reclaimed is dropped when the member's indexes are next looked at.
 *Verified by:* a test that removes an index, lets the collector reclaim it, and writes a former member.
@@ -233,13 +247,36 @@ A stale index that nothing has read since the store was opened is not in memory,
 
 ---
 
-# 9. Not done
+# 9. Secondary indexes: members held weakly
+
+A secondary index's leaves, those of `dependencies` too, refer to its members by weak references. Taking a member out of the tree is more than clearing a reference: the leaf may have to be joined with another, and the parent changed (design section 7.2). So the collector does not do it. As it deletes a member's record, it keeps, in a tombstone, where the record said the member was filed: for each index that is not being reclaimed with it, the key, the sequence number and the sources. Deepwell then takes those entries out, with the index's own code.
+
+**W1. A secondary index does not keep its members.** A member of a secondary index that nothing else keeps is unreachable, and the collector reclaims it. `whyAlive` does not show the index.
+*Verified by:* a test that takes a member out of what kept it, sees that nothing keeps it, and collects.
+
+**W2. A member that is reclaimed leaves its secondary indexes.** Its entries, and those of its sources in `dependencies`, are taken out at the store's next step of background work (`work()`), right after the collector's step that reclaimed it, in one transaction for up to 256 members, and `size` counts it no more. The tombstone is then cleared, or kept for a release, if the member's class has one (design section 9.5). Tombstones that a store that stopped left are found when it next works. An entry that is not there, or whose member is still there, is left: taking out twice does nothing. A member that is reclaimed with its index, primary or secondary, leaves no tombstone. An object in memory whose record was reclaimed is in no index, if it is stored again.
+*Verified by:* tests of a member reclaimed and taken out, with what its key read; of a store stopped between the collector's step and the taking out, opened again; of a member with a release, released after; of an index reclaimed with its members, leaving no tombstone; and a fuzzer of adds, writes, deletes and reclaims, which compares the index with what is kept and in it, and checks the store.
+
+**W3. What is being reclaimed is passed over.** A member in a cohort that the collector is deleting is gone from its first step (data model, O3), and the entries of members reclaimed and not yet taken out stay in the tree until then. `members`, `keys`, `entries`, `first`, `last` and `get` pass over them, without counting them against `limit`, so that a page is full while there are members to fill it: Fountain's queries take a page that is short to be the last. Whether a member is there is answered from its identity, without loading it. `size` counts them until they are taken out (W2), and `check()` does not count them as wrong.
+*Verified by:* a test that pages through a tree several levels deep, one collector step at a time, while a third of its members are reclaimed.
+
+**W4. A secondary index does not store what it holds.** A member added in a transaction to a stored secondary index, which nothing stores when the transaction ends, is taken out before it is stored: it is not stored, and is not a member. An index that is not stored holds what it is given.
+*Verified by:* a test that adds one member that nothing keeps, and one that is put in an array and taken out again, in one transaction.
+
+
+**W5. A secondary index lists a member until it is reclaimed.** A member that nothing keeps any more stays in the index, and is given by its reads, until the collector reclaims it, in the background. An application that shows the index, in a live query say, takes the member out of it as well, so that people see it go at once; leaving that to the collector only makes it go later.
+
+**W6. Whether an index is weak is read when an entry is filed.** `static weak` is read by `add`, by `keyChanged` and by `rebuild()`, as they file an entry. An index whose class changes from strong to weak keeps the entries it has strongly, until they move or `rebuild()` files them again; one that changes from weak to strong, the other way.
+*Verified by:* a test that makes a strong index weak, and sees its member kept until `rebuild()`, and let go after.
+
+---
+
+# 10. Not done
 
 - **Coarse dependency records** (design section 7.2): one record saying that an index as a whole depends on an object, in place of an entry for each key that reads it.
 - **A key that throws while the index works in the background** (whitepaper section 8.16): the step fails, and is tried again. It should not stop the index.
 - **Finding stale indexes that are not in memory** (D4).
 - **Member sets that follow a selection** (design section 6.2). Members are added and removed by calling `add` and `delete`.
-- **Weak holding of members** (design section 7.2), which needs the collector to call the index's removal code before it reclaims a member. An index holds its members (M3).
 - **Rebuilding when the class of an index changes.** `rebuild()` exists, and must be called; a version of the index class is not yet a reason for it, and an index being rebuilt does not say how much of its member set it covers (design section 7.3).
 - **A store that waits** (design section 3.7). Moving an entry reads nodes as they are needed, which only a store that answers at once allows.
 - **Indexes over volatile objects**, and arrays or classless objects as members.

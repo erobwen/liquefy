@@ -51,8 +51,9 @@ between batches, to watch them work.
   page of pictures with their jobs and thumbnails, and one node with everything converted from it.
 - `server.js` - the session's methods, each answered at once (import, verify, browse, search,
   preview, convert, remove, drop a preview, cancel, explore, tag, batch convert, scrub), the job handlers that do the
-  work with the converter, and the indexes that hold the pictures: in the order of their originals,
-  by name, and one for each tag, of the pictures that have it. An index files a member under one
+  work with the converter, and the indexes of the pictures: in the order of their originals,
+  which keeps them, and by name and one for each tag, of the pictures that have it, which are
+  secondary indexes, and do not (Deepwell's indexes.md, section 9). An index files a member under one
   key, so a picture with five tags is in five indexes; a path of several tags is a query of the
   smallest of them, filtered by the others. A tag that loses its last picture is kept, and not
   listed, so that a query of a path with it stays live. A page of the library, and of a search, is a live query of one of them, a hundred

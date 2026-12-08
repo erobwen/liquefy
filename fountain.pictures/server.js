@@ -50,15 +50,28 @@ class PicturesByOriginal extends Index {
 
 /**
  * The pictures by name, without regard to case: what the search reads. A rename moves a picture
- * in it, in the transaction that renamed it (Deepwell's indexes.md T1).
+ * in it, in the transaction that renamed it (Deepwell's indexes.md T1). A secondary index: it
+ * orders what PicturesByOriginal keeps, and does not keep a picture itself (indexes.md
+ * section 9), so a picture that leaves the library goes, with its files, whether or not it
+ * was taken out of this one too.
  */
 class PicturesByName extends Index {
+  static weak = true;
   keyOf(picture) { return picture.name.toLowerCase(); }
 }
 
 /**
+ * The pictures that have a tag, in the order of their originals: a secondary index, like
+ * PicturesByName. Tags made before it have a PicturesByOriginal, which keeps what it holds.
+ */
+class TaggedPictures extends Index {
+  static weak = true;
+  keyOf(picture) { return picture.original; }
+}
+
+/**
  * The tags by name: what holds them, and what a client's list of tags reads. A tag has an index
- * of its own, `pictures`, a PicturesByOriginal of the pictures that have it: an index files a
+ * of its own, `pictures`, a TaggedPictures of the pictures that have it: an index files a
  * member under one key (Deepwell's indexes.md), so a picture with five tags is a member of five
  * indexes. A path of several tags is a query of the smallest of them, filtered by the others.
  */
@@ -75,7 +88,7 @@ class BatchesByNumber extends Index {
 class ConversionsOfBatch extends Index {
   keyOf() { return 0; }
 }
-registerClasses({ PicturesByOriginal, PicturesByName, TagsByName, BatchesByNumber, ConversionsOfBatch });
+registerClasses({ PicturesByOriginal, PicturesByName, TaggedPictures, TagsByName, BatchesByNumber, ConversionsOfBatch });
 
 /**
  * Where the pictures of a path are read from: the index of the tag that the fewest pictures
@@ -196,7 +209,7 @@ function addTag(root, picture, name) {
   let [tag] = root.tags.get(name);
   if (tag === undefined) {
     tag = new Tag(name);
-    tag.pictures = new PicturesByOriginal();
+    tag.pictures = new TaggedPictures();
     root.tags.add(tag);
   }
   tag.pictures.add(picture);
@@ -470,7 +483,10 @@ class PicturesSession extends Session {
   /**
    * Removes pictures and conversions: each is taken out of where it is, and that is all. What it
    * owned, its conversions, thumbnails and directories, goes in the background (guide, section 2.1).
-   * A picture is where its indexes are, which hold their members (Deepwell's indexes.md M3).
+   * A picture is kept by the library's index of them (Deepwell's indexes.md M3); the others
+   * are secondary, and would let it go by themselves once it is reclaimed (section 9). It is
+   * taken out of them here all the same, so that a page or a search that shows it loses it now,
+   * not when the collector comes to it, and so that its tags' counts are right.
    */
   remove(...nodes) {
     signedInOnly(this);

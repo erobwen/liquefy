@@ -26,8 +26,9 @@
  *   tx.lastChanged(id), db.lastChanged(id)       the commit that last changed an object
  *   onReclaimed(ids)                             called after a collector step has committed
  *   db.isDead(id), db.deadCheck()                in a cohort being reclaimed: about to be deleted
- *   tombstone(id, fields), db.tombstones(),      what to keep of a reclaimed object, written
- *   db.clearTombstone(id)                        in the transaction that deletes it
+ *   tombstone(id, fields, isDead),               what to keep of a reclaimed object, written
+ *   db.tombstones(), db.tombstone(id),           in the transaction that deletes it; isDead(other)
+ *   db.clearTombstone(id), db.clearTombstones()  says whether another goes too, or has gone
  *   db.tombstoneCount()                          how many tombstones are not yet cleared
  *   db.pathTo(id)                                what keeps an object alive: a path from ROOT
  *   db.collector.backlog()                       how much collector work is pending
@@ -352,9 +353,22 @@ export class Database {
     return this.store.first(keys.tombstonePrefix) !== undefined;
   }
 
+  /** The tombstone of one object, or undefined if it has none. */
+  tombstone(id) {
+    return this.store.get(keys.tombstoneKey(id));
+  }
+
   /** Clears a tombstone: what it stood for has been released. */
   clearTombstone(id) {
     this.store.transaction((tx) => tx.delete(keys.tombstoneKey(id)));
+  }
+
+  /** Clears many tombstones, in one transaction. */
+  clearTombstones(ids) {
+    if (ids.length === 0) return;
+    this.store.transaction((tx) => {
+      for (const id of ids) tx.delete(keys.tombstoneKey(id));
+    });
   }
 
   /** Ids of all stored objects. */

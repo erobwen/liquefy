@@ -56,6 +56,23 @@ picture.preview = null;                                // the preview's files wi
 - A tree that is on disk already is taken over with `files.adopt`; a claimed directory is renamed or moved with `files.rename` and `files.move`, never on disk by hand. `fileRoot(well, dir, { grace })` keeps released directories in `.removed/` for a while, and claiming one again brings it back. `files.sweep()` reports what lies under the root that nothing owns.
 - A directory that stays when it should go is kept by something: `well.whyAlive(object)` says what, often an index the object was not taken out of. `well.pendingReleases` counts what is still to be deleted, for a status shown to people.
 
+**An object is kept by one index, and ordered by the others.** An index is a primary index by default: it keeps what is in it, as an array does. Give each kind of object one primary index, the collection it lives in, and make every other order of the same objects a secondary index, with `static weak = true` ([indexes](../deepwell/documents/indexes.md), section 9). A secondary index does not keep its members: once an object is out of what keeps it, the collector reclaims it, and it leaves every secondary index by itself, with nothing forgotten that would keep it and its files.
+
+```javascript
+class Pictures extends Index { keyOf(picture) { return picture.original; } }                       // keeps them
+class PicturesByName extends Index { static weak = true; keyOf(picture) { return picture.name; } }  // orders them
+
+root.pictures.add(picture);            // what keeps it
+root.picturesByName.add(picture);      // what the search reads
+
+root.pictures.delete(picture);         // removed: it goes, with what it owns
+root.picturesByName.delete(picture);   // optional: a search loses it now, not when the collector comes
+```
+
+- A secondary index lists a member until the collector reclaims it, which is in the background, a while after nothing keeps it. Where people see the order, as in a live query, take the object out of it too, as it is removed. Where nothing shows it, leave that to the collector.
+- An object added to a secondary index, and to nothing that keeps it, is not stored: the index lets it go at the end of the transaction.
+- Whether an index is weak is read when an entry is filed. An index made strong before keeps the members it holds strongly; `rebuild()` files them all again.
+
 ## 2.2 Shared state, not messages
 
 **Whatever a client should see is a field of a shared object.** The state of a conversion, how far it has come, why it failed: fields. Do not invent a message, an event or a notification for it.

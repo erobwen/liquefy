@@ -73,7 +73,7 @@ From the login report, the part the studio needs first:
 ## Step 4. Objects that own folders (phase 3)
 
 **Done** in Deepwell 0.2.0 and Aquifer 0.2.0 (`db.pathTo`, `db.tombstoneCount`), not yet released, except weakly
-held index members (item 7's second half), which is a step of its own. How it differs from what is written below:
+held index members (item 7's second half), which is step 7. How it differs from what is written below:
 
 - Item 1: the order at start is made safe by having the releases wait, not by `open({ files })`. A class with a
   static `canRelease(well)` that says false has its tombstones passed over, without counting as failures, and
@@ -195,6 +195,33 @@ How it differs from what is written below:
    - The user model: providers, `admit`, cookies, `authenticate`.
    - The guide's "Never do these": an HTTP route for uploads and downloads is allowed, authorized with
      `authenticate`, until blobs over HTTP (whitepaper 8.17) are built.
+
+## Step 7. Primary and secondary indexes (phase 3)
+
+**Done** in Deepwell 0.2.0 and Aquifer 0.2.0, not yet released, with step 4. Deepwell's indexes.md, section 9
+(W1 to W6), says what it does; the guide, section 2.1, teaches both kinds.
+
+Decision D4, as Robert put it: both kinds are needed. An index keeps its members by default, a **primary** index,
+the collection a kind of object lives in. One whose class says `static weak = true` is a **secondary** index,
+which orders objects that something else keeps: it holds them by weak references, and a member that is reclaimed
+leaves it.
+
+1. **Weak leaves.** A secondary index's leaves, and those of `dependencies`, hold weak references. `whyAlive`
+   does not show it.
+2. **Taken out after the collector.** As the collector deletes a member's record, Aquifer's `tombstone` hook keeps
+   where it was filed in each index that is not reclaimed with it (the hook is given `isDead(other)` for that).
+   Deepwell takes the entries out with the index's own code at the next `work()`, right after the collector's
+   step, and clears the tombstone, or leaves it for a release. A store that stopped in between finds them when it
+   next works. Aquifer gets `db.tombstone(id)` and `db.clearTombstones(ids)`.
+3. **Reads pass over what is being reclaimed**, without counting it against `limit`, so that a query's page is
+   full. `size` counts it until it is taken out.
+4. **A secondary index stores nothing.** A member added in a transaction that nothing stores is taken out at its
+   end, rather than the transaction being refused.
+
+How it differs from the design (Deepwell's design, 7.2): the index's removal code runs after the collector's step,
+not before the reclaim, from a tombstone written in the step's transaction. A secondary index lists a member until
+it is reclaimed, which can be a while after nothing keeps it, so an application that shows the index still takes a
+removed object out of it, for people to see it go at once; the picture library does.
 
 ## Decisions before the work starts
 

@@ -65,9 +65,11 @@ clients, or as [worker clients](https://github.com/erobwen/liquefy/blob/main/fou
 which may run elsewhere. Several servers on one database are the
 [whitepaper's](https://github.com/erobwen/liquefy/blob/main/fountain/whitepaper.md) later design (8.7), not built.
 
-A `tombstone(id, fields)` hook is asked as each record is reclaimed, and what it
-returns is kept, in the same transaction, until it is cleared: how the layer
-above releases what an object stood for outside the database, such as a file.
+A `tombstone(id, fields, isDead)` hook is asked as each record is reclaimed, and
+what it returns is kept, in the same transaction, until it is cleared: how the
+layer above releases what an object stood for outside the database, such as a
+file, or takes it out of an index that holds it weakly. `isDead(other)` says
+whether another object goes with it.
 `db.tombstoneCount()` says how many wait. `db.pathTo(id)` gives the path of
 strong references from ROOT that keeps an object alive, for debugging.
 

@@ -154,6 +154,13 @@ export class Well {
     this.migrationFailures = new Map(); // identity → error, of the records that pass could not migrate
 
     // External resources (design section 9.5): what is to be released, and how it went.
+    // Members of weak indexes that were reclaimed (indexes.md W2): identities whose tombstone
+    // says where they were filed, written in the collector's step that has not yet been told of,
+    // and those to take out of their indexes at the next step of background work. Tombstones
+    // left by a store that stopped in between are found at the first.
+    this.buried = new Set();
+    this.toDrop = new Set();
+    this.dropScanned = false;
     this.releasing = new Set(); // identities whose release is under way
     this.releaseFailures = new Map(); // identity → { error, at, attempts }: tried again after a while
     this.releaseRetry = options.releaseRetry ?? 5000;
@@ -176,7 +183,7 @@ export class Well {
         const object = entry && entry.deref();
         return object !== undefined && this.holdsOf(object) > 0;
       },
-      tombstone: (id, record) => this.tombstoneFor(record),
+      tombstone: (id, record, isDead) => this.tombstoneFor(id, record, isDead),
     });
     this.lastCommit = this.db.commit();
     this.countReleases();
@@ -650,6 +657,24 @@ export class Well {
       journal = [...journal, ...this.indexes.takeJournal()];
     }
 
+    // Members of weak indexes that nothing stores leave them (indexes.md W4).
+    this.suspendFlush++;
+    this.direct++;
+    try {
+      this.dropUnkept();
+    } catch (error) {
+      const failed = this.events;
+      this.changed = new Set();
+      this.noted = new Set();
+      this.events = [];
+      this.rollBack(failed, [...journal, ...this.indexes.takeJournal()]);
+      throw error;
+    } finally {
+      this.direct--;
+      this.suspendFlush--;
+    }
+    journal = [...journal, ...this.indexes.takeJournal()];
+
     if (this.changed.size === 0) {
       this.storingHooks = [];
       this.writePins();
@@ -914,6 +939,46 @@ export class Well {
     if (!this.isStored(object)) return;
     this.changed.add(object);
     this.noted.add(object);
+  }
+
+  /**
+   * Members added to a weak index in this transaction that nothing stores leave it: it does not
+   * keep them, and they are not stored (indexes.md W4). Run at the end of a transaction, before
+   * what it wrote is stored.
+   */
+  dropUnkept() {
+    const added = this.indexes.takeWeakAdded();
+    if (added.length === 0) return;
+    let reached = null;
+    for (const [index, member] of added) {
+      if (this.model.identityOf(member) !== undefined || !index.has(member)) continue;
+      reached ??= this.reachedNew();
+      if (!this.isStored(index) && !reached.has(index)) continue; // an index in memory holds what it is given
+      if (!reached.has(member)) index.delete(member);
+    }
+  }
+
+  /**
+   * The objects that are not stored, and that the stored objects written in this transaction
+   * refer to, directly or through others: what will be stored when it commits. A weak reference
+   * keeps nothing, and is not followed.
+   */
+  reachedNew() {
+    const reached = new Set();
+    const written = writtenFields(this.events);
+    const NOTHING = new Set();
+    const visit = (object, fields) => {
+      for (const value of this.referencedObjects(object, fields)) {
+        if (reached.has(value) || this.model.identityOf(value) !== undefined) continue;
+        reached.add(value);
+        visit(value);
+      }
+    };
+    for (const object of this.changed) {
+      if (!this.isStored(object) || this.isVolatile(object)) continue;
+      visit(object, written.get(object) ?? (this.noted.has(object) ? NOTHING : undefined));
+    }
+    return reached;
   }
 
   /** The index with the given identity, for a member that names it, or null if it is gone. */
@@ -1195,9 +1260,12 @@ export class Well {
    * reclaimed with it and is not in memory is gone: such a reference reads as null.
    */
   reclaimed(ids) {
-    if (this.tombstonesWritten) {
+    if (this.buried.size > 0) {
+      for (const id of ids) if (this.buried.delete(id)) this.toDrop.add(id);
+    }
+    if (this.tombstonesWritten && this.toDrop.size === 0) {
       this.tombstonesWritten = false;
-      this.countReleases();
+      this.countReleases(); // or once they are taken out of their indexes
     }
     const objects = [];
     for (const id of ids) {
@@ -1233,6 +1301,7 @@ export class Well {
       this.objects.delete(id);
       if (object === undefined) continue;
       const info = this.model.infoOf(object);
+      this.indexes.forgetRecords(object);
       this.model.clearIdentity(object);
       info.well = undefined;
     }
@@ -1243,23 +1312,90 @@ export class Well {
    *-----------------------------------------------------------------*/
 
   /**
-   * What is kept of a record that the collector deletes: for an object of a class with a static
-   * `release`, its class and its record, so that what it stood for outside the database can be
-   * released afterwards. Written by Aquifer in the transaction that deletes the record.
+   * What is kept of a record that the collector deletes, written by Aquifer in the transaction
+   * that deletes it: for an object of a class with a static `release`, its class and its record,
+   * so that what it stood for outside the database can be released afterwards; and for a member
+   * of indexes that are not reclaimed with it, which are weak ones (indexes.md W2), where it is
+   * filed in them, so that it is taken out.
    */
-  tombstoneFor(record) {
-    const name = record && record.$class;
-    if (typeof(name) !== "string") return undefined;
-    let entry;
-    try {
-      entry = this.model.classByName(name);
-    } catch (error) {
-      return undefined;
+  tombstoneFor(id, record, isDead = () => false) {
+    if (!record) return undefined;
+    const indexes = Array.isArray(record.$indexes)
+      ? record.$indexes.filter(([reference]) => reference && typeof(reference.$weak) === "string" && !isDead(reference.$weak))
+      : [];
+    let releases = false;
+    const name = record.$class;
+    if (typeof(name) === "string") {
+      try {
+        releases = typeof(this.model.classByName(name).Class.release) === "function";
+      } catch (error) {
+        releases = false;
+      }
     }
-    if (!entry || typeof(entry.Class.release) !== "function") return undefined;
-    const { $indexes, $dependents, ...kept } = record;
+    if (!releases && indexes.length === 0) return undefined;
+    const tombstone = {};
+    if (releases) {
+      const { $indexes, $dependents, ...kept } = record;
+      tombstone.record = kept;
+    }
+    if (indexes.length > 0) {
+      tombstone.indexes = indexes;
+      this.buried.add(id);
+    }
     this.tombstonesWritten = true;
-    return { record: kept };
+    return tombstone;
+  }
+
+  /**
+   * Takes members that were reclaimed out of the weak indexes that held them (indexes.md W2),
+   * up to `limit` of them, in one transaction, and clears the tombstones that were kept for that
+   * only. Returns how many members were looked at. The first time, it looks for tombstones that
+   * a store that stopped left.
+   */
+  dropReclaimed(limit = 256) {
+    if (!this.dropScanned) {
+      this.dropScanned = true;
+      for (const { id, value } of this.db.tombstones()) if (value && Array.isArray(value.indexes)) this.toDrop.add(id);
+    }
+    if (this.toDrop.size === 0) return 0;
+    const ids = [];
+    for (const id of this.toDrop) {
+      ids.push(id);
+      if (ids.length >= limit) break;
+    }
+    const byIndex = new Map(); // index identity → [{ key, sequence, sources }]
+    const cleared = [];
+    for (const id of ids) {
+      const tombstone = this.db.tombstone(id);
+      if (!tombstone || !Array.isArray(tombstone.indexes)) continue;
+      for (const [indexId, entry] of this.indexes.decodeMemberships(tombstone.indexes)) {
+        if (!byIndex.has(indexId)) byIndex.set(indexId, []);
+        byIndex.get(indexId).push(entry);
+      }
+      if (tombstone.record === undefined) cleared.push(id);
+    }
+    if (byIndex.size > 0) {
+      this.atomic(() => {
+        for (const [indexId, entries] of byIndex) {
+          const index = this.indexFor(indexId);
+          if (index !== null) index.dropReclaimed(entries);
+        }
+      });
+    }
+    // A tombstone that also waits for a release keeps its list: taking out again what is out
+    // already does nothing.
+    this.db.clearTombstones(cleared);
+    for (const id of ids) this.toDrop.delete(id);
+    if (this.toDrop.size === 0) {
+      this.tombstonesWritten = false;
+      this.countReleases();
+    }
+    return ids.length;
+  }
+
+  /** Whether members that were reclaimed are still to be taken out of weak indexes. */
+  hasDrops() {
+    return this.toDrop.size > 0 || !this.dropScanned;
   }
 
   /** Whether anything is waiting to be released, or being released. */
@@ -1276,7 +1412,15 @@ export class Well {
   }
 
   countReleases() {
-    const pending = this.db.tombstoneCount();
+    // Tombstones that only say where a member was filed are not releases. They are few, and
+    // taken out at once, but for those a stopped store left.
+    let pending = this.db.tombstoneCount();
+    if (this.toDrop.size > 0) {
+      for (const id of this.toDrop) {
+        const tombstone = this.db.tombstone(id);
+        if (tombstone && tombstone.record === undefined) pending--;
+      }
+    }
     if (this.releaseStatus.pending !== pending) this.releaseStatus.pending = pending;
   }
 
@@ -1340,6 +1484,7 @@ export class Well {
     for (let limit = this.releasing.size + this.releaseFailures.size + 1; next === null; limit *= 2) {
       const found = this.db.tombstones(limit);
       for (const { id, value } of found) {
+        if (!value || value.record === undefined) continue; // only where a member was filed (W2)
         const failure = this.releaseFailures.get(id);
         if (this.releasing.has(id) || (failure !== undefined && now - failure.at < this.releaseRetry)) continue;
         // A class that is not registered, or not yet ready, cannot release: its tombstones wait.
@@ -1414,6 +1559,8 @@ export class Well {
     // With `flush`, cuts that are deferred are taken up without waiting for their time: for a
     // store that is otherwise idle, where no later transaction would bring it.
     let done = this.db.collector.run(steps, { flush, deadline: others ? start + budget / 2 : deadline });
+    // Members the collector reclaimed leave their weak indexes before anything else reads them.
+    while (this.hasDrops() && this.dropReclaimed() > 0) done++;
     // Indexes that are stale get as many steps as the collector was offered.
     for (let step = 0; step < steps && performance.now() < deadline && this.indexStep(); step++) done++;
     // Migrations being completed get as many steps as the collector was offered.
@@ -1423,7 +1570,7 @@ export class Well {
     }
     const backlog = this.db.collector.backlog();
     const migrating = this.migrationScan !== null;
-    const indexing = this.indexes.hasWork(this);
+    const indexing = this.indexes.hasWork(this) || this.hasDrops();
     const remaining = migrating || indexing || backlog.cohorts + backlog.items + backlog.structureTasks + backlog.deferrals > 0;
     return { steps: done, remaining, pressure: false, backlog, migrating, migrationFailures: this.migrationFailures.size, indexing, releases: this.hasReleases() };
   }
@@ -1432,6 +1579,9 @@ export class Well {
   workUntilIdle() {
     while (this.migrationStep()) { /* until every record has been looked at */ }
     while (this.indexStep()) { /* until no index is stale */ }
-    this.db.collector.run(Infinity, { flush: true });
+    // Taking reclaimed members out of weak indexes frees nodes, which the collector reclaims.
+    do {
+      this.db.collector.run(Infinity, { flush: true });
+    } while (this.dropReclaimed() > 0);
   }
 }

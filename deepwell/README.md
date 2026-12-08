@@ -96,7 +96,9 @@ key order, reading one node for each level of the tree. A key may read other
 objects, such as `product.price * product.currency.rate`: a write to the
 currency moves the products whose keys read it, in the same transaction if
 they are few, and in the background, with the index saying it is stale, if
-they are many.
+they are many. An index keeps its members, as the primary collection of them;
+one whose class says `static weak = true` is a secondary index, which orders
+objects that something else keeps, and lets go of a member that is reclaimed.
 
 ```javascript
 import { MemoryStore } from "@liquefy/aquifer";

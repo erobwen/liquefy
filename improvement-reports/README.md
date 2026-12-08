@@ -11,7 +11,7 @@ the tests that would show it done. All references are to liquefy at `9da2c93` (2
 |---|---|---|---|
 | [Workers that die, and jobs that hang](workers-that-die.md) | Fountain: `fork`, jobs | 4 (conversions), 5 (batch) | in liquefy: Fountain 0.2.0, not yet released |
 | [Login through another system, and HTTP requests](login-and-http.md) | Fountain: sessions, tokens | 2 (local user), 7 (shared servers) | in liquefy: Fountain 0.2.0, not yet released |
-| [Objects that own folders: a conversion tree](owned-folders.md) | Deepwell: `files`; Aquifer: GC | 3 (the store) | in liquefy: Deepwell 0.2.0, not yet released, all but weakly held index members (use `whyAlive`, and remove nodes from indexes, meanwhile) |
+| [Objects that own folders: a conversion tree](owned-folders.md) | Deepwell: `files`; Aquifer: GC | 3 (the store) | in liquefy: Deepwell 0.2.0, not yet released (weakly held index members as secondary indexes, `static weak = true`) |
 | [One server per database](one-server-per-database.md) | Aquifer / Deepwell: `open` | 1 (where the database lives) | in liquefy: Aquifer 0.2.0, not yet released |
 | [Upgrading a vendored Cascade 3 to 4](cascade-4-upgrade.md) | Cascade packages | 0 (done here) | in liquefy: cascade.component 4.1.0, not yet released |
 

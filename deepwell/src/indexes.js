@@ -120,7 +120,7 @@ function freezeEntries(entries) {
 
 export function createIndexes(model) {
   const world = model.world;
-  const { Synchronized, infoOf, isSynchronized } = model;
+  const { Synchronized, infoOf, isSynchronized, WeakReference } = model;
 
   const state = {
     maintaining: 0, // the index's own code is writing: its nodes may be written (I8)
@@ -131,6 +131,7 @@ export function createIndexes(model) {
     journal: [], // how to undo what a transaction did to what objects know of their indexes
     unnamed: new Map(), // index that is not stored → the objects whose records could not name it (M5)
     stale: new Set(), // the indexes in memory that have background work left (D3)
+    weakAdded: [], // [index, member]: added to a weak index before the member was stored (W4)
     wells: 0, // how many stores are open
   };
 
@@ -171,8 +172,10 @@ export function createIndexes(model) {
   }
   model.registerClass(IndexNode, { name: "Deepwell.IndexNode" });
 
+  /** What an entry refers to: a child, or a member. A weak index's leaves hold weak references (W1). */
   function referred(node, entry) {
-    return node["r" + entry[2]];
+    const value = node["r" + entry[2]];
+    return value instanceof WeakReference ? value.deref() : value;
   }
 
   function place(node, position, key, sequence, object) {
@@ -314,20 +317,23 @@ export function createIndexes(model) {
   /**
    * Collects the entries between two bounds, in order, as [node, entry] pairs. A bound is
    * { key, sequence }, where a sequence of -Infinity or Infinity puts it before or after every
-   * entry of that key. Returns true when `limit` is reached.
+   * entry of that key. Returns true when `limit` is reached. With `alive`, a function of a
+   * leaf's node and entry, the entries it says no of are passed over, and not counted (W3).
    */
-  function collect(node, low, high, limit, reverse, found) {
+  function collect(node, low, high, limit, reverse, found, alive = null) {
     const entries = node.entries;
     if (node.leaf) {
       if (!reverse) {
         for (let i = low ? lowerBound(entries, low.key, low.sequence) : 0; i < entries.length; i++) {
           if (high && compareEntry(entries[i], high.key, high.sequence) > 0) return true;
+          if (alive !== null && !alive(node, entries[i])) continue;
           found.push([node, entries[i]]);
           if (found.length >= limit) return true;
         }
       } else {
         for (let i = (high ? lowerBound(entries, high.key, high.sequence + 0.5) : entries.length) - 1; i >= 0; i--) {
           if (low && compareEntry(entries[i], low.key, low.sequence) < 0) return true;
+          if (alive !== null && !alive(node, entries[i])) continue;
           found.push([node, entries[i]]);
           if (found.length >= limit) return true;
         }
@@ -337,11 +343,11 @@ export function createIndexes(model) {
     if (!reverse) {
       for (let i = low ? childPosition(entries, low.key, low.sequence) : 0; i < entries.length; i++) {
         if (high && i > 0 && compareEntry(entries[i], high.key, high.sequence) > 0) return true;
-        if (collect(referred(node, entries[i]), low, high, limit, reverse, found)) return true;
+        if (collect(referred(node, entries[i]), low, high, limit, reverse, found, alive)) return true;
       }
     } else {
       for (let i = high ? childPosition(entries, high.key, high.sequence) : entries.length - 1; i >= 0; i--) {
-        if (collect(referred(node, entries[i]), low, high, limit, reverse, found)) return true;
+        if (collect(referred(node, entries[i]), low, high, limit, reverse, found, alive)) return true;
         if (low && i > 0 && compareEntry(entries[i], low.key, low.sequence) <= 0) return true;
       }
     }
@@ -672,6 +678,14 @@ export function createIndexes(model) {
      */
     static immediate = 16;
 
+    /**
+     * Whether the index holds its members weakly (W1): a secondary index, over objects that
+     * something else keeps. A member that nothing else keeps is reclaimed, and leaves the index.
+     * An index that holds its members strongly, the default, is a primary index: what is in it
+     * is kept because it is in it.
+     */
+    static weak = false;
+
     constructor() {
       super();
       const order = this.constructor.order;
@@ -725,6 +739,7 @@ export function createIndexes(model) {
         for (const number of numbers) this.fileIn("dependencies", member, number, sequence);
         setMembership(member, this, { key, sequence, sources: numbers });
       });
+      if (this.constructor.weak === true && model.identityOf(member) === undefined) state.weakAdded.push([this, member]);
       return true;
     }
 
@@ -781,7 +796,8 @@ export function createIndexes(model) {
 
     /** Files an entry in one of the index's two trees: "root", or "dependencies". */
     fileIn(tree, member, key, sequence) {
-      const split = insert(this[tree], key, sequence, member, this.constructor.order);
+      const held = this.constructor.weak === true ? model.weak(member) : member;
+      const split = insert(this[tree], key, sequence, held, this.constructor.order);
       if (split === null) return;
       const root = new IndexNode(false);
       place(root, 0, null, 0, this[tree]);
@@ -812,8 +828,60 @@ export function createIndexes(model) {
       const { low, high } = boundsOf(options, this);
       const limit = options.limit === undefined ? Infinity : options.limit;
       const found = [];
-      if (limit > 0) collect(this.root, low, high, limit, options.reverse === true, found);
+      if (limit > 0) collect(this.root, low, high, limit, options.reverse === true, found, this.aliveCheck());
       return found;
+    }
+
+    /**
+     * For a weak index, a function of a leaf's node and entry that says whether its member is
+     * still there: a member that is being reclaimed is passed over until it is taken out (W3).
+     * It looks the member up by its identity, without loading it. Null for a strong index.
+     */
+    aliveCheck() {
+      if (this.constructor.weak !== true) return null;
+      const well = infoOf(this).well;
+      return (node, entry) => {
+        const value = node["r" + entry[2]];
+        if (!(value instanceof WeakReference)) return value !== undefined;
+        const id = value.id;
+        // Stored, and not being reclaimed: Aquifer answers that from the record's key.
+        if (well && id !== undefined) return well.db.lastChanged(id) !== undefined;
+        return value.deref() !== undefined;
+      };
+    }
+
+    /**
+     * Takes out the entries of members that were reclaimed (W2): `entries` is
+     * [{ key, sequence, sources }], as the members' records said, which are gone. An entry that
+     * is not there, or that refers to a member that is still there, is left: after a crash, the
+     * same entries are taken out again. Returns how many members were taken out.
+     */
+    dropReclaimed(entries) {
+      const alive = this.aliveCheck() || (() => true);
+      const filed = [];
+      const read = [];
+      for (const { key: stored, sequence, sources } of entries) {
+        const key = normalizeKey(stored, this);
+        const exact = { key, sequence };
+        const found = [];
+        collect(this.root, exact, exact, 1, false, found);
+        if (found.length === 0 || alive(found[0][0], found[0][1])) continue;
+        filed.push([key, sequence]);
+        for (const number of sources) {
+          const dependency = { key: number, sequence };
+          const there = [];
+          collect(this.dependencies, dependency, dependency, 1, false, there);
+          if (there.length > 0) read.push([number, sequence]);
+        }
+      }
+      if (filed.length === 0) return 0;
+      const inOrder = (a, b) => compareEntry(a, b[0], b[1]);
+      maintain(() => {
+        this.unfileAll("root", filed.sort(inOrder));
+        if (read.length > 0) this.unfileAll("dependencies", read.sort(inOrder));
+        this.size = this.size - filed.length;
+      });
+      return filed.length;
     }
 
     /**
@@ -865,7 +933,7 @@ export function createIndexes(model) {
     /** Up to `limit` members whose keys read the object numbered `number`, after the member of sequence `after`. */
     dependentsOf(number, after, limit) {
       const found = [];
-      collect(this.dependencies, { key: number, sequence: after + 0.5 }, { key: number, sequence: Infinity }, limit, false, found);
+      collect(this.dependencies, { key: number, sequence: after + 0.5 }, { key: number, sequence: Infinity }, limit, false, found, this.aliveCheck());
       return found.map(([node, entry]) => referred(node, entry));
     }
 
@@ -997,8 +1065,14 @@ export function createIndexes(model) {
 
       let count = 0;
       const expected = new Set(); // "number/sequence" of every dependency the members know of
+      const alive = this.aliveCheck();
+      const reclaimed = new Set(); // sequence numbers of members reclaimed and not yet taken out (W3)
       checkTree(this.root, (node, entry) => {
         count++;
+        if (alive !== null && !alive(node, entry)) {
+          reclaimed.add(entry[1]);
+          return;
+        }
         const member = referred(node, entry);
         const filed = isSynchronized(member) ? membershipOf(member, this) : undefined;
         if (filed === undefined) {
@@ -1018,6 +1092,7 @@ export function createIndexes(model) {
 
       let dependencies = 0;
       checkTree(this.dependencies, (node, entry) => {
+        if (reclaimed.has(entry[1])) return;
         dependencies++;
         if (entry[0] >= this.sources) wrong.push("A dependency names an object by a number that the index has not given yet (D2).");
         if (!expected.has(entry[0] + "/" + entry[1])) {
@@ -1083,8 +1158,30 @@ export function createIndexes(model) {
     return false;
   }
 
+  /**
+   * An object whose record was reclaimed is in no index any more (W2): if it is stored again, it
+   * is stored as a new object, which no index holds.
+   */
+  function forgetRecords(object) {
+    const info = infoOf(object);
+    if (info === undefined) return;
+    info.indexRecords = undefined;
+    info.indexes = undefined;
+    info.dependentRecords = undefined;
+    info.dependents = undefined;
+    state.dirty.delete(object);
+    state.dirtySources.delete(object);
+  }
+
+  /** What a reclaimed member's record said of its indexes: [indexId, { key, sequence, sources }]. */
+  function decodeMemberships(records) {
+    return records.map(([reference, key, sequence, sources]) => [reference.$weak, { key: model.decodeValue(key), sequence, sources: sources || NO_SOURCES }]);
+  }
+
   return {
     Index, IndexNode, state, maintain, settle, takeJournal, undo,
     encodeRecords, loadRecords, objectsToWriteFor, indexLoaded, workStep, hasWork, compareKeys,
+    forgetRecords, decodeMemberships,
+    takeWeakAdded: () => state.weakAdded.splice(0),
   };
 }

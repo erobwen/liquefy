@@ -243,12 +243,16 @@ export class GcState {
 
   /**
    * Before an object's record is deleted: the layer above may leave a tombstone for it, in the
-   * same transaction (`options.tombstone(id, fields)`, which returns what to keep, or undefined).
+   * same transaction (`options.tombstone(id, fields, isDead)`, which returns what to keep, or
+   * undefined). `isDead(other)` says whether another object is being reclaimed too, or has
+   * been already: the layer above keeps nothing of what refers to it, such as an index that goes
+   * with its members.
    */
   bury(id) {
     const tombstone = this.options.tombstone;
     if (typeof(tombstone) !== "function") return;
-    const value = tombstone(id, this.tx.get(objectKey(id)));
+    const isDead = (other) => other !== ROOT && (this.tx.get(objectKey(other)) === undefined || this.isDead(other));
+    const value = tombstone(id, this.tx.get(objectKey(id)), isDead);
     if (value !== undefined) this.tx.put(tombstoneKey(id), value);
   }
 

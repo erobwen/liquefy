@@ -44,6 +44,9 @@ For a store that can only write *one record* atomically, the principle can still
 - **Cohort:** a set of unstable objects that are suspected garbage and whose fate is decided together. One cut that could not be resolved on the spot starts one cohort, with the cut object as its first member. Marking adds the tree descendants of its members; a member that turns out to have a stable referrer is rescued and leaves; two cohorts merge when a member of one is referenced from a member of the other, since then neither can be judged alone. When nothing is left to expand, mark or check, no remaining member is referenced from outside the cohort (S1), and the remaining members are deleted in one step.
 - **Root cohort:** a cohort record with `mergedInto = null`. Only root cohorts have worklists: the keys `w/<cohort>/<list>/<item>`, for the lists expand, mark and check.
 - **Dead:** a member of a cohort in state `reclaiming`. It is proven unreachable (S1) and is deleted within a few steps (B1). Meanwhile it is gone to the application: a transaction can neither read nor write it.
+- **Reclaiming** an object: deleting its record, and with it everything the collector kept about it: its metadata, its membership of its region and its cohort, its tree key, its entries in the edge index, the commit that last changed it, and its share of the counts of its region and of the clusters above. Nothing is kept of a reclaimed object, unless the layer above asks for a tombstone.
+- **Tombstone:** a record `b/<id>` of what the layer above wants kept of a reclaimed object, such as the directory it owned. It is not a state of an object: the object is gone, and its tombstone is a note to the layer above that it has something left to do, which the layer clears when it has done it (R6). The collector never reads one.
+- **Pin:** two things have the name. A pin of the application's, or of the layer above, keeps an object alive by an ordinary reference from ROOT (R4, H2). A pinned region is a region made for one heavily referenced object (P1). Neither is a state of the collector's.
 - **Checked:** an unstable object whose check ran while it was a member of its current cohort, and found every referrer to be a member of the same cohort at that moment.
 
 ---
@@ -71,8 +74,12 @@ Each invariant names who maintains it and how it is verified. "Oracle" means `ch
 *Maintained by:* `Collector.holdsBack`, the `pin` step, `Database` (`pinHeld`, `released`, the unpins at the start of `transaction`). *Verified:* the fuzzer, which holds reachable objects at random, releases them, and fails on a held object reclaimed. Also `upward.test.js` ("lazy pins (H2)").
 *Why it matters:* Deepwell holds everything a load selects, and most of it stays reachable. Pinning only what would otherwise be reclaimed writes nothing for those objects. When every hold was pinned at once, one subscriber to the picture library made importing a page cost 125 ms instead of 47 ms. With lazy pins it is 65 ms.
 
-**R3. New objects are either placed or never written.** A new object that no placed object references at the end of its transaction is not persisted.
+**R5. New objects are either placed or never written.** A new object that no placed object references at the end of its transaction is not persisted.
 *Maintained by:* the barrier. *Verified:* unit tests.
+
+**R6. A tombstone is written with the deletion, and only for an object that is gone.** When the layer above passes `tombstone(id, fields, isDead)`, the collector asks it as it deletes each record, with the record's fields, and writes what it returns under `b/<id>` in the transaction that deletes `o/<id>`: there is never one without the other. `isDead(other)` says whether another object is deleted in the same reclaim, or was deleted before. A key `b/<id>` exists only if `o/<id>` does not; an identity is never given to another object, so a tombstone names one object for good. It stays, across restarts, until `db.clearTombstone(id)` or `db.clearTombstones(ids)`. The collector reads no tombstone, and none changes what is reclaimed.
+*Maintained by:* `GcState.bury`, called by `deleteObject` and `deleteClusterWhole` before the record is deleted; `Database.clearTombstone`, `clearTombstones`. *Verified:* oracle (no tombstone for an object that exists); `upward.test.js` ("tombstones").
+*Why it matters:* the layer above releases what an object stood for outside the database, a directory or an entry in a secondary index, after the object is gone. Told only in memory (`onReclaimed`), it would lose track of it in a crash.
 
 ## 3.2 The spanning tree
 
@@ -164,7 +171,7 @@ A forgotten hold therefore delays collection until it expires; it never leaks. A
 
 These come with regions (design §6 and §6.9). A **region** (level-0 cluster) groups objects; its **weight** is its number of members plus their outgoing strong edges (counted per distinct target). A **meta-region** at level k ≥ 1 groups level k−1 clusters, up to `clusterCap` of them. The record `r/<X>` of a cluster at any level has `level` and `container`.
 
-**H1. A balanced hierarchy.** A cluster with a container is a member of it (`m/<container>/<X>`) and is one level below it. A cluster without a container is at the **top level** and has the key `R/<X>`; all top-level clusters are at the same level. So every region has a chain of containers of the same length, and two objects' chains can be compared level by level.
+**G0. A balanced hierarchy.** A cluster with a container is a member of it (`m/<container>/<X>`) and is one level below it. A cluster without a container is at the **top level** and has the key `R/<X>`; all top-level clusters are at the same level. So every region has a chain of containers of the same length, and two objects' chains can be compared level by level.
 *Maintained by:* members only move between clusters of the same level (splits and merges inside one container, re-homes also across containers); a new level is added above all top-level clusters when there are more than `clusterCap` of them, and removed when a single top-level meta-region is left with at most `clusterCap` members (`regions.js`). *Verified:* oracle.
 
 **G1. Membership.** Every object belongs to exactly one level-0 region: `g/<id>.region = R` if and only if the key `m/<R>/<id>` exists, and then the region record `r/<R>` exists. ROOT starts in the root region `r0`, which is never deleted (a split may move ROOT out of it).

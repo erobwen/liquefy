@@ -89,6 +89,10 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
   for (const key of store.keys("g/")) {
     if (!objectIds.has(key.slice(2))) problems.push(`g/ record for missing object ${key.slice(2)}`);
   }
+  // R6: a tombstone is of an object that is gone.
+  for (const key of store.keys("b/")) {
+    if (objectIds.has(key.slice(2))) problems.push(`R6: tombstone for existing object ${key.slice(2)}`);
+  }
   // R3: the commit that last changed an object is kept only for objects that exist.
   const clock = store.get("meta/clock") ?? 0;
   for (const [key, commit] of store.range("v/")) {
@@ -134,7 +138,7 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
     if (!meta?.deferred || keys.deferralKey(meta.deferred, id) !== key) problems.push(`F1: stale deferral key ${key}`);
   }
 
-  // Clusters (§6.9). H1: every cluster has a level; a cluster with a container is a member of
+  // Clusters (§6.9). G0: every cluster has a level; a cluster with a container is a member of
   // it, one level down; one without is at the top level (R/ key), and all top-level clusters
   // are at the same level, so every level-0 region has a chain of containers of the same length.
   const clusters = new Map(store.range("r/").map(([key, record]) => [key.slice(2), record]));
@@ -145,20 +149,20 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
   };
   const topLevels = new Set();
   for (const [id, record] of clusters) {
-    if (typeof record.level !== "number") problems.push(`H1: cluster ${id} has no level`);
+    if (typeof record.level !== "number") problems.push(`G0: cluster ${id} has no level`);
     if (record.container === null) {
       topLevels.add(record.level);
-      if (!store.has(keys.topKey(id))) problems.push(`H1: top-level cluster ${id} has no R/ key`);
+      if (!store.has(keys.topKey(id))) problems.push(`G0: top-level cluster ${id} has no R/ key`);
     } else {
       const container = clusters.get(record.container);
-      if (!container) problems.push(`H1: cluster ${id} is in missing cluster ${record.container}`);
-      else if (container.level !== record.level + 1) problems.push(`H1: cluster ${id} at level ${record.level} is in ${record.container} at level ${container.level}`);
-      if (!store.has(keys.regionMemberKey(record.container, id))) problems.push(`H1: cluster ${id} has no membership key in ${record.container}`);
+      if (!container) problems.push(`G0: cluster ${id} is in missing cluster ${record.container}`);
+      else if (container.level !== record.level + 1) problems.push(`G0: cluster ${id} at level ${record.level} is in ${record.container} at level ${container.level}`);
+      if (!store.has(keys.regionMemberKey(record.container, id))) problems.push(`G0: cluster ${id} has no membership key in ${record.container}`);
     }
   }
-  if (topLevels.size > 1) problems.push(`H1: top-level clusters at levels ${[...topLevels].join(", ")}`);
+  if (topLevels.size > 1) problems.push(`G0: top-level clusters at levels ${[...topLevels].join(", ")}`);
   for (const key of store.keys("R/")) {
-    if (clusters.get(key.slice(2))?.container !== null) problems.push(`H1: stale top-level key ${key}`);
+    if (clusters.get(key.slice(2))?.container !== null) problems.push(`G0: stale top-level key ${key}`);
   }
 
   // G1: every object is in exactly one level-0 region, with a membership key and a region record.

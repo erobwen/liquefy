@@ -141,6 +141,10 @@ It avoids most global work. However, garbage cycles that span partitions still r
 | `T/<parentR>/<childR>` | count | Tree edges between regions, at every level |
 | `c/<cohort>` | cohort record and worklists | Collector state |
 | `d/<deadline>/<obj>` | — | Deferred cuts, ordered by deadline (§9.3) |
+| `v/<obj>` | commit | The commit that last changed the object, for the layer above (invariant R3) |
+| `b/<obj>` | what the layer above returned | **Tombstone:** what the layer above wants kept of a reclaimed object, written in the transaction that deletes it and kept until that layer clears it (§10.3, invariant R6). Not part of the collector's state. |
+
+The prototype has more keys, for worklists, cohort membership, suspension, tasks and mirrors: the list at the top of `src/gc/GcState.js` is complete.
 
 Useful queries are then single range scans:
 
@@ -350,7 +354,7 @@ At level 0 the cost is bounded by one region's edges plus about `K` flags. At le
 
 **Lazier alternative, not chosen.** Instead of copying, a flag naming M could cover "M and everything split off from M since", kept as a list on M, and checks would scan the whole family. Splits would then cost nothing for flags, but scans grow wider and the lists need their own clean-up. Copying is simpler to reason about.
 
-**The `shared` bit.** Pinning is gone. What remains is a sticky bit in `g/` meaning "has had more than one referrer", set by the barrier (§9.1). It is the filter for the replacement-parent search (§10.2).
+**The `shared` bit.** Pinning every object that has several referrers, as an earlier draft did, is gone. (The prototype pins only the one object that draws the most flags to a region over its cap, invariant P1; and a pin of the application's, which keeps an object alive, is another thing, invariant R4.) What remains is a sticky bit in `g/` meaning "has had more than one referrer", set by the barrier (§9.1). It is the filter for the replacement-parent search (§10.2).
 
 ## 6.7 Re-homing: keeping regions branches when data moves
 
@@ -752,6 +756,10 @@ A cohort is reclaimed when its expand, mark and check lists are all empty. At th
 
 So the cohort is closed under "is referenced by", and no member is reachable. The cohort enters `reclaiming`, and deletion then proceeds incrementally. No object in a reclaiming cohort can be referenced again, because nothing reachable points to it.
 
+**What reclaiming an object is.** These are the stages an object passes on its way out, and none can be skipped: *stable*; *unstable*, when the tree edge that held it, or one above it, is cut; *marked*, when its own tree children have been cut loose and made unstable in turn; *checked*, when every referrer of it was found to be in its cohort; *dead*, when its cohort is closed and enters `reclaiming`; and *reclaimed*, when its record is deleted. Up to and including checked, a new reference from a stable object rescues it. A dead object cannot be rescued, and no transaction can read it. Reclaiming deletes the object's record together with everything kept about it: its `g/` record, its membership of its region and its cohort, its tree key, its entries in the edge index, and its share of the counts of its region and of the clusters above. Its outgoing edges go with its record, and need no work on their targets, since no reference count is kept on a target (§5): a target in the same cohort is deleted too, and a target outside it loses, at most, a flag that is cleaned up lazily (§6.6).
+
+**Tombstones.** Nothing is left of a reclaimed object, with one exception that is not the collector's own. The layer above may pass a hook, `tombstone(id, fields, isDead)`, which is asked as each record is deleted, and what it returns is written under `b/<id>` in the same transaction. A tombstone is a note to that layer of what the object stood for outside the object graph, such as a directory on disk or an entry in a secondary index, which it releases afterwards and then clears. It survives a crash, which a notification in memory would not. The collector does not read tombstones, and they play no part in what is reclaimed (invariant R6).
+
 ---
 
 # 11. Safety and liveness
@@ -900,7 +908,7 @@ A second unbounded cost is a check of a target whose flags name large coarse sou
 
 **An exact per-edge reverse index.** An earlier draft of this design stored every edge as `x/<srcRegion>/<tgtRegion>/<tgt>/<src>`, with exact counts per region pair. That makes "who references `b`?" a direct lookup. But moving a popular object then rewrites all of its incoming keys, which required pinning popular objects as the tops of their own regions, and kept counters that every cross-region mutation had to update. The entry-flag design (§5, §6.6) moves that cost from mutations to checks. Revisit only if measurements show that checks dominate.
 
-**Pinning popular objects.** Pinning is no longer needed for correctness or for the cost of moves. It might still help *check* performance: a popular object at the top of its own small region keeps the scan of its own region short. Measure before adding it.
+**Pinning popular objects.** Pinning is no longer needed for correctness or for the cost of moves. It might still help *check* performance: a popular object at the top of its own small region keeps the scan of its own region short. Measure before adding it. *Added since, for that reason: a region with more flags than `flagCap` gives the object that drew the most its own region (invariant P1).*
 
 **Meta-regions and coarsening in the first prototype.** With level-0 regions alone, deleting a structure of N objects costs O(N/CAP) collector steps, and the flags on a popular region are unbounded, one per source region. Both already meet the goal of §2.2: the work is proportional to what changed, and the flags are proportional to the references that exist. Meta-regions turn O(regions) into O(boundary), bound the flags, and shorten walks on deep structures. They are an optimization, and they bring most of the machinery: per-level flags, coarsening, the refining protocol, mirror keys, aggregated counters. The prototype should build level-0 regions first, with unbounded flags and no coarsening, measure, and add meta-regions only where the measurements call for them. The one case where level-0 regions alone may not be enough is the verified walk on very deep structures (§9.5), where region jumps alone give O(region depth).
 

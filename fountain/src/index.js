@@ -30,8 +30,9 @@ import { ServerConnection, PROTOCOL, classesDigest } from "./protocol.js";
 import { transactionClasses, AppliedTransaction, TempIdentity, AppliedByTx, AppliedByClient, AppliedByTime, AppliedClient, AppliedClientsById, AppliedClientsByTime, TempsByClient, SpliceHistory, isMemberKey, counterOf } from "./transactions.js";
 import { Job, JobsBySequence, JobRunner, jobClasses, runProcess } from "./jobs.js";
 import { killProcess, detachForTree, crashIn, tail } from "./processes.js";
+import { AnsweringThread, ThreadError, ThreadEndedError } from "./threads.js";
 
-export { AuthenticationError, jwtVerifier, ChangeSet, ALL, applyDelivery, ServerConnection, PROTOCOL, classesDigest, Job, runProcess, Query };
+export { AuthenticationError, jwtVerifier, ChangeSet, ALL, applyDelivery, ServerConnection, PROTOCOL, classesDigest, Job, runProcess, Query, AnsweringThread, ThreadError, ThreadEndedError };
 
 export class AuthorizationError extends Error {
   constructor(message) {
@@ -581,6 +582,7 @@ export class Fountain {
     this.liveSessions = new Map(); // token hash → the session made for it, while it has connections
     this.workerTokens = new Map(); // token hash → the session of a worker client: never stored (workers.md)
     this.workers = new Set(); // the worker clients started, until they end: stopped when the Fountain closes
+    this.threads = new Set(); // the threads that answer (thread()): closed when the Fountain closes
     this.jobChange = () => {}; // the jobs' onChange, kept for cancelJob when no runner runs
     this.actor = null; // the session whose user is acting, or null: the system, with full access
     this.sessions = new Map(); // user → the sessions that are signed in as that user
@@ -853,6 +855,8 @@ export class Fountain {
     if (this.jobRunner) this.jobRunner.stop();
     if (this.worker) this.worker.stop();
     for (const worker of [...this.workers]) worker.stop(); // started by fork, in a job or not
+    for (const thread of [...this.threads]) thread.close();
+    this.threads.clear();
     for (const connection of [...this.connections]) connection.close();
     for (const view of [...this.views]) this.closeView(view);
     this.removeCheck();
@@ -880,6 +884,21 @@ export class Fountain {
       connection.send({ type: "reload", reason: "code" });
       connection.close();
     }
+  }
+
+  /**
+   * A thread that answers (workers.md, section 2): `module`, started in a worker thread at the
+   * first ask and kept, whose handlers (`answerAsks` of `@liquefy/fountain/thread`) the server
+   * asks by name: `await thread.ask(name, ...args)`. For an answer that takes too long to make on
+   * the server's thread. It is closed when the Fountain closes. Options: `workerData`, `env`,
+   * `execArgv`, and `onEnd({ code, error })`, told when it ends by itself (it is started again at
+   * the next ask).
+   */
+  thread(module, options = {}) {
+    const thread = new AnsweringThread(module, options);
+    if (this.closed) thread.closed = true;
+    else this.threads.add(thread);
+    return thread;
   }
 
   /**

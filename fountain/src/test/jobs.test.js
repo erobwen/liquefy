@@ -413,6 +413,35 @@ describe("jobs that fail, hang, or stop their server", function () {
     assert.equal(world.well.root.fountain.jobs.first(), undefined);
   });
 
+  it("fails, not queues again, a running job of a kind that requeue refuses, when the server closes and when it is found running (J14)", async function () {
+    // Closed with two jobs running: the one of a kind that may be run again queued, the other failed
+    const store = new MemoryStore();
+    world = server({ store, Session: JobSession });
+    const changes = [];
+    const options = { requeue: { convert: false }, onChange: (job, from, to) => changes.push([job.kind, from, to]) };
+    world.fountain.startJobs({ ...options, handlers: { slow: () => sleep(10000), convert: () => sleep(10000) } });
+    const [slow, convert] = [queued("slow"), queued("convert")];
+    await sleep(30);
+    world.fountain.close();
+    assert.deepEqual([slow.state, convert.state], ["queued", "failed"]);
+    assert.equal(convert.error, "Stopped with the server.");
+    assert.deepEqual(changes.filter(([, from]) => from === "running"), [["slow", "running", "queued"], ["convert", "running", "failed"]]);
+    // Started again: the queued one runs, the failed one doesn't
+    world.well.close();
+    world = server({ store, Session: JobSession, superUser: undefined });
+    const ran = [];
+    await world.fountain.startJobs({ ...options, handlers: { slow: async () => { ran.push("slow"); }, convert: async () => { ran.push("convert"); } } }).settled();
+    assert.deepEqual(ran, ["slow"]);
+    // A job found running, of a server that stopped without closing: failed at once, whatever bootRestarts says
+    world.well.atomic(() => { const job = queued("convert"); job.state = "running"; });
+    world.fountain.close();
+    world.well.close();
+    world = server({ store, Session: JobSession, superUser: undefined });
+    await world.fountain.startJobs({ ...options, handlers: { convert: async () => { ran.push("convert"); } } }).settled();
+    assert.deepEqual(ran, ["slow"]);
+    assert.equal(world.well.root.fountain.jobs.first(), undefined);
+  });
+
   it("fails a job found running at the start of a server, after bootRestarts, when it kills its server each time", async function () {
     const database = join(base, "db");
     const log = join(base, "log");

@@ -1,6 +1,6 @@
 # Worker clients
 
-*Specification, draft. Part of [Fountain](../README.md). It is how a server does long work in parallel with itself, on shared objects: a process or a thread of its own that connects to it as a client of the protocol. Proposed in [the whitepaper](../whitepaper.md), section 8.21. Implemented in `src/index.js` (`fork`), `src/processes.js` and `src/client/parent.js` (`connectParent`).*
+*Specification, draft. Part of [Fountain](../README.md). It is how a server does long work in parallel with itself, on shared objects: a process or a thread of its own that connects to it as a client of the protocol - and, for an answer a request awaits, a thread that answers (section 2). Proposed in [the whitepaper](../whitepaper.md), section 8.21. Implemented in `src/index.js` (`fork`, `thread`), `src/processes.js`, `src/client/parent.js` (`connectParent`) and `src/threads.js` (`answerAsks`).*
 
 JavaScript runs one thread of application code per process. A job ([jobs.md](jobs.md)) keeps long work outside transactions, but not off the server's thread. A worker client takes it off: the server forks a child process, which connects to the server over its IPC channel with the same protocol as a browser over a WebSocket, subscribes to what it needs, and writes what it finds in transactions. Every client sees the results as they are written, while the server goes on answering them.
 
@@ -72,6 +72,34 @@ A worker that converts thousands of books runs for hours, and starts programs of
 *Verified by:* a test of a worker started outside a job, stopped by closing its Fountain; a test of a job's worker whose heartbeat moves `lastSeen`, which is gone with it; and the tests of W6, which see `onWorkerEnd` told once.
 
 What to do when a worker has ended other than `done` is the application's: mark the run it was doing interrupted, with the reason, and offer to resume it; a new worker takes up from what the results hold (whitepaper 8.21).
+
+---
+
+# 2. A thread that answers
+
+A worker client works on objects, and the server reads what it writes. Some work is asked for and awaited instead: a request that needs an answer made from large files, as a comparison of two books, or a long text built from them. Made on the server's thread it holds every client up for seconds; and what it read is worth keeping for the next request, so a process or thread for each one would read it all again. A thread that answers is started once and kept: the server asks it by name, and awaits the answer.
+
+```javascript
+// On the server
+const comparer = fountain.thread("./comparer.js", { workerData: { cache: 3 } });
+const lines = await comparer.ask("lines", left, right, 0, 200);
+
+// comparer.js, in the thread
+import { answerAsks } from "@liquefy/fountain/thread";
+const kept = new Map(); // what it read, kept between asks
+answerAsks({ lines: (left, right, start, count) => compared(left, right).lines(start, count) });
+```
+
+`fountain.thread(module, { workerData, env, execArgv, onEnd })` returns the thread, `{ ask(name, ...args), close(), waiting, starts }` (`AnsweringThread`); it starts at the first ask. `answerAsks(handlers)` (`@liquefy/fountain/thread`) answers each ask, in the thread, by `handlers[name](...args)`; a handler may return a promise, and asks that wait on one are answered as they are done, not in order. Arguments and answers are copied by structured clone.
+
+**W11. An ask is answered by its handler, in a thread kept for every ask.** The thread is started once and keeps what its module holds between asks; asks may wait together.
+*Verified by:* a test that asks several handlers, some at once, of one thread that counts its asks.
+
+**W12. An ask that fails fails alone.** A handler that throws, a name no handler has, or an answer that can't be copied rejects that ask with a `ThreadError`, which says the thrown error's message, name and stack (`remoteName`, `remoteStack`); the thread goes on.
+*Verified by:* a test of each, followed by an ask the thread answers.
+
+**W13. A thread that ends is no thread that hangs.** When it ends by itself (an error it did not catch, `process.exit`), every ask that waits on it is rejected with a `ThreadEndedError` saying why, `onEnd({ code, error })` is told, and the next ask starts it again, holding nothing of the last. `close()` ends it, and rejects what waits and every later ask; the Fountain's threads are closed with it. While no ask waits, the thread keeps no process alive.
+*Verified by:* tests of a thread that crashes and one that exits while an ask waits, of a closed thread, of a Fountain closed with its thread, and of what keeps the process alive (`holdsProcess`).
 
 ---
 

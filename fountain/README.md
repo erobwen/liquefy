@@ -155,6 +155,20 @@ node tools/simulate.js --seeds 1-500            # a sweep
 node tools/simulate.js --seeds 282 --kind memory   # one run again
 ```
 
+## New in 0.2.2
+
+Nothing an application has must change.
+
+- `startJobs({ requeue: false })`, or by kind (`{ requeue: { convert: false } }`): a running job
+  that the server stops is failed, not queued again, both when the server closes and when the
+  job is found running at the next start. For work that must not run twice
+  ([jobs](https://github.com/erobwen/liquefy/blob/main/fountain/documents/jobs.md), J14).
+- `fountain.thread(module)`: a thread that answers - started once, kept, asked by name and
+  awaited (`await thread.ask(name, ...args)`; in the thread, `answerAsks(handlers)` of
+  `@liquefy/fountain/thread`). For an answer a request needs that takes too long for the
+  server's thread
+  ([workers](https://github.com/erobwen/liquefy/blob/main/fountain/documents/workers.md), W11-W13).
+
 ## New in 0.2.1
 
 Nothing an application has must change. It takes Deepwell 0.2.1.

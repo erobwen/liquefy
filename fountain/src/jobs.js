@@ -167,6 +167,9 @@ const PUMP_PAGE = 50; // jobs of the queue read at a time, looking for the next 
  * - `bootRestarts`: a job found running when jobs are started, which is one the server was
  *   running when it stopped without closing, is run again this many times (3), and then failed:
  *   it may be what stopped the server.
+ * - `requeue`: false, or false by kind (`{ convert: false }`): a job of that kind that the server
+ *   stops - closing, or stopping without closing - is failed, not queued again (J14). For work
+ *   that must not be run twice, or that a person had better start again knowingly.
  * - `timeout`: milliseconds, or milliseconds by kind (`{ convert: 3600e3 }`). A job that runs
  *   longer is told to stop through its signal, and failed.
  * - `limits`, by kind (`{ convert: 1 }`): at most so many of that kind at a time, within
@@ -174,7 +177,7 @@ const PUMP_PAGE = 50; // jobs of the queue read at a time, looking for the next 
  *   kinds go ahead of it (J13).
  */
 export class JobRunner {
-  constructor(fountain, { handlers = {}, concurrency = 4, limits = {}, onError = () => {}, onChange = () => {}, retry = null, bootRestarts = 3, timeout = null } = {}) {
+  constructor(fountain, { handlers = {}, concurrency = 4, limits = {}, onError = () => {}, onChange = () => {}, retry = null, bootRestarts = 3, timeout = null, requeue = true } = {}) {
     this.onChange = onChange; // (job, from, to), in the transaction that changes the job's state
     this.fountain = fountain;
     this.well = fountain.well;
@@ -187,6 +190,8 @@ export class JobRunner {
     this.retrying = new Map(); // job → the timer that queues it again when its retry is due
     this.retry = retry === null ? null : { max: 3, backoff: () => 0, when: () => true, ...retry };
     this.timeout = timeout;
+    // Whether a job of this kind that the server stops is queued again (J4), or failed (J14)
+    this.requeues = (job) => (requeue !== null && typeof(requeue) === "object" ? requeue[job.kind] ?? true : requeue !== false);
     this.workers = new Set(); // the worker clients that handlers started, until they exit
     this.stopped = false;
     this.scheduled = false;
@@ -198,6 +203,10 @@ export class JobRunner {
       for (const job of fountain.state.jobs.members()) {
         if (job.state === "queued" && typeof(job.retryAt) === "number") this.retryLater(job);
         if (job.state !== "running") continue;
+        if (!this.requeues(job)) {
+          this.failStopped(job, "It was running when the server stopped.");
+          continue;
+        }
         job.boots = (job.boots || 0) + 1;
         if (job.boots > bootRestarts) {
           job.state = "failed";
@@ -376,7 +385,7 @@ export class JobRunner {
 
   finish(job, state, error) {
     this.running.delete(job);
-    // Stopped with the server: the job was queued again by stop() (J4).
+    // Stopped with the server: the job was queued again by stop() (J4), or failed (J14).
     if (this.stopped) return;
     try {
       this.well.atomic(() => {
@@ -392,6 +401,15 @@ export class JobRunner {
       this.onError(failure, job);
     }
     this.schedule();
+  }
+
+  /** A running job the server stopped, failed rather than queued again (J14): in a transaction. */
+  failStopped(job, error) {
+    job.state = "failed";
+    this.onChange(job, "running", "failed");
+    job.error = error;
+    job.worker = null;
+    if (this.fountain.state.jobs.has(job)) this.fountain.state.jobs.delete(job);
   }
 
   /** Cancels a job: one that is queued never runs; one that is running is told to stop, through its signal. */
@@ -441,6 +459,10 @@ export class JobRunner {
       this.well.atomic(() => {
         for (const job of this.running.keys()) {
           if (job.state !== "running") continue;
+          if (!this.requeues(job)) {
+            this.failStopped(job, "Stopped with the server.");
+            continue;
+          }
           job.state = "queued";
           job.worker = null;
           this.onChange(job, "running", "queued");

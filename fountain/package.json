@@ -1,6 +1,6 @@
 {
   "name": "@liquefy/fountain",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Users, sessions and clients on top of Deepwell: the server for full stack reactivity.",
   "keywords": [
     "full stack reactivity",
@@ -21,7 +21,8 @@
     "./websocket": "./src/websocket.js",
     "./http": "./src/http.js",
     "./client/websocket": "./src/client/websocket.js",
-    "./client/parent": "./src/client/parent.js"
+    "./client/parent": "./src/client/parent.js",
+    "./thread": "./src/threads.js"
   },
   "files": [
     "src",

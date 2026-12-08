@@ -57,8 +57,7 @@ node --watch server.js
    it freezes the server, leaks files, or shows users stale or missing state.
 3. The README of the example you copied, its "How it is made" section, and then its source:
    `shared/classes.js` (the model), `server.js` (the session, selectors, jobs), `src/state.js`
-   (the client store and subscriptions), `src/loading.js` (the loading wrapper, in the picture
-   library).
+   (the client store and subscriptions), `src/loading.js` (the loading wrapper).
 4. As reference, when you need it:
 
 | For | Read |

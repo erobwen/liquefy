@@ -27,7 +27,13 @@ Remove `data` to start over.
 - `src/state.js` - the client store, on cascade.component's world so that
   components observe its objects; the subscription and the cursor follow the
   session.
-- `src/App.js` - the page.
+- `src/loading.js` - the loading wrapper: a view of a board, a card or a user
+  that has not arrived yet is a placeholder until it has (the guide, section
+  2.3).
+- `src/App.js` - the page. Every view that reads a shared object's fields is
+  built through the wrapper, and a write the server refuses is shown where it
+  was made: on the card for its text and color, and above the cards for
+  adding, removing and moving them.
 
 ```console
 npm test -w @liquefy/fountain.demo

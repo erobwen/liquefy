@@ -2,12 +2,17 @@
  * The board: a header with the connection and who is signed in, the board's members and which
  * of them are here, and the cards, each edited in place, dragged to move, with the others'
  * cursors on the cards they are on.
+ *
+ * Every shared object it shows may not have arrived yet, the board, a card, a user: each view
+ * that reads one's fields is built through `loading` (guide, section 2.3). Every write it makes
+ * may be refused: the refusal is shown where the write was made (`meta(object, field).error`).
  */
 
 import { Component, meta } from "@liquefy/cascade.component";
 import { div, span, h1, textarea, text } from "@liquefy/cascade.dom";
 import { button } from "@liquefy/cascade.ui";
 import { store, transport, cursor, signIn, signOut, standAt, moveCard, Card } from "./state.js";
+import { loading, isLoaded } from "./loading.js";
 
 const COLORS = ["#fff6a8", "#c8f0d8", "#d6e4ff", "#ffd6e0", "#e8dcff"];
 const USERS = ["ann", "ben", "cy"];
@@ -19,7 +24,19 @@ function colorOf(name) {
   return ["#e8590c", "#1971c2", "#2f9e44", "#ae3ec9", "#c2255c"][hash % 5];
 }
 
-const nameOf = (user) => (user && typeof(user.name) === "string" ? user.name : "someone");
+/** A user's name badge, or a small placeholder while the user has not arrived. */
+function userBadge(user, { suffix = "", faded = false, title = null } = {}) {
+  return loading(user, () => badge(user.name + suffix, colorOf(user.name), { faded, title }), { width: 40, height: 18 });
+}
+
+/** Why the last write to one of these fields of an object was refused, if it was. */
+function refusal(object, ...fields) {
+  for (const field of fields) {
+    const error = meta(object, field).error;
+    if (error) return error;
+  }
+  return null;
+}
 
 function badge(label, color, { faded = false, title = null } = {}) {
   return span({ title, style: { background: color, color: "#ffffff", borderRadius: "10px", padding: "1px 8px", fontSize: "12px", fontWeight: 600, opacity: faded ? 0.35 : 1 } }, text(label));
@@ -28,13 +45,14 @@ function badge(label, color, { faded = false, title = null } = {}) {
 function header() {
   const session = store.session;
   const user = session ? session.user : null;
+  const board = session ? session.home : null;
   const state = transport.status.state;
   const connected = { open: "connected", connecting: "connecting…", waiting: "reconnecting…", reload: "reloading…", closed: "closed" }[state];
   return div(
     { style: { display: "flex", alignItems: "center", gap: "12px", padding: "10px 20px", background: "#ffffff", borderBottom: "1px solid #dde1e6" } },
-    h1({ style: { fontSize: "18px", margin: 0, flex: "1 1 auto" } }, text(session && session.home && session.home.title ? session.home.title : "Fountain board")),
+    h1({ style: { fontSize: "18px", margin: 0, flex: "1 1 auto" } }, text(isLoaded(board) && board.title ? board.title : "Fountain board")),
     span({ style: { fontSize: "13px", color: state === "open" ? "#2f9e44" : "#c92a2a" } }, text("● " + connected)),
-    user ? badge(nameOf(user), colorOf(nameOf(user))) : null,
+    user ? userBadge(user) : null,
     user ? button(text("Sign out"), () => signOut()) : null,
   );
 }
@@ -50,16 +68,22 @@ function signInPanel() {
   );
 }
 
-/** The board's members: those with a cursor on the board are here now, the rest are faded. */
+/**
+ * The board's members: those with a cursor on the board are here now, the rest are faded. And
+ * why the last change to the board's cards was refused, if it was: an added, removed or moved
+ * card that the server did not take.
+ */
 function membersBar(board, presence) {
   const here = new Set(presence.map((each) => each.user));
+  const error = refusal(board, "cards");
   return div(
     { key: "members", style: { display: "flex", alignItems: "center", gap: "6px", padding: "10px 20px 0", fontSize: "13px", color: "#555" } },
     text("On this board:"),
-    ...[...(board.members || [])].map((member) => span(
+    ...[...board.members].map((member) => span(
       { key: "member-" + store.model.localIdOf(member) },
-      badge(nameOf(member), colorOf(nameOf(member)), { faded: !here.has(member), title: here.has(member) ? "here now" : "not here" }),
+      userBadge(member, { faded: !here.has(member), title: here.has(member) ? "here now" : "not here" }),
     )),
+    error ? span({ key: "error", style: { color: "#c92a2a", marginLeft: "12px" } }, text("not saved: " + error)) : null,
   );
 }
 
@@ -78,13 +102,14 @@ class CardView extends Component {
   build() {
     const card = this.card;
     const others = store.presence.filter((each) => each !== cursor && each.at === card);
-    return cardContent(card, others);
+    return loading(card, () => cardContent(card, others), { width: 220, height: 150 });
   }
 }
 
 function cardContent(card, others) {
   const saving = meta(card, "text").saving || meta(card, "color").saving;
-  const error = meta(card, "text").error;
+  const error = refusal(card, "text", "color");
+  const ring = others.find((presence) => isLoaded(presence.user));
   return div(
     {
       draggable: true,
@@ -101,7 +126,7 @@ function cardContent(card, others) {
       ondragend: () => { dragged = null; },
       style: {
         background: card.color || COLORS[0], borderRadius: "6px", padding: "10px", width: "220px", boxSizing: "border-box", cursor: "grab",
-        boxShadow: others.length > 0 ? "0 0 0 3px " + colorOf(nameOf(others[0].user)) : "0 1px 3px rgba(0,0,0,0.2)",
+        boxShadow: ring ? "0 0 0 3px " + colorOf(ring.user.name) : "0 1px 3px rgba(0,0,0,0.2)",
         display: "flex", flexDirection: "column", gap: "6px",
       },
     },
@@ -134,7 +159,7 @@ function cardContent(card, others) {
       { style: { display: "flex", alignItems: "center", gap: "6px", minHeight: "20px", fontSize: "12px", color: "#555" } },
       ...others.map((presence) => span(
         { key: "at-" + store.model.localIdOf(presence) },
-        badge(nameOf(presence.user) + (presence.typing ? " ✎" : ""), colorOf(nameOf(presence.user))),
+        userBadge(presence.user, { suffix: presence.typing ? " ✎" : "" }),
       )),
       span({ style: { flex: "1 1 auto" } }),
       error ? span({ style: { color: "#c92a2a" } }, text("not saved: " + error)) : saving ? text("saving…") : null,
@@ -162,10 +187,9 @@ export class App extends Component {
     let content;
     if (session === null) content = div({ style: { padding: "40px" } }, text("Connecting…"));
     else if (user === null) content = signInPanel();
-    else if (!board || !board.cards) content = div({ style: { padding: "40px" } }, text("Loading the board…"));
-    else {
+    else content = loading(board, () => {
       const presence = store.presence.filter((each) => each.at);
-      content = div(
+      return div(
         { key: "board" },
         membersBar(board, presence),
         div(
@@ -183,7 +207,7 @@ export class App extends Component {
           button({ key: "add" }, text("+ Add a card"), () => addCard()),
         ),
       );
-    }
+    }, { width: "auto", height: 40 });
     return div({ style: { height: "100%", display: "flex", flexDirection: "column" } }, header(), content);
   }
 }

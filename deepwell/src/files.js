@@ -15,6 +15,7 @@
  *   const path = files.ensure(node.work);          // the directory on disk, made if missing
  *   node.preview = files.inside(node.work, "preview");     // a directory inside it, with an owner of its own
  *   node.gif = files.claim(node.work, "to-gif");   // a directory at a chosen path, shared by whoever claims it
+ *   book.folder = files.adopt(store.folder, "Lisen och tjuven");  // one that is on disk already, taken over
  *   ...
  *   delete node.preview;                           // the preview's files go, the rest stays
  *   delete shelf.node;                             // everything of the node goes
@@ -23,13 +24,13 @@
  * It runs on Node only, and is not part of Deepwell's index, which also loads in a browser.
  */
 
-import { rm } from "node:fs/promises";
-import { mkdirSync, readdirSync, renameSync } from "node:fs";
+import { readdir, rm } from "node:fs/promises";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { join, resolve, sep } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import { Synchronized, Index, weak, registerClasses } from "./index.js";
 
-const roots = new WeakMap(); // well → { root, remove }
+const roots = new WeakMap(); // well → { root, remove, grace }
 
 /** The absolute path of a relative one under a root: never the root itself, never outside it. */
 function inside(root, relative) {
@@ -62,6 +63,11 @@ export class Directory extends Synchronized {
     if (claimed) this.claimed = true;
   }
 
+  /** Directories are released only once the store has its file root: before, they wait. */
+  static releasable(well) {
+    return roots.has(well);
+  }
+
   /**
    * Called when a Directory has been reclaimed: deletes the directory. Deleting what is gone is
    * no error. A directory at a chosen path is deleted only if no object stands for the path
@@ -71,7 +77,7 @@ export class Directory extends Synchronized {
     const configured = roots.get(well);
     if (configured === undefined) throw new Error("A Directory was reclaimed, and the store has no file root: fileRoot(well, directory).");
     const path = inside(configured.root, fields.path);
-    if (fields.claimed !== true) return configured.remove(path);
+    if (fields.claimed !== true) return dispose(configured, path);
     // Whether the path is still wanted, and moving it aside if it is not, happen in one turn:
     // no claim comes in between, and a claim after it finds no directory there, or a whole one.
     let wanted = false;
@@ -82,9 +88,16 @@ export class Directory extends Synchronized {
       if (!wanted) for (const entry of entries) registry.delete(entry);
     });
     if (wanted) return;
+    if (configured.grace > 0) return putAway(configured.root, path);
     const aside = moveAside(configured.root, path);
     if (aside !== null) await configured.remove(aside);
   }
+}
+
+/** A directory released: deleted, or, with a grace period, put away to be deleted when it is over. */
+function dispose(configured, path) {
+  if (configured.grace > 0) return putAway(configured.root, path);
+  return configured.remove(path);
 }
 
 /** Where the store keeps its chosen paths: an index at this field of its root. */
@@ -120,6 +133,60 @@ registerClasses({ "Deepwell.Directory": Directory, "Deepwell.DirectoryPaths": Di
 /** Names of directories being deleted: no name given by `directory` or `claim` begins so. */
 const ASIDE = ".removing-";
 
+/**
+ * Where released directories wait out a grace period: `.removed/<when>-<random>/`, holding the
+ * directory under its own name and `removed.json`, which says where it was and when it went.
+ */
+const REMOVED = ".removed";
+const RECORD = "removed.json";
+
+/** Where a sweep puts the directories nobody owns: `.unowned/<when>-<random>/`, as the removed ones. */
+const UNOWNED = ".unowned";
+const FOUND = "unowned.json";
+
+/**
+ * Moves a released directory into the removed ones (or, from a sweep, an unowned one into those),
+ * by one rename: whole, or not at all. Its place there, or null if it was not there.
+ */
+function putAway(root, path, [folder, record, field] = [REMOVED, RECORD, "removed"]) {
+  const now = new Date();
+  const place = join(root, folder, now.toISOString().replace(/[:.]/g, "-") + "-" + randomBytes(6).toString("hex"));
+  mkdirSync(place, { recursive: true });
+  writeFileSync(join(place, record), JSON.stringify({ path: path.slice(root.length + 1), [field]: now.getTime() }) + "\n");
+  try {
+    renameSync(path, join(place, basename(path)));
+    return place;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    rmSync(place, { recursive: true, force: true });
+    return null;
+  }
+}
+
+/** The removed directories whose grace period is over, deleted: each in its turn. */
+async function purge(root, grace, remove, now = Date.now()) {
+  const removed = join(root, REMOVED);
+  const entries = statSync(removed, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(removed) : [];
+  for (const name of entries) {
+    const record = readRecord(join(removed, name));
+    if (record === null || now - record.removed >= grace) await remove(join(removed, name));
+  }
+}
+
+function readRecord(place) {
+  const file = join(place, RECORD);
+  if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return null;
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  return typeof(record?.removed) === "number" ? record : null;
+}
+
+
+/** The names of the directories in one, read without blocking: none if it is not there. */
+async function directoriesIn(path) {
+  const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
+  return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+}
+
 /** Renames a directory aside, under the root, to be deleted there: its new path, or null if it was not there. */
 function moveAside(root, path) {
   const aside = join(root, ASIDE + randomBytes(12).toString("hex"));
@@ -132,12 +199,20 @@ function moveAside(root, path) {
   }
 }
 
-/** A chosen name: one level, of letters, digits, dots, dashes and underscores, not a fresh one's. */
+/**
+ * A chosen name: one level, as people name folders - letters of any language, digits, spaces and
+ * punctuation - but none of the characters a file system of Windows refuses (a tree may be shared
+ * with one), not beginning with "." (the root's own: what is being removed) or "-", and not ending
+ * with a space or a ".". Not a fresh one's.
+ */
+const REFUSED = /[\u0000-\u001f\u007f/\\:*?"<>|]/;
+const claimable = (name) => typeof(name) === "string" && name !== "" && !REFUSED.test(name) && !/^[.\-\s]/.test(name) && !/[.\s]$/.test(name) && Buffer.byteLength(name) <= 255;
+const FRESH = /-[0-9a-f]{24}$/;
 function checkName(name) {
-  if (typeof(name) !== "string" || !/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(name)) {
-    throw new Error("A claimed directory's name is one level of letters, digits, \".\", \"-\" and \"_\", not beginning with \".\" or \"-\": not \"" + name + "\".");
+  if (!claimable(name)) {
+    throw new Error("A claimed directory's name is one level, without \\ / : * ? \" < > | or control characters, not beginning with \".\", \"-\" or a space, and not ending with \".\" or a space: not \"" + name + "\".");
   }
-  if (/-[0-9a-f]{24}$/.test(name)) throw new Error("The name \"" + name + "\" ends as a fresh directory's does (files.directory), and cannot be claimed.");
+  if (FRESH.test(name)) throw new Error("The name \"" + name + "\" ends as a fresh directory's does (files.directory), and cannot be claimed.");
 }
 
 const clean = (label) => String(label).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+/, "").slice(0, 60);
@@ -151,17 +226,44 @@ const unique = (label) => (label ? clean(label) + "-" : "") + randomBytes(12).to
  * else should write there. `remove(path)` deletes a directory with what is in it; it is given
  * for tests, and for disks that need their own way.
  */
-export function fileRoot(well, directory, { remove = (path) => rm(path, { recursive: true, force: true }) } = {}) {
+export function fileRoot(well, directory, { remove = (path) => rm(path, { recursive: true, force: true }), grace = 0 } = {}) {
   const root = resolve(directory);
   mkdirSync(root, { recursive: true });
-  roots.set(well, { root, remove });
+  roots.set(well, { root, remove, grace });
   // What was moved aside to be deleted, and was not, because the server stopped: deleted now,
-  // or tried again at the next start.
+  // or tried again at the next start. And what was put away, whose grace period is over.
   for (const name of readdirSync(root)) {
     if (name.startsWith(ASIDE)) Promise.resolve().then(() => remove(join(root, name))).catch(() => {});
   }
+  if (grace > 0) Promise.resolve().then(() => purge(root, grace, remove)).catch(() => {});
+  // Whether an object stands for a path now
+  const isOwned = (path) => {
+    const registry = well.root[REGISTRY];
+    return registry instanceof DirectoryPaths && registry.get(path).some((entry) => standsFor(entry) !== undefined);
+  };
+  const claim = (parent, name) => {
+    checkName(name);
+    const path = parent === null ? name : parent.path + "/" + name;
+    inside(root, path);
+    if (!(well.root[REGISTRY] instanceof DirectoryPaths)) well.root[REGISTRY] = new DirectoryPaths();
+    const registry = well.root[REGISTRY];
+    const [entry] = registry.get(path);
+    const existing = entry === undefined ? undefined : standsFor(entry);
+    if (existing !== undefined) return existing;
+    const made = new Directory(path, parent, true);
+    if (entry === undefined) registry.add(new ClaimedPath(path, weak(made)));
+    else entry.directory = weak(made);
+    return made;
+  };
   return {
     root,
+    /**
+     * With a grace period: the released directories whose period is over, deleted. Done when the
+     * root is given; an application that runs for long calls it now and then.
+     */
+    purge(now = Date.now()) {
+      return grace > 0 ? purge(root, grace, remove, now) : Promise.resolve();
+    },
     /** A new Directory object, with a path of its own under the root. The directory is made on disk by `ensure`. */
     directory(label = "") {
       return new Directory(unique(label));
@@ -187,19 +289,54 @@ export function fileRoot(well, directory, { remove = (path) => rm(path, { recurs
      * directory claimed again may be unfinished: tell finished from unfinished, by a file
      * written last, or by what an object says of it.
      */
-    claim(parent, name) {
+    claim,
+    /**
+     * Takes over a directory that is on disk already: `claim`, for a path that must exist. It
+     * makes no directory, and deletes none. For a tree made before the store owned it: claimed
+     * level by level, parents first, in transactions of a few hundred; claiming again gives the
+     * same objects, so a taking over that stopped halfway is done again from the start.
+     */
+    adopt(parent, name) {
       checkName(name);
       const path = parent === null ? name : parent.path + "/" + name;
-      inside(root, path);
-      if (!(well.root[REGISTRY] instanceof DirectoryPaths)) well.root[REGISTRY] = new DirectoryPaths();
+      if (!statSync(inside(root, path), { throwIfNoEntry: false })?.isDirectory()) throw new Error("There is no directory \"" + path + "\" to adopt.");
+      return claim(parent, name);
+    },
+    /**
+     * The directories under the root that nobody owns, found by walking the directories at chosen
+     * paths (the root, and each one claimed): of what is in each, a directory with a name that
+     * can be claimed, whose path no object stands for and none is being released from. Not
+     * deleted, ever: with `act: "report"` (the default) only listed, with `act: "aside"` also
+     * moved, each by one rename, into `.unowned/<when>-<random>/`, beside `unowned.json` (where
+     * it was, when it was found), where a person decides; moved back, it can be adopted.
+     *
+     * `consider(path)` says which to look at: a claimed directory may hold directories of its own
+     * that are its business (an application's work folders), not the store's. Fresh names
+     * (`directory`, `inside`) are not looked at: they are not in the registry of chosen paths.
+     * It reads the disk without blocking, and looks at the registry again just before it moves.
+     *
+     * Returns `{ unowned: [path], aside: [place] }`, paths relative to the root.
+     */
+    async sweep({ act = "report", consider = () => true } = {}) {
+      // What is owned now, and what is being released
       const registry = well.root[REGISTRY];
-      const [entry] = registry.get(path);
-      const existing = entry === undefined ? undefined : standsFor(entry);
-      if (existing !== undefined) return existing;
-      const made = new Directory(path, parent, true);
-      if (entry === undefined) registry.add(new ClaimedPath(path, weak(made)));
-      else entry.directory = weak(made);
-      return made;
+      const owned = registry instanceof DirectoryPaths ? registry.members().filter((entry) => standsFor(entry) !== undefined).map((entry) => entry.path) : [];
+      const releasing = new Set(well.waitingReleases().filter((waiting) => waiting.className === "Deepwell.Directory").map((waiting) => waiting.fields.path));
+      // Each directory owned, and the root: what in it is a directory nobody owns
+      const found = [];
+      for (const container of ["", ...owned]) {
+        for (const name of await directoriesIn(container === "" ? root : join(root, container))) {
+          const path = container === "" ? name : container + "/" + name;
+          if (claimable(name) && !FRESH.test(name) && !releasing.has(path) && !isOwned(path) && consider(path)) found.push(path);
+        }
+      }
+      // Moved aside, each if nobody owns it still
+      const aside = [];
+      for (const path of act === "aside" ? found : []) {
+        const place = isOwned(path) ? null : putAway(root, join(root, path), [UNOWNED, FOUND, "found"]);
+        if (place !== null) aside.push(place.slice(root.length + 1));
+      }
+      return { unowned: found, aside };
     },
     /** The absolute path of a Directory object. */
     pathOf(object) {

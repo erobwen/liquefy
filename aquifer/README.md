@@ -32,6 +32,16 @@ Stores: `MemoryStore`, and `LmdbStore` on [LMDB](https://github.com/kriszyp/lmdb
 `MemoryStore` comes from `@liquefy/aquifer`, which also loads in a browser;
 `LmdbStore` from `@liquefy/aquifer/lmdb`.
 
+**One server per database.** An `LmdbStore` locks its directory while it is open
+(`server.lock`, saying the host, the process and since when), and a second
+opening, by any process, is refused, naming the first. A lock whose process is
+gone, on the same host, is taken over with a warning (`warn`); one held on
+another host never is. A database on a network disk (NFS, SMB/CIFS, 9p - on WSL,
+the Windows drives - and others) is refused, as LMDB's locks and memory map are
+not to be relied on there, unless opened with `{ networkDisk: true }`. Many
+users and clients are served by the one server; more machines connect to it as
+clients (Fountain's workers), not as servers of the same database.
+
 A `tombstone(id, fields)` hook is asked as each record is reclaimed, and what it
 returns is kept, in the same transaction, until it is cleared: how the layer
 above releases what an object stood for outside the database, such as a file.

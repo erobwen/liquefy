@@ -175,7 +175,7 @@ export class PlainClient {
       remove: (id, element, at = 0) => message.writes.push({ id, remove: { element, at } }),
       create: (record) => {
         const temp = "t" + this.client + "-" + this.nextTemp++;
-        message.create.push({ temp, ...record });
+        message.create.push({ $temp: temp, ...record });
         return { $temp: temp };
       },
     };
@@ -382,10 +382,10 @@ export class PlainClient {
   refused(message) {
     this.refusals.push({ tx: message.tx, reason: message.reason, at: message.at });
     for (const entry of message.current || []) {
-      const record = this.saved.get(entry.id);
+      const record = this.saved.get(entry.$id);
       if (record === undefined) continue;
       for (const [key, value] of Object.entries(entry)) {
-        if (key === "id") continue;
+        if (key === "$id") continue;
         if (isAbsent(value)) delete record[key];
         else record[key] = structuredClone(value);
       }
@@ -394,7 +394,7 @@ export class PlainClient {
   }
 
   applyObjects(objects) {
-    for (const { id, ...record } of objects || []) {
+    for (const { $id: id, ...record } of objects || []) {
       this.saved.set(id, record);
       this.stubs.delete(id);
     }

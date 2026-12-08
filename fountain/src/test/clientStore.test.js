@@ -227,6 +227,28 @@ describe("the client store: writing", function () {
     assert.deepEqual(alice.store.refusals, []);
   });
 
+  it("keeps fields named as the protocol names identities (id, temp): an object's own, not its identity (protocol E1)", async function () {
+    // Made on the server: its fields, and its identity, both as they are
+    const world = started();
+    const { board: serverBoard, shared } = stocked(world);
+    transaction(() => { shared.id = "the application's id"; shared.temp = "the application's temp"; });
+    const alice = await member(world, "alice", "a");
+    const card = alice.board.cards[2];
+    assert.equal(alice.store.model.identityOf(card), id(shared));
+    assert.deepEqual([card.id, card.temp, card.text], ["the application's id", "the application's temp", "anyone's"]);
+    // Made on the client: the same, on the server and for everyone else
+    const bob = await member(world, "bob", "b");
+    const made = new alice.store.Card(null, "made by alice");
+    made.id = "its own id";
+    made.temp = "its own temp";
+    alice.board.cards.push(made);
+    pump([alice.channel, bob.channel]);
+    assert.deepEqual(alice.store.refusals, []);
+    assert.deepEqual([serverBoard.cards[3].id, serverBoard.cards[3].temp], ["its own id", "its own temp"]);
+    assert.equal(alice.store.model.identityOf(made), id(serverBoard.cards[3]));
+    assert.deepEqual([bob.board.cards[3].id, bob.store.model.identityOf(bob.board.cards[3])], ["its own id", id(serverBoard.cards[3])]);
+  });
+
   it("takes back a refused write, and says why in metadata", async function () {
     const world = started();
     const { aliceCard } = stocked(world);

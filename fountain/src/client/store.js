@@ -294,10 +294,10 @@ export class ClientStore {
       const entry = this.model.findClass(name);
       return entry !== undefined && entry.Class.prototype instanceof this.Presence;
     };
-    const dropped = new Set((message.create || []).filter((record) => isPresenceClass(record.$class)).map((record) => record.temp));
+    const dropped = new Set((message.create || []).filter((record) => isPresenceClass(record.$class)).map((record) => record.$temp));
     return {
       ...message,
-      create: (message.create || []).filter((record) => !dropped.has(record.temp)),
+      create: (message.create || []).filter((record) => !dropped.has(record.$temp)),
       writes: (message.writes || []).filter((write) => !isVolatileId(write.id) && !dropped.has(write.id)),
     };
   }
@@ -629,8 +629,8 @@ export class ClientStore {
   createRecord(object) {
     const name = this.model.classNameOf(object);
     return this.world.withoutRecording(() => {
-      if (name === ARRAY_CLASS) return { temp: this.tempOf.get(object), $class: ARRAY_CLASS, $version: 0, $elements: [...object].map((item) => this.encode(item)) };
-      const record = { temp: this.tempOf.get(object), $class: name, $version: name === OBJECT_CLASS ? 0 : this.model.classByName(name).version };
+      if (name === ARRAY_CLASS) return { $temp: this.tempOf.get(object), $class: ARRAY_CLASS, $version: 0, $elements: [...object].map((item) => this.encode(item)) };
+      const record = { $temp: this.tempOf.get(object), $class: name, $version: name === OBJECT_CLASS ? 0 : this.model.classByName(name).version };
       for (const key of Object.keys(object)) {
         const value = object[key];
         if (value !== undefined) record[escapeKey(key)] = this.encode(value);
@@ -1417,7 +1417,7 @@ export class ClientStore {
       const dropped = new Set();
       for (const object of pending.created) if (isVolatile(object)) dropped.add(this.tempOf.get(object));
       pending.created = pending.created.filter((object) => !isVolatile(object));
-      message.create = message.create.filter((record) => !dropped.has(record.temp));
+      message.create = message.create.filter((record) => !dropped.has(record.$temp));
       message.writes = message.writes.filter((write) => !isVolatileId(write.id) && !dropped.has(write.id));
       for (const [object, fields] of [...pending.fields]) {
         if (!isVolatile(object)) continue;
@@ -1488,13 +1488,13 @@ export class ClientStore {
     for (const [id, name] of Object.entries(stubs || {})) {
       if (!this.held.has(id)) this.stubClasses.set(id, name);
     }
-    for (const record of records) this.objectFor(record.id, record.$class);
-    for (const record of records) this.fill(this.objects.get(record.id), record);
+    for (const record of records) this.objectFor(record.$id, record.$class);
+    for (const record of records) this.fill(this.objects.get(record.$id), record);
   }
 
   /** Puts a record's fields into its object: what has pending writes keeps its local value (A1). */
   fill(object, record) {
-    const id = record.id;
+    const id = record.$id;
     if (Array.isArray(object)) {
       const elements = (record.$elements || []).map((item) => this.decode(item));
       if (this.savedArrays.has(object)) {
@@ -1511,7 +1511,7 @@ export class ClientStore {
       const saved = this.savedFields.get(object);
       const fields = new Map();
       for (const key of Object.keys(record)) {
-        if (key === "id" || key === "$class" || key === "$version") continue;
+        if (key === "$id" || key === "$class" || key === "$version") continue;
         fields.set(unescapeKey(key), this.decode(record[key]));
       }
       for (const key of Object.keys(object)) {
@@ -1879,10 +1879,10 @@ export class ClientStore {
     this.refusalCount++;
     const pending = this.pending[index];
     for (const entry of message.current || []) {
-      const object = this.objects.get(entry.id);
+      const object = this.objects.get(entry.$id);
       if (object === undefined) continue;
       for (const [key, value] of Object.entries(entry)) {
-        if (key === "id" || key === "$elements") continue;
+        if (key === "$id" || key === "$elements") continue;
         const field = unescapeKey(key);
         const decoded = isAbsent(value) ? undefined : this.decode(value);
         const saved = this.savedFields.get(object);

@@ -97,7 +97,9 @@ starts one with `fork` from its context, and cancelling the job stops it.
 `serveWebSockets(fountain, { server })`, from `@liquefy/fountain/websocket`,
 serves the protocol over WebSockets; `connectWebSocket(store, url)`, from
 `@liquefy/fountain/client/websocket`, connects a store, and connects it again
-when the connection is lost.
+when the connection is lost. An upgrade from a page of another site is refused,
+and `accept(request)` decides on the rest, for example by the request's cookie
+([the upgrade gate, WS6](https://github.com/erobwen/liquefy/blob/main/fountain/documents/websocket.md)).
 
 `fountain.startWork()` runs the server's background work between the messages
 of clients: the collector, a few bounded steps at a time, and the release of

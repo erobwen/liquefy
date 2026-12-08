@@ -1,6 +1,7 @@
 import assert from "assert";
 import { WebSocket as NodeSocket } from "ws";
 import { createServer } from "node:net";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { Synchronized, synchronized, registerClasses } from "@liquefy/deepwell";
 import { Session } from "../index.js";
 import { createClientStore } from "../client/store.js";
@@ -198,5 +199,201 @@ describe("the WebSocket transport", function () {
     const [socket] = world.sockets.sockets.clients;
     socket.removeAllListeners("message");
     await until(() => alice.transport.status.state !== "open", "the client to give up on it", 2000);
+  });
+});
+
+/** A server whose sockets are attached to an HTTP server of the application's own. */
+async function attached(options = {}, fountainOptions = {}) {
+  const world = server({ Session: SocketSession, selectors, code: "1", ...fountainOptions });
+  const http = createHttpServer((request, response) => response.end("page"));
+  const sockets = serveWebSockets(world.fountain, { server: http, ...options });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+  running.push(async () => {
+    await sockets.close();
+    await new Promise((resolve) => http.close(resolve));
+    world.fountain.close();
+    world.well.close();
+  });
+  return { ...world, sockets, url: "ws://127.0.0.1:" + http.address().port + "/fountain" };
+}
+
+/** Asks for an upgrade with these headers: { status, body }, 101 when it was accepted. */
+function knock(url, headers = {}) {
+  const { hostname, port, pathname } = new URL(url);
+  return new Promise((resolve, reject) => {
+    const asking = httpRequest({ hostname, port, path: pathname, headers: { Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", ...headers } });
+    asking.on("upgrade", (response, socket) => {
+      socket.destroy();
+      resolve({ status: 101, body: "" });
+    });
+    asking.on("response", (response) => {
+      let body = "";
+      response.on("data", (chunk) => { body += chunk; });
+      response.on("end", () => resolve({ status: response.statusCode, body }));
+    });
+    asking.on("error", reject);
+    asking.end();
+  });
+}
+
+describe("the WebSocket upgrade gate (WS6)", function () {
+  this.timeout(10000);
+
+  for (const [mode, open] of [["on a port of its own", listening], ["attached to an HTTP server", attached]]) {
+    describe(mode, function () {
+      it("refuses a page of another site, and opens no connection", async function () {
+        const world = await open();
+        const port = new URL(world.url).port;
+        const answer = await knock(world.url, { Origin: "http://evil.example", Host: "127.0.0.1:" + port });
+        assert.equal(answer.status, 403);
+        assert.match(answer.body, /another site/);
+        assert.equal(world.fountain.connections.size, 0);
+      });
+
+      it("admits a page of the same origin, and a client that sends no Origin", async function () {
+        const world = await open();
+        const port = new URL(world.url).port;
+        assert.equal((await knock(world.url, { Origin: "http://127.0.0.1:" + port })).status, 101);
+        assert.equal((await knock(world.url)).status, 101);
+      });
+
+      it("refuses the same host on another port", async function () {
+        const world = await open();
+        assert.equal((await knock(world.url, { Origin: "http://127.0.0.1:1" })).status, 403);
+      });
+
+      it("refuses an Origin of null", async function () {
+        const world = await open();
+        assert.equal((await knock(world.url, { Origin: "null" })).status, 403);
+      });
+
+      it("takes a Host without a port, from a proxy in front, as naming the host alone", async function () {
+        const world = await open();
+        assert.equal((await knock(world.url, { Origin: "https://studio.example", Host: "studio.example" })).status, 101);
+        assert.equal((await knock(world.url, { Origin: "https://elsewhere.example", Host: "studio.example" })).status, 403);
+      });
+
+      it("admits the origins listed, and every origin when origins is false", async function () {
+        const listed = await open({ origins: ["http://allowed.example:8080"] });
+        assert.equal((await knock(listed.url, { Origin: "http://allowed.example:8080" })).status, 101);
+        assert.equal((await knock(listed.url, { Origin: "http://allowed.example" })).status, 403);
+        const any = await open({ origins: false });
+        assert.equal((await knock(any.url, { Origin: "http://evil.example" })).status, 101);
+      });
+
+      it("refuses what accept refuses: false as 403, or with the status and reason it gives", async function () {
+        const no = await open({ accept: () => false });
+        assert.equal((await knock(no.url)).status, 403);
+        const asked = [];
+        const signIn = await open({ accept: async (request) => {
+          asked.push(request.headers.cookie);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return request.headers.cookie === "session=good" ? true : { status: 401, reason: "Sign in first." };
+        } });
+        const refused = await knock(signIn.url, { Cookie: "session=bad" });
+        assert.deepEqual(refused, { status: 401, body: "Sign in first." });
+        assert.equal((await knock(signIn.url, { Cookie: "session=good" })).status, 101);
+        assert.deepEqual(asked, ["session=bad", "session=good"]);
+      });
+
+      it("asks accept only about pages of the same origin", async function () {
+        let asked = 0;
+        const world = await open({ accept: () => { asked++; return true; } });
+        await knock(world.url, { Origin: "http://evil.example" });
+        assert.equal(asked, 0);
+      });
+
+      it("refuses with 500, and reports it, when accept fails", async function () {
+        const world = await open({ accept: async () => { throw new Error("the login service is down"); } });
+        const reported = [];
+        world.fountain.onError = (error) => reported.push(error.message);
+        assert.equal((await knock(world.url)).status, 500);
+        assert.deepEqual(reported, ["the login service is down"]);
+      });
+
+      it("carries the protocol on a connection it admitted", async function () {
+        const world = await open({ accept: () => true });
+        world.well.root.board = new Board();
+        world.well.root.board.cards.push(new Card("one"));
+        const fountain = world.fountain;
+        fountain.call(fountain.sessionFor(fountain.superUser), "createUser", [{ name: "carol", password: "c" }]);
+        const carol = await member(world, "carol", "c");
+        assert.deepEqual(texts(carol.board), ["one"]);
+      });
+    });
+  }
+
+  describe("an identity that accept gives", function () {
+    const people = { "ann-cookie": { id: "a-1", name: "ann" }, "bo-cookie": { id: "b-2", name: "bo" } };
+    const intranet = async (request) => {
+      const person = people[request.headers.cookie];
+      return person ? { identity: { issuer: "intranet", subject: person.id, claims: { name: person.name } } } : { status: 401, reason: "Sign in first." };
+    };
+    const makeUsers = { externalUser: (issuer, claims) => (issuer === "intranet" ? { name: claims.name } : null) };
+
+    /** A client store connected as whoever the cookie says (Node's WebSocket sends the headers given). */
+    async function connected(world, cookie, storeOptions = {}) {
+      const store = clientStore(storeOptions);
+      const transport = connectWebSocket(store, world.url, { minDelay: 20, WebSocket: class extends NodeSocket {
+        constructor(url, protocols) { super(url, protocols, { headers: { Cookie: cookie } }); }
+      } });
+      running.push(async () => transport.close());
+      return { store, transport };
+    }
+
+    it("signs the connection's session in as its user, made by externalUser the first time", async function () {
+      const world = await attached({ accept: intranet }, makeUsers);
+      const ann = await connected(world, "ann-cookie");
+      await until(() => ann.store.session?.user, "ann signed in");
+      const [connection] = world.fountain.connections;
+      assert.equal(connection.view.session.user.name, "ann");
+      assert.equal(ann.store.token, null, "no token: the gate verifies each connection");
+    });
+
+    it("signs every connection of one identity in as one user, and another identity as another", async function () {
+      const world = await attached({ accept: intranet }, makeUsers);
+      for (const cookie of ["ann-cookie", "ann-cookie", "bo-cookie"]) await connected(world, cookie);
+      await until(() => world.fountain.connections.size === 3 && [...world.fountain.connections].every((each) => each.view?.session.user), "three signed in");
+      const users = [...world.fountain.connections].map((each) => each.view.session.user);
+      assert.equal(new Set(users).size, 2);
+      assert.deepEqual(users.map((user) => user.name).sort(), ["ann", "ann", "bo"]);
+    });
+
+    it("refuses the connection when no user is made for the identity", async function () {
+      const world = await attached({ accept: intranet }, { externalUser: () => null });
+      const ann = await connected(world, "ann-cookie");
+      await until(() => ann.transport.status.state === "closed", "the transport to stop", 3000);
+      assert.deepEqual({ ...ann.transport.status.closedWith }, { type: "refused", reason: "identity" });
+      assert.equal(world.fountain.connections.size, 0);
+    });
+
+    it("signs in as the identity, not as a token the client kept of another user", async function () {
+      const world = await attached({ accept: intranet }, makeUsers);
+      const fountain = world.fountain;
+      fountain.call(fountain.sessionFor(fountain.superUser), "createUser", [{ name: "eve", password: "e" }]);
+      const eveToken = fountain.call(fountain.createSession(), "signIn", ["eve", "e"]);
+      const ann = await connected(world, "ann-cookie", { token: eveToken });
+      await until(() => ann.store.session?.user, "a user signed in");
+      assert.equal([...fountain.connections][0].view.session.user.name, "ann");
+    });
+
+    it("is refused with 500, and reported, when it names no issuer or subject", async function () {
+      const world = await attached({ accept: () => ({ identity: { issuer: "intranet" } }) });
+      const reported = [];
+      world.fountain.onError = (error) => reported.push(error.message);
+      assert.equal((await knock(world.url)).status, 500);
+      assert.match(reported[0], /issuer and subject/);
+    });
+  });
+
+  it("reports origins it does not understand, and checks same-origin instead", async function () {
+    const reported = [];
+    const world = await listening();
+    world.fountain.onError = (error) => reported.push(error.message);
+    const sockets = serveWebSockets(world.fountain, { port: 0, origins: "any" });
+    await new Promise((resolve) => sockets.sockets.once("listening", resolve));
+    running.push(() => sockets.close());
+    assert.match(reported[0], /origins/);
+    assert.equal((await knock("ws://127.0.0.1:" + sockets.port + "/fountain", { Origin: "http://evil.example" })).status, 403);
   });
 });

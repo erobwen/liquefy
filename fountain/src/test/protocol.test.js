@@ -374,7 +374,7 @@ describe("protocol: reconnecting", function () {
       unchanged[0].isPublic = false;
     });
     const objectsSent = [];
-    const again = link(world, client, (ch, message) => { if (message.type === "selection") objectsSent.push(...message.objects.map((object) => object.id)); });
+    const again = link(world, client, (ch, message) => { if (message.type === "selection") objectsSent.push(...message.objects.map((object) => object.$id)); });
     again.client = client;
     pump([again]);
     assert.equal(client.objects.get(id(open)).text, "while away");
@@ -451,7 +451,7 @@ describe("protocol: the simulator", function () {
       // P3 at the moment each message is sent: every record and change is of something the
       // client's user may read now.
       const check = (channel, message) => {
-        const records = [...(message.objects || []).map((object) => object.id), ...(message.changes || []).map((change) => change.id)];
+        const records = [...(message.objects || []).map((object) => object.$id), ...(message.changes || []).map((change) => change.id)];
         for (const objectId of records) {
           const object = world.fountain.objectFor(objectId);
           if (object && !oracleMayRead(world.fountain, channel.connection.view.session, object)) violations.push("sent " + objectId + " to a user who may not read it");

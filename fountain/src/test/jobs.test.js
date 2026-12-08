@@ -291,4 +291,109 @@ describe("jobs", function () {
     assert.equal(pictures.filter((picture) => picture.result === "done" && picture.job.state === "done").length, 200);
     assert.deepEqual(store.errors, []);
   });
+  it("fails a job of a kind that runs longer than its timeout, and stops its program (J9)", async function () {
+    started(2);
+    const errors = [];
+    const runner = world.fountain.startJobs({
+      timeouts: { convert: 200 },
+      onError: (error) => errors.push(error.message),
+      handlers: { convert: (job, { signal }) => runProcess(process.execPath, ["-e", PROGRAM, job.target.name, base, job.target.name === "p0" ? "5000" : "10", "ok"], { signal }) },
+    });
+    const before = Date.now();
+    world.fountain.call(world.fountain.sessionFor(world.fountain.superUser), "work", ["convert", 2]);
+    await runner.settled();
+    const [slow, quick] = world.well.root.album.pictures.map((picture) => picture.job);
+    assert.equal(slow.state, "failed");
+    assert.equal(slow.error, "Timed out after 200 ms.");
+    assert.ok(Date.now() - before < 3000, "its program was stopped");
+    assert.ok(!existsSync(join(base, "p0.out")));
+    assert.equal(quick.state, "done");
+    assert.ok(errors.includes("Timed out after 200 ms."));
+  });
+
+  it("fails, rather than runs again, a job found running at start more often than bootRestarts (J4)", async function () {
+    const store = new MemoryStore();
+    const hangs = { develop: () => sleep(10000) };
+    for (let start = 0; start < 3; start++) {
+      started(1, store);
+      world.fountain.startJobs({ handlers: hangs, bootRestarts: 2 });
+      if (start === 0) world.fountain.call(world.fountain.sessionFor(world.fountain.superUser), "work", ["develop", 1]);
+      await sleep(50);
+      const job = world.well.root.album.pictures[0].job;
+      if (start < 2) assert.equal(job.state, "running", "start " + start);
+      world.fountain.close();
+      world.well.close();
+    }
+    started(1, store);
+    const runner = world.fountain.startJobs({ handlers: hangs, bootRestarts: 2 });
+    await runner.settled();
+    const job = world.well.root.album.pictures[0].job;
+    assert.equal(job.state, "failed");
+    assert.equal(job.restarts, 3);
+    assert.match(job.error, /Running when the server stopped, 3 times: not run again/);
+  });
+});
+
+describe("runProcess", function () {
+  this.timeout(20000);
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it("gives a program's lines as it writes them, each stream's, and the last one unfinished", async function () {
+    const seen = [];
+    const started = Date.now();
+    const program = `console.log("one"); console.error("warned"); setTimeout(() => { process.stdout.write("two\\r\\nthree"); }, 400);`;
+    const done = runProcess(process.execPath, ["-e", program], { onLine: (line, stream) => seen.push([line, stream, Date.now() - started]) });
+    const result = await done;
+    assert.deepEqual(seen.map(([line, stream]) => [line, stream]).sort(), [["one", "stdout"], ["three", "stdout"], ["two", "stdout"], ["warned", "stderr"]]);
+    const one = seen.find(([line]) => line === "one");
+    const three = seen.find(([line]) => line === "three");
+    assert.ok(three[2] - one[2] >= 300, "the first line came as it was written, not at the end");
+    assert.equal(result.stdout, "one\ntwo\r\nthree");
+  });
+
+  it("says how a program ended: its code on the error, or, with anyExit, as the answer", async function () {
+    const failing = ["-e", `console.log("out"); console.error("bad"); process.exit(3)`];
+    await assert.rejects(runProcess(process.execPath, failing), (error) => error.code === 3 && error.stdout === "out\n" && /bad \(exit code 3\)/.test(error.message));
+    const answer = await runProcess(process.execPath, failing, { anyExit: true });
+    assert.equal(answer.code, 3);
+    assert.equal(answer.stderr, "bad\n");
+  });
+
+  it("stops a program with every process it started (killTree)", async function () {
+    if (process.platform === "win32") this.skip();
+    const controller = new AbortController();
+    let grandchild = null;
+    const program = `const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" }); console.log(c.pid); setTimeout(() => {}, 30000);`;
+    const done = runProcess(process.execPath, ["-e", program], { signal: controller.signal, killTree: true, onLine: (line) => { grandchild = Number(line); } });
+    for (let i = 0; i < 100 && grandchild === null; i++) await sleep(50);
+    assert.ok(alive(grandchild));
+    controller.abort();
+    await assert.rejects(done, /Cancelled/);
+    for (let i = 0; i < 50 && alive(grandchild); i++) await sleep(50);
+    assert.equal(alive(grandchild), false, "the grandchild went too");
+  });
+
+  it("kills a program that will not stop, once its grace is over (stopGrace)", async function () {
+    if (process.platform === "win32") this.skip();
+    const controller = new AbortController();
+    let pid = null;
+    const program = `process.on("SIGTERM", () => console.log("not stopping")); console.log(process.pid); setInterval(() => {}, 1000);`;
+    const done = runProcess(process.execPath, ["-e", program], { signal: controller.signal, stopGrace: 300, onLine: (line) => { if (pid === null) pid = Number(line); } });
+    for (let i = 0; i < 100 && pid === null; i++) await sleep(50);
+    const before = Date.now();
+    controller.abort();
+    await assert.rejects(done, /Cancelled/);
+    await sleep(100);
+    assert.ok(alive(pid), "SIGTERM did not stop it");
+    for (let i = 0; i < 50 && alive(pid); i++) await sleep(50);
+    assert.equal(alive(pid), false);
+    assert.ok(Date.now() - before >= 280, "not before its grace");
+  });
 });

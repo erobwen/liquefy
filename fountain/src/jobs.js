@@ -59,23 +59,36 @@ export class JobsBySequence extends Index {
 export const jobClasses = { "Fountain.Job": Job, "Fountain.JobsBySequence": JobsBySequence };
 
 /**
- * Runs a program, and waits for it: resolves with `{ code, stdout, stderr }` when it exits
- * with code 0, and rejects otherwise, with the end of what it wrote to stderr. `signal` stops
- * it, as does `timeout`, in milliseconds.
+ * Runs a program, and waits for it: resolves with `{ code, signal, stdout, stderr }` when it
+ * exits with code 0, and rejects otherwise, with the end of what it wrote to stderr, and the
+ * error's `code`, `signal`, `stdout` and `stderr` saying how it ended. `signal` stops it, as does
+ * `timeout`, in milliseconds.
  *
- * The program is started by a thread of its own (spawner.js): starting a process blocks the
- * thread that does it, on Windows for 5 to 20 ms, and a server that starts one for each job
- * answered its clients that much later each time (the picture library's previews, 2026-12-02).
+ *   input      what it is given on stdin
+ *   onLine     (line, stream) for each line it writes, as it writes it: "stdout" or "stderr"
+ *   killTree   stopped with every process it started (a group of its own; on Windows, its tree)
+ *   stopGrace  stopping is SIGTERM, then SIGKILL after this many ms (5000; 0: SIGKILL at once)
+ *   anyExit    resolves however it exits, with its code: for a program whose failure is an
+ *              answer, read from what it wrote
+ *
+ * What it writes is kept to its last 64 kB, each stream. When the server's process exits, the
+ * programs still running are killed, their trees with them.
+ *
+ * The program is started by a thread of its own (spawner.js): starting a process blocks the thread
+ * that does it, on Windows for 5 to 20 ms, and a server that starts one for each job answered its
+ * clients that much later each time (the picture library's previews, 2026-12-02).
  */
-export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, input = null } = {}) {
+export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, input = null, onLine = null, killTree = false, stopGrace = 5000, anyExit = false } = {}) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) return reject(new Error("Cancelled."));
     const spawner = spawnerThread();
     const id = spawner.next++;
     let timer = null;
+    // Ended: told, and forgotten
     const end = (error, result) => {
       if (!spawner.pending.has(id)) return;
       spawner.pending.delete(id);
+      spawner.running.delete(id);
       if (spawner.pending.size === 0) spawner.worker.unref();
       if (timer !== null) clearTimeout(timer);
       if (signal) signal.removeEventListener("abort", stop);
@@ -83,23 +96,29 @@ export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, 
       else resolve(result);
     };
     const stop = () => {
-      spawner.worker.postMessage({ kill: id });
+      spawner.worker.postMessage({ kill: id, grace: stopGrace });
       end(new Error("Cancelled."));
     };
+    // What the spawner says of it: started, its lines, its end
     spawner.pending.set(id, (message) => {
-      if (message.error !== undefined) end(new Error("Could not run " + command + ": " + message.error));
-      else if (message.code === 0) end(null, { code: 0, stdout: message.stdout, stderr: message.stderr });
-      else end(new Error((message.stderr.trim().split("\n").slice(-3).join("\n") || command + " failed") + " (exit code " + message.code + ")"));
+      if (message.pid !== undefined) return spawner.running.set(id, message.group ? -message.pid : message.pid);
+      if (message.lines !== undefined) return onLine && message.lines.forEach(([stream, line]) => onLine(line, stream));
+      if (message.error !== undefined) return end(new Error("Could not run " + command + ": " + message.error));
+      const result = { code: message.code, signal: message.signal, stdout: message.stdout, stderr: message.stderr };
+      if (message.code === 0 || anyExit) return end(null, result);
+      const said = message.stderr.trim().split("\n").slice(-3).join("\n") || command + " failed";
+      end(Object.assign(new Error(said + (message.code === null ? " (stopped by " + message.signal + ")" : " (exit code " + message.code + ")")), result));
     });
+    // Run, and stopped when asked to, or when its time is over
     spawner.worker.ref(); // the process stays while a program runs
     if (signal) signal.addEventListener("abort", stop, { once: true });
     if (timeout > 0) {
       timer = setTimeout(() => {
-        spawner.worker.postMessage({ kill: id });
+        spawner.worker.postMessage({ kill: id, grace: stopGrace });
         end(new Error("Timed out after " + timeout + " ms: " + command));
       }, timeout);
     }
-    spawner.worker.postMessage({ run: id, command, args, cwd, env, input });
+    spawner.worker.postMessage({ run: id, command, args, cwd, env, input, lines: typeof(onLine) === "function", tree: killTree });
   });
 }
 
@@ -108,7 +127,7 @@ let spawner = null;
 function spawnerThread() {
   if (spawner !== null) return spawner;
   const worker = new Worker(new URL("./spawner.js", import.meta.url));
-  const made = { worker, next: 1, pending: new Map() };
+  const made = { worker, next: 1, pending: new Map(), running: new Map() }; // running: id → its pid, or -pid of its group
   worker.on("message", (message) => {
     const handler = made.pending.get(message.id);
     if (handler) handler(message);
@@ -122,33 +141,52 @@ function spawnerThread() {
     if (spawner === made) spawner = null;
   });
   worker.unref();
+  // The server's process ending: the programs still running killed with it, their trees too
+  process.once("exit", () => {
+    for (const pid of made.running.values()) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // (Ended meanwhile)
+      }
+    }
+  });
   spawner = made;
   return made;
 }
 
 /**
  * The runner of a Fountain's jobs (documents/jobs.md): takes queued jobs in order, at most
- * `concurrency` at a time, and awaits the handler of each one's kind.
+ * `concurrency` at a time, and awaits the handler of each one's kind. `timeouts`, by kind, in
+ * milliseconds: a job that runs longer is stopped, and fails (J9). `bootRestarts`: a job found
+ * running when jobs are started, more often than this, fails instead of running again (J4).
  */
 export class JobRunner {
-  constructor(fountain, { handlers = {}, concurrency = 4, onError = () => {}, onChange = () => {} } = {}) {
+  constructor(fountain, { handlers = {}, concurrency = 4, onError = () => {}, onChange = () => {}, timeouts = {}, bootRestarts = 3 } = {}) {
     this.onChange = onChange; // (job, from, to), in the transaction that changes the job's state
     this.fountain = fountain;
     this.well = fountain.well;
     this.handlers = handlers;
     this.concurrency = concurrency;
     this.onError = onError;
+    this.timeouts = timeouts;
     this.running = new Map(); // job → AbortController
     this.workers = new Set(); // the worker clients that handlers started, until they exit
     this.stopped = false;
     this.scheduled = false;
     this.waiting = []; // resolvers of settled()
-    // Jobs that were running when the server stopped are queued again (J4).
+    // Jobs that were running when the server stopped are queued again (J4); one found so too often
+    // fails: it may be what stopped the server.
     this.well.atomic(() => {
       for (const job of fountain.state.jobs.members()) {
         if (job.state !== "running") continue;
-        job.state = "queued";
-        this.onChange(job, "running", "queued");
+        job.restarts = (job.restarts || 0) + 1;
+        const to = job.restarts > bootRestarts ? "failed" : "queued";
+        job.state = to;
+        this.onChange(job, "running", to);
+        if (to === "queued") continue;
+        job.error = "Running when the server stopped, " + job.restarts + " times: not run again.";
+        fountain.state.jobs.delete(job);
       }
     });
     this.removeCommitListener = this.well.onCommit(() => this.schedule());
@@ -199,15 +237,27 @@ export class JobRunner {
       /** Starts a worker client (fountain.fork), which is stopped when the job is cancelled or the jobs are stopped. */
       fork: (module, options) => this.fork(controller.signal, module, options),
     };
+    // Stopped when its time is over, if its kind has a limit (J9): then it fails, rather than being cancelled
+    const limit = this.timeouts[job.kind];
+    let timedOut = null;
+    const timer = limit > 0 ? setTimeout(() => {
+      timedOut = "Timed out after " + limit + " ms.";
+      controller.abort();
+    }, limit) : null;
+    const ended = (state, error) => {
+      if (timer !== null) clearTimeout(timer);
+      if (timedOut !== null) this.onError(new Error(timedOut), job);
+      this.finish(job, timedOut !== null ? "failed" : state, timedOut ?? error);
+    };
     const handler = this.handlers[job.kind];
     Promise.resolve()
       .then(() => {
         if (typeof(handler) !== "function") throw new Error("No handler for jobs of kind \"" + String(job.kind) + "\".");
         return handler(job, context);
       })
-      .then(() => this.finish(job, controller.signal.aborted ? "cancelled" : "done", null), (error) => {
+      .then(() => ended(controller.signal.aborted ? "cancelled" : "done", null), (error) => {
         if (!controller.signal.aborted) this.onError(error, job);
-        this.finish(job, controller.signal.aborted ? "cancelled" : "failed", controller.signal.aborted ? null : String(error && error.message ? error.message : error));
+        ended(controller.signal.aborted ? "cancelled" : "failed", controller.signal.aborted ? null : String(error && error.message ? error.message : error));
       });
   }
 

@@ -14,6 +14,9 @@
  * It is not exported from the package's index, which must also load in a browser: import it
  * from "@liquefy/aquifer/lmdb".
  *
+ * One server per database: the store locks its directory while it is open, and refuses one on a
+ * network disk (serverLock.js, documents/one-server-per-database.md).
+ *
  * One difference from MemoryStore: a read of the store itself during a transaction sees that
  * transaction's writes, since LMDB has a single write transaction. Nothing in the database
  * depends on the difference.
@@ -22,6 +25,7 @@
 import { open } from "lmdb";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { networkDiskOf, takeLock } from "./serverLock.js";
 
 /** The end of the key range of a prefix: keys are ASCII, so this sorts after all of them. */
 const END = "￿";
@@ -30,9 +34,16 @@ export class LmdbStore {
   /**
    * @param path     directory of the database files (created if missing)
    * @param options  passed to lmdb's open(); for example { noSync: true } trades durability of
-   *                 the last transactions for speed, as tests do
+   *                 the last transactions for speed, as tests do. And the store's own:
+   *                 `networkDisk: true` opens a database on a network disk all the same, and
+   *                 `warn(message)` is told of a lock taken over from a process that is gone.
    */
-  constructor(path, options = {}) {
+  constructor(path, { networkDisk = false, warn, ...options } = {}) {
+    // On a local disk, unless told otherwise; locked, while it is open, against every other opening
+    mkdirSync(path, { recursive: true });
+    const disk = networkDisk ? null : networkDiskOf(path);
+    if (disk !== null) throw new Error("The database at " + path + " is on a network disk (" + disk + "), where its locks and its memory map are not to be relied on: keep it on a local disk, or open it with { networkDisk: true }.");
+    this.unlock = takeLock(path, { warn });
     // Shared structures: the shape of a record is stored once, not with every value, which makes
     // reading a record about four times faster (measured 2026-12-01: 0.6 µs against 2.2). Values
     // written without it are still read.
@@ -210,7 +221,10 @@ export class LmdbStore {
   }
 
   close() {
-    return this.db.close();
+    const closed = this.db.close();
+    this.unlock?.();
+    this.unlock = null;
+    return closed;
   }
 }
 

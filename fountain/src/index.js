@@ -254,15 +254,8 @@ export class Session extends Synchronized {
     const verify = fountain.identityProviders[issuer];
     if (typeof(verify) !== "function") throw new AuthenticationError("No login service \"" + issuer + "\" is known.");
     const { subject, claims } = verify(accessToken);
-    let identity = fountain.state.identities.get([issuer, subject])[0];
-    if (identity === undefined) {
-      const fields = fountain.externalUser ? fountain.externalUser(issuer, claims) : null;
-      if (!fields) return null;
-      const user = fountain.makeUser(fields, null);
-      identity = fountain.addIdentity(user, issuer, subject);
-    }
-    if (identity.account.user.disabled) return null;
-    return fountain.bind(this, identity.account);
+    const account = fountain.accountForIdentity(issuer, subject, claims);
+    return account === null ? null : fountain.bind(this, account);
   }
 
   /** Takes a sign-in up again, with the token it gave. Returns whether the token was good. */
@@ -1770,6 +1763,48 @@ export class Fountain {
         if (this.presenceOwner.get(presence) !== state) this.releasePresence(state, presence);
       }
     }
+  }
+
+  /**
+   * The account of the user an external login service calls `subject`: the one it was found
+   * to be before, or one made now, of the fields `externalUser(issuer, claims)` gives. Null if
+   * the application makes no user for it, or the user is disabled. In a transaction.
+   */
+  accountForIdentity(issuer, subject, claims = {}) {
+    let identity = this.state.identities.get([issuer, subject])[0];
+    if (identity === undefined) {
+      const fields = this.externalUser ? this.externalUser(issuer, claims) : null;
+      if (!fields) return null;
+      const user = this.makeUser(fields, null);
+      identity = this.addIdentity(user, issuer, subject);
+    }
+    return identity.account.user.disabled ? null : identity.account;
+  }
+
+  /**
+   * A session signed in as the user of an identity that the transport has verified, such as
+   * by a cookie as the WebSocket was opened (websocket.md WS6): no token is issued, as the
+   * transport verifies each connection again. Null if there is no user for it (accountForIdentity).
+   */
+  sessionForIdentity({ issuer, subject, claims = {} }) {
+    const session = this.createSession();
+    const actor = this.actor;
+    this.actor = null; // trusted code, as a remote method is
+    let account;
+    try {
+      account = this.well.atomic(() => {
+        const found = this.accountForIdentity(issuer, subject, claims);
+        if (found === null) return null;
+        this.setUser(session, found.user);
+        session.signedIn();
+        return found;
+      });
+    } finally {
+      this.actor = actor;
+    }
+    if (account !== null) return session;
+    this.endConnectedSession(session);
+    return null;
   }
 
   /** A session for a given user, for server code that acts as that user, and for tests. */

@@ -1,5 +1,5 @@
 import assert from "assert";
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -266,10 +266,20 @@ describe("directories at chosen paths", function () {
     assert.equal(top.parent, null);
   });
 
-  it("refuses names that are not one plain level, or that look fresh", function () {
+  it("refuses names that are not one plain level, that Windows refuses, or that look fresh", function () {
     const picture = original("harbour");
-    for (const name of ["", "..", ".hidden", "-x", "a/b", "a\\b", "to gif", "x-0123456789abcdef01234567"]) {
+    for (const name of ["", ".", "..", ".hidden", "-x", " x", "x ", "x.", "a/b", "a\\b", "a:b", "what?", "a*", "a\"b", "<a>", "a|b", "tab\tname", "x".repeat(256), "x-0123456789abcdef01234567"]) {
       assert.throws(() => well.atomic(() => { well.root.x = files.claim(picture.work, name); }), /claimed|cannot be claimed/, JSON.stringify(name));
+    }
+  });
+
+  it("takes the names people give folders: spaces, and letters of any language", function () {
+    const picture = original("harbour");
+    for (const name of ["to gif", "Lisen och tjuven P30453", "Ämnet_teckenspråk_P35830", "Frukost på Tiffany's", "книга (2)", "v1.2"]) {
+      let claimed;
+      well.atomic(() => { well.root[name] = claimed = files.claim(picture.work, name); });
+      assert.equal(files.ensure(claimed), join(files.pathOf(picture.work), name));
+      assert.ok(existsSync(join(files.pathOf(picture.work), name)));
     }
   });
 
@@ -453,5 +463,230 @@ describe("directories at chosen paths", function () {
     assert.equal(await well.releaseAll(), 2, "the frames, and the gif directory around them");
     assert.ok(!existsSync(files.pathOf(gif)));
     assert.ok(existsSync(files.pathOf(picture.work)));
+  });
+
+  describe("taking over what is on disk (adopt)", function () {
+    it("claims a directory that is there, and makes none and deletes none", function () {
+      const work = join(files.root, "store", "Lisen och tjuven", "to-wpf");
+      mkdirSync(work, { recursive: true });
+      writeFileSync(join(work, "book.wpf"), "made before");
+      let store, book, wpf;
+      well.atomic(() => {
+        store = files.adopt(null, "store");
+        book = files.adopt(store, "Lisen och tjuven");
+        wpf = files.adopt(book, "to-wpf");
+        well.root.adopted = synchronized([wpf]);
+      });
+      assert.equal(files.pathOf(wpf), work);
+      assert.equal(wpf.parent, book);
+      assert.equal(readFileSync(join(work, "book.wpf"), "utf8"), "made before");
+      // Adopted again (a taking over that stopped halfway, done again): the same objects
+      well.atomic(() => { assert.equal(files.adopt(files.adopt(files.adopt(null, "store"), "Lisen och tjuven"), "to-wpf"), wpf); });
+    });
+
+    it("refuses a directory that is not there, and makes none", function () {
+      assert.throws(() => well.atomic(() => { well.root.x = files.adopt(null, "missing"); }), /no directory "missing" to adopt/);
+      assert.ok(!existsSync(join(files.root, "missing")));
+      writeFileSync(join(files.root, "a-file"), "");
+      assert.throws(() => well.atomic(() => { well.root.x = files.adopt(null, "a-file"); }), /no directory/);
+    });
+  });
+});
+
+describe("a grace period before a released directory goes", function () {
+  let base;
+  let well;
+  let files;
+  const DAY = 24 * 3600e3;
+
+  beforeEach(function () {
+    base = mkdtempSync(join(tmpdir(), "deepwell-grace-"));
+    well = open({ store: new MemoryStore(), releaseRetry: 0 });
+    files = fileRoot(well, join(base, "work"), { grace: 7 * DAY });
+  });
+  afterEach(function () {
+    well.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  /** What is in the removed directories: [{ record, entries }], each one's record and what it holds. */
+  const removed = () => {
+    const dir = join(files.root, ".removed");
+    return existsSync(dir) ? readdirSync(dir).map((name) => ({
+      record: JSON.parse(readFileSync(join(dir, name, "removed.json"), "utf8")),
+      entries: readdirSync(join(dir, name)).filter((entry) => entry !== "removed.json"),
+    })) : [];
+  };
+
+  it("puts a released directory away, whole and under its own name, saying where it was", async function () {
+    let book;
+    well.atomic(() => { well.root.store = files.claim(null, "store"); });
+    well.atomic(() => { well.root.book = book = files.claim(well.root.store, "Lisen och tjuven"); });
+    writeFileSync(join(files.ensure(book), "book.epub"), "an hour's work");
+    const before = Date.now();
+    well.atomic(() => { delete well.root.book; });
+    well.workUntilIdle();
+    assert.equal(await well.releaseAll(), 1);
+    assert.ok(!existsSync(join(files.root, "store", "Lisen och tjuven")));
+    const [put] = removed();
+    assert.equal(put.record.path, "store/Lisen och tjuven");
+    assert.ok(put.record.removed >= before);
+    assert.deepEqual(put.entries, ["Lisen och tjuven"]);
+    assert.ok(existsSync(join(files.root, "store")), "what was around it stays");
+  });
+
+  it("puts away a directory of a fresh name too, and nothing for one that was never made", async function () {
+    well.atomic(() => { well.root.scratch = files.directory("scratch"); well.root.never = files.directory("never"); });
+    files.ensure(well.root.scratch);
+    well.atomic(() => { delete well.root.scratch; delete well.root.never; });
+    well.workUntilIdle();
+    await well.releaseAll();
+    assert.equal(removed().length, 1);
+    assert.match(removed()[0].entries[0], /^scratch-/);
+  });
+
+  it("deletes what was put away once its grace period is over, and not before", async function () {
+    well.atomic(() => { well.root.a = files.claim(null, "a"); });
+    files.ensure(well.root.a);
+    well.atomic(() => { delete well.root.a; });
+    well.workUntilIdle();
+    await well.releaseAll();
+    await files.purge(Date.now() + 6 * DAY);
+    assert.equal(removed().length, 1);
+    await files.purge(Date.now() + 7 * DAY + 1000);
+    assert.equal(removed().length, 0);
+  });
+
+  it("deletes, when the root is given again, what is over its grace period", async function () {
+    well.atomic(() => { well.root.a = files.claim(null, "a"); });
+    files.ensure(well.root.a);
+    well.atomic(() => { delete well.root.a; });
+    well.workUntilIdle();
+    await well.releaseAll();
+    const [name] = readdirSync(join(files.root, ".removed"));
+    writeFileSync(join(files.root, ".removed", name, "removed.json"), JSON.stringify({ path: "a", removed: Date.now() - 8 * DAY }));
+    fileRoot(well, files.root, { grace: 7 * DAY });
+    for (let i = 0; i < 50 && removed().length > 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(removed().length, 0);
+  });
+});
+
+describe("releases waiting, given up, and counted", function () {
+  let base;
+  let store;
+  let well;
+
+  beforeEach(function () {
+    base = mkdtempSync(join(tmpdir(), "deepwell-pending-"));
+    store = new MemoryStore();
+  });
+  afterEach(function () {
+    well.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  /** A directory of a fresh name, stored at the root's field `name` and made on disk, then dropped and collected. */
+  function dropped(files, name) {
+    well.atomic(() => { well.root[name] = files.directory(name); });
+    const path = files.ensure(well.root[name]);
+    well.atomic(() => { delete well.root[name]; });
+    well.workUntilIdle();
+    return path;
+  }
+
+  it("keeps a directory's release waiting until the store has its file root, and counts it, not as a failure", async function () {
+    well = open({ store, releaseRetry: 0 });
+    const path = dropped(fileRoot(well, join(base, "work")), "one");
+    // Opened again, its file root not given yet
+    well.close();
+    well = open({ store, releaseRetry: 0 });
+    assert.equal(well.releaseNext(), null);
+    assert.deepEqual(well.pendingReleases(), { waiting: 1, underWay: 0, failing: 0 });
+    assert.equal(well.waitingReleases()[0].className, "Deepwell.Directory");
+    assert.ok(existsSync(path));
+    // Given, it goes
+    fileRoot(well, join(base, "work"));
+    assert.equal(await well.releaseAll(), 1);
+    assert.ok(!existsSync(path));
+    assert.deepEqual(well.pendingReleases(), { waiting: 0, underWay: 0, failing: 0 });
+  });
+
+  it("gives a release up after so many attempts, and leaves the directory as it is", async function () {
+    well = open({ store, releaseRetry: 0, releaseAttempts: 3 });
+    const files = fileRoot(well, join(base, "work"), { remove: async () => { throw new Error("The disk is not there."); } });
+    const path = dropped(files, "one");
+    await assert.rejects(well.releaseNext(), /The disk is not there/);
+    await assert.rejects(well.releaseNext(), /The disk is not there/);
+    assert.deepEqual(well.pendingReleases(), { waiting: 1, underWay: 0, failing: 1 });
+    await assert.rejects(well.releaseNext(), /Gave up releasing Deepwell.Directory .* after 3 attempts: The disk is not there/);
+    assert.equal(well.hasReleases(), false);
+    assert.equal(well.releaseNext(), null);
+    assert.ok(existsSync(path));
+  });
+});
+
+describe("folders nobody owns (sweep)", function () {
+  let base;
+  let well;
+  let files;
+
+  beforeEach(function () {
+    base = mkdtempSync(join(tmpdir(), "deepwell-sweep-"));
+    well = open({ store: new MemoryStore(), releaseRetry: 0 });
+    files = fileRoot(well, join(base, "work"));
+    // A store's tree: a store, a book in it with a conversion, each owned; and what nobody owns
+    for (const path of ["local/book/to-wpf/steps", "local/stray", "loose", "local/.db", "local/book/notes"]) mkdirSync(join(files.root, path), { recursive: true });
+    writeFileSync(join(files.root, "local", "stray", "kept.txt"), "kept");
+    well.atomic(() => {
+      const local = files.adopt(null, "local");
+      const book = files.adopt(local, "book");
+      well.root.local = local;
+      well.root.book = book;
+      well.root.wpf = files.adopt(book, "to-wpf");
+    });
+  });
+  afterEach(function () {
+    well.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  it("reports the folders nobody owns, at every level of what is owned, and moves nothing", async function () {
+    const found = await files.sweep();
+    assert.deepEqual(found.unowned.sort(), ["local/book/notes", "local/book/to-wpf/steps", "local/stray", "loose"]);
+    assert.deepEqual(found.aside, []);
+    assert.ok(existsSync(join(files.root, "local", "stray", "kept.txt")));
+  });
+
+  it("looks only at what it is told to: a folder's own work folders are its business", async function () {
+    const found = await files.sweep({ consider: (path) => !path.endsWith("/steps") });
+    assert.deepEqual(found.unowned.sort(), ["local/book/notes", "local/stray", "loose"]);
+  });
+
+  it("passes over what can't be claimed, a fresh name, and what is being released", async function () {
+    well.atomic(() => { well.root.fresh = files.directory("fresh"); });
+    files.ensure(well.root.fresh);
+    well.atomic(() => { well.root.gone = files.claim(well.root.local, "gone"); });
+    files.ensure(well.root.gone);
+    well.atomic(() => { delete well.root.gone; });
+    well.workUntilIdle();
+    assert.equal(well.hasReleases(), true);
+    const found = await files.sweep({ consider: (path) => !path.endsWith("/steps") });
+    assert.deepEqual(found.unowned.sort(), ["local/book/notes", "local/stray", "loose"]);
+  });
+
+  it("moves them aside, whole, saying where they were; moved back, they can be adopted", async function () {
+    const found = await files.sweep({ act: "aside", consider: (path) => path === "local/stray" });
+    assert.deepEqual(found.unowned, ["local/stray"]);
+    assert.equal(found.aside.length, 1);
+    assert.ok(found.aside[0].startsWith(".unowned/"));
+    const place = join(files.root, found.aside[0]);
+    assert.deepEqual(readdirSync(place).sort(), ["stray", "unowned.json"]);
+    assert.equal(JSON.parse(readFileSync(join(place, "unowned.json"), "utf8")).path, "local/stray");
+    assert.ok(existsSync(join(place, "stray", "kept.txt")));
+    assert.ok(existsSync(join(files.root, "local", "book", "to-wpf")), "what is owned stays");
+    // Moved back by a person, and taken over
+    renameSync(join(place, "stray"), join(files.root, "local", "stray"));
+    well.atomic(() => { well.root.stray = files.adopt(well.root.local, "stray"); });
+    assert.deepEqual((await files.sweep({ consider: (path) => path === "local/stray" })).unowned, []);
   });
 });

@@ -826,7 +826,7 @@ export class Fountain {
   /**
    * Starts running jobs: `handlers` has an asynchronous function for each kind of job, called
    * with the job and `{ signal, update, fountain, well }`; `concurrency` is how many run at
-   * once (4); `onChange(job, from, to)` is called in each transaction that changes a job's
+   * once (4), and `limits` how many of a kind may, within that (J13); `onChange(job, from, to)` is called in each transaction that changes a job's
    * state after it was queued, for counts that clients see. Returns the runner:
    * `{ settled(), cancel(job), stop() }`.
    */

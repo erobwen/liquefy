@@ -3,7 +3,7 @@
  * that starts it: on Windows, for 5 to 20 ms (measured 2026-12-02), during which a server on that
  * thread answers no one. Here it blocks this thread instead.
  *
- * Messages in: { run: id, command, args, cwd, env, input, lines, tree } and { kill: id, grace }. A
+ * Messages in: { run: id, command, args, cwd, env, input, lines, tree, keep } and { kill: id, grace }. A
  * kill sends SIGTERM, and SIGKILL after `grace` milliseconds if the program is still there; with
  * `tree`, to the processes it started too (processes.js).
  * Messages out: { id, pid, group } when a program has started, { id, lines: [[stream, line]] } as
@@ -13,6 +13,7 @@
 
 import { parentPort } from "node:worker_threads";
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { killProcess, detachForTree } from "./processes.js";
 
 const children = new Map(); // id → { child, tree }
@@ -28,7 +29,7 @@ parentPort.on("message", (message) => {
     }, grace).unref();
     return;
   }
-  const { run: id, command, args, cwd, env, input, lines = false, tree = false } = message;
+  const { run: id, command, args, cwd, env, input, lines = false, tree = false, keep = 65536 } = message;
   let child;
   try {
     child = spawn(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: detachForTree(tree) });
@@ -38,14 +39,17 @@ parentPort.on("message", (message) => {
   }
   children.set(id, { child, tree });
   if (child.pid !== undefined) parentPort.postMessage({ id, pid: child.pid, group: detachForTree(tree) });
-  // What it writes: the end of each stream kept, and its lines passed on as they come
-  const kept = { stdout: "", stderr: "" };
+  // What it writes: the end of each stream kept (`keep` characters of it; Infinity: all of it),
+  // and its lines passed on as they come - as UTF-8, a character written in two chunks one character
+  const kept = { stdout: [], stderr: [] };
+  const size = { stdout: 0, stderr: 0 };
   const partial = { stdout: "", stderr: "" };
-  const take = (stream) => (chunk) => {
-    const text = chunk.toString();
-    kept[stream] = (kept[stream] + text).slice(-65536);
+  const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
+  const took = (stream, text) => {
+    keepText(kept, size, stream, text, keep);
     if (lines) passLines(id, stream, partial, text);
   };
+  const take = (stream) => (chunk) => took(stream, decoders[stream].write(chunk));
   let done = false;
   const finish = (result) => {
     if (done) return;
@@ -59,10 +63,25 @@ parentPort.on("message", (message) => {
   child.stdout.on("data", take("stdout"));
   child.stderr.on("data", take("stderr"));
   child.on("error", (error) => finish({ error: error.message }));
-  child.on("close", (code, signal) => finish({ code, signal, stdout: kept.stdout, stderr: kept.stderr }));
+  child.on("close", (code, signal) => {
+    // (What a decoder still holds: the bytes of a character that never came whole)
+    for (const stream of ["stdout", "stderr"]) took(stream, decoders[stream].end());
+    finish({ code, signal, stdout: kept.stdout.join(""), stderr: kept.stderr.join("") });
+  });
   child.stdin.on("error", () => {}); // a program that exits without reading its input
   child.stdin.end(input === null ? undefined : input);
 });
+
+/** Text a program wrote, kept: its stream's last `keep` characters (chunks joined at its end, not each time). */
+function keepText(kept, size, stream, text, keep) {
+  if (text === "") return;
+  kept[stream].push(text);
+  size[stream] += text.length;
+  if (size[stream] <= keep) return;
+  const whole = kept[stream].join("").slice(-keep);
+  kept[stream] = [whole];
+  size[stream] = whole.length;
+}
 
 /** A chunk of a stream as its whole lines, passed on in one message; what follows the last newline waits for the rest. */
 function passLines(id, stream, partial, text) {

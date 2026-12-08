@@ -527,6 +527,7 @@ export class ClientStore {
   /** Calls a remote method of the session. Returns a promise of its result (protocol section 9). */
   call(method, args = []) {
     const encoded = args.map((arg) => this.model.encodeValue(arg, {
+      holder: "A call's argument",
       identify: (object) => {
         const id = this.model.identityOf(object);
         if (id === undefined) throw new Error("A call's arguments refer only to objects the server has named.");

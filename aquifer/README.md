@@ -57,6 +57,9 @@ and Fountain its sessions.
   `new LmdbStore(path, { networkDisk: true })`. It is told on Linux, by the
   filesystem's type, and on Windows, for a UNC path (`\\server\share`) or a
   drive Windows calls a network drive. On other systems nothing is refused.
+  To tell beforehand, and keep the database elsewhere, an application asks
+  `networkFilesystem(directory)` (from `@liquefy/aquifer/lmdb`: the kind of
+  network filesystem, or null for a local one).
   The files an application owns (Deepwell's file root) may still be on a
   share: only the database must be local.
 

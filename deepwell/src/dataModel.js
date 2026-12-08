@@ -215,40 +215,41 @@ export function createDataModel(world) {
 
   /**
    * The kind of a value that a field may hold, or a DataModelError saying why
-   * it may not hold it.
+   * it may not hold it. `holder` names what is to hold it, for the error: a
+   * field, or (encodeValue's `references.holder`) a call's argument, say.
    */
-  function kindOf(value) {
+  function kindOf(value, holder = "A field") {
     if (value === undefined) return "absent";
     if (isPrimitive(value)) return "primitive";
-    if (typeof(value) === "bigint") throw new DataModelError("A field cannot hold a bigint.");
-    if (typeof(value) === "symbol") throw new DataModelError("A field cannot hold a symbol.");
-    if (typeof(value) === "function") throw new DataModelError("A field cannot hold a function. Methods belong on the class.");
+    if (typeof(value) === "bigint") throw new DataModelError(holder + " cannot hold a bigint.");
+    if (typeof(value) === "symbol") throw new DataModelError(holder + " cannot hold a symbol.");
+    if (typeof(value) === "function") throw new DataModelError(holder + " cannot hold a function. Methods belong on the class.");
     if (isObservable(value)) {
       if (isSynchronized(value)) return "reference";
-      if (innerMeta(value).world !== world) throw new DataModelError("A field cannot refer to an object of another Cascade world.");
-      throw new DataModelError("A field cannot refer to an observable that is not synchronized. Make it with synchronized(), or extend Synchronized.");
+      if (innerMeta(value).world !== world) throw new DataModelError(holder + " cannot refer to an object of another Cascade world.");
+      throw new DataModelError(holder + " cannot refer to an observable that is not synchronized. Make it with synchronized(), or extend Synchronized.");
     }
     if (value instanceof WeakReference) return "weak";
-    if (value instanceof WeakRef) throw new DataModelError("A field cannot hold JavaScript's WeakRef. Use weak(object).");
+    if (value instanceof WeakRef) throw new DataModelError(holder + " cannot hold JavaScript's WeakRef. Use weak(object).");
     if (value instanceof Date) return "date";
     if (value instanceof Uint8Array) return "binary";
     if (value instanceof Map) {
-      for (const [key, item] of value) { checkCollectionItem(key, "map key"); checkCollectionItem(item, "map value"); }
+      for (const [key, item] of value) { checkCollectionItem(key, "map key", holder); checkCollectionItem(item, "map value", holder); }
       return "map";
     }
     if (value instanceof Set) {
-      for (const item of value) checkCollectionItem(item, "set element");
+      for (const item of value) checkCollectionItem(item, "set element", holder);
       return "set";
     }
     if (checkFrozenValue(value, isObservable)) return "frozen";
     if (Array.isArray(value) || isPlainObject(value)) {
-      throw new DataModelError("A field cannot hold " + describe(value) + " that is neither synchronized nor frozen. Use synchronized(...) for an object of its own, or Object.freeze(...) for a value.");
+      throw new DataModelError(holder + " cannot hold " + describe(value) + " that is neither synchronized nor frozen. Use synchronized(...) for an object of its own, or Object.freeze(...) for a value.");
     }
-    throw new DataModelError("A field cannot hold " + describe(value) + ". A class whose instances are stored extends Synchronized.");
+    throw new DataModelError(holder + " cannot hold " + describe(value) + ". A class whose instances are stored extends Synchronized.");
   }
 
-  function checkCollectionItem(item, what) {
-    const kind = kindOf(item);
+  function checkCollectionItem(item, what, holder = "A field") {
+    const kind = kindOf(item, holder);
     if (kind === "absent" || kind === "map" || kind === "set") {
       throw new DataModelError("A " + what + " cannot be " + (kind === "absent" ? "undefined" : "a " + kind) + ".");
     }
@@ -365,7 +366,8 @@ export function createDataModel(world) {
    *-----------------------------------------------------------------*/
 
   /**
-   * `references.identify(object, isWeak)` gives the identity to write for a
+   * `references.holder` names what holds the value, for an error (default "A
+   * field"). `references.identify(object, isWeak)` gives the identity to write for a
    * synchronized object. By default it is the object's identity, and an object
    * without one is an error: the object layer decides what a local object is
    * written as (a temporary identity, or a new record).
@@ -378,11 +380,11 @@ export function createDataModel(world) {
 
   function encodeValue(value, references = {}) {
     const identify = references.identify || defaultIdentify;
-    return encodeChecked(value, identify);
+    return encodeChecked(value, identify, references.holder);
   }
 
-  function encodeChecked(value, identify) {
-    switch (kindOf(value)) {
+  function encodeChecked(value, identify, holder = "A field") {
+    switch (kindOf(value, holder)) {
       case "absent": return undefined;
       case "primitive": return encodeNumberOr(value);
       case "reference": return { $ref: identify(value, false) };
@@ -399,8 +401,8 @@ export function createDataModel(world) {
         return { $date: Number.isNaN(time) ? "NaN" : time };
       }
       case "binary": return { $binary: bytesToBase64(value) };
-      case "map": return { $map: [...value].map(([key, item]) => [encodeChecked(key, identify), encodeChecked(item, identify)]) };
-      case "set": return { $set: [...value].map((item) => encodeChecked(item, identify)) };
+      case "map": return { $map: [...value].map(([key, item]) => [encodeChecked(key, identify, holder), encodeChecked(item, identify, holder)]) };
+      case "set": return { $set: [...value].map((item) => encodeChecked(item, identify, holder)) };
       case "frozen": return encodeFrozen(value);
     }
   }

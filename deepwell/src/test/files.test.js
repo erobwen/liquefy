@@ -1,5 +1,5 @@
 import assert from "assert";
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readdirSync, readFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readdirSync, readFileSync, mkdirSync, renameSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -768,5 +768,82 @@ describe("owned directories over time: adopting, sweeping, grace, renaming", fun
     collect();
     await well.releaseAll();
     assert.ok(!existsSync(path), "its folder released");
+  });
+});
+
+describe("several file roots in one store", function () {
+  let base;
+  let store;
+  let well;
+
+  beforeEach(function () {
+    base = mkdtempSync(join(tmpdir(), "deepwell-roots-"));
+    store = new MemoryStore();
+    well = open({ store, options: { releaseRetry: 0 } });
+  });
+  afterEach(function () {
+    well.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  it("keeps each root's directories, and its chosen paths, apart: the same path under two roots is two objects", function () {
+    const [one, two] = [fileRoot(well, join(base, "one"), { name: "one" }), fileRoot(well, join(base, "two"), { name: "two" })];
+    for (const files of [one, two]) mkdirSync(join(files.root, "local"), { recursive: true });
+    well.atomic(() => {
+      well.root.a = one.adopt(null, "local");
+      well.root.b = two.adopt(null, "local");
+      well.root.fresh = two.inside(well.root.b, "work");
+    });
+    assert.notEqual(well.root.a, well.root.b);
+    assert.equal(one.pathOf(well.root.a), join(base, "one", "local"));
+    assert.equal(two.pathOf(well.root.b), join(base, "two", "local"));
+    assert.ok(two.ensure(well.root.fresh).startsWith(join(base, "two", "local") + "/"));
+    // (A directory of one root's means nothing to another)
+    assert.throws(() => one.pathOf(well.root.b), /under another file root \("two"\)/);
+    assert.throws(() => one.claim(well.root.b, "x"), /under another file root/);
+    assert.equal(well.atomic(() => one.claim(null, "local")), well.root.a);
+  });
+
+  it("releases a root's directories only while it is given, and with that root's own grace period", async function () {
+    const one = fileRoot(well, join(base, "one"), { name: "one" });
+    const two = fileRoot(well, join(base, "two"), { name: "two", grace: 3600e3 });
+    for (const files of [one, two]) mkdirSync(join(files.root, "book"), { recursive: true });
+    well.atomic(() => { well.root.a = one.adopt(null, "book"); well.root.b = two.adopt(null, "book"); });
+    // Opened again with one root alone: the other's release waits, no failure
+    well.close();
+    well = open({ store, options: { releaseRetry: 0 } });
+    fileRoot(well, join(base, "one"), { name: "one" });
+    well.atomic(() => { delete well.root.a; delete well.root.b; });
+    well.workUntilIdle();
+    assert.equal(await well.releaseAll(), 1);
+    assert.ok(!existsSync(join(base, "one", "book")));
+    assert.ok(existsSync(join(base, "two", "book")));
+    assert.equal(well.pendingReleases, 1);
+    // Given again - where it is now - it goes, put away as that root says
+    renameSync(join(base, "two"), join(base, "moved"));
+    fileRoot(well, join(base, "moved"), { name: "two", grace: 3600e3 });
+    assert.equal(await well.releaseAll(), 1);
+    assert.ok(!existsSync(join(base, "moved", "book")));
+    assert.equal(readdirSync(join(base, "moved", ".removed")).length, 1);
+  });
+
+  it("finds the chosen directories that went from the disk, owned still, under its own root alone", async function () {
+    const [one, two] = [fileRoot(well, join(base, "one"), { name: "one" }), fileRoot(well, join(base, "two"), { name: "two" })];
+    for (const path of ["one/local/book/to-wpf", "one/local/other", "two/local/book"]) mkdirSync(join(base, path), { recursive: true });
+    well.atomic(() => {
+      const local = one.adopt(null, "local");
+      const book = one.adopt(local, "book");
+      Object.assign(well.root, { local, book, wpf: one.adopt(book, "to-wpf"), other: one.adopt(local, "other"), theirs: two.adopt(null, "local") });
+    });
+    assert.deepEqual(one.sweep().missing, []);
+    // Deleted by someone else: the book with its conversion, and the other root's (which isn't this one's business)
+    rmSync(join(base, "one", "local", "book"), { recursive: true });
+    rmSync(join(base, "two", "local"), { recursive: true });
+    assert.deepEqual(one.sweep().missing.sort(), ["local/book", "local/book/to-wpf"]);
+    assert.deepEqual(two.sweep().missing, ["local"]);
+    // (What is being released is not missing: it is going)
+    well.atomic(() => { delete well.root.wpf; delete well.root.book; });
+    well.workUntilIdle();
+    assert.deepEqual(one.sweep().missing, []);
   });
 });

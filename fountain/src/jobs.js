@@ -67,11 +67,17 @@ export const jobClasses = { "Fountain.Job": Job, "Fountain.JobsBySequence": Jobs
  * is still there. With `killTree`, the programs it started are stopped with it: a PHP script
  * that started Java leaves no Java behind (its process group on POSIX, `taskkill /T` on Windows).
  *
+ * `keep` is how much of what it writes is kept, each stream: its last 65536 characters, or
+ * Infinity for all of it (a program whose answer is large: JSON of thousands of files). What it
+ * writes is read as UTF-8, and a character split between two chunks stays one. `onStart(pid)` is
+ * called once it has started, with its process id: what it and the processes it started take of
+ * the machine can be measured by it (with `killTree`, the id of its group too).
+ *
  * The program is started by a thread of its own (spawner.js): starting a process blocks the
  * thread that does it, on Windows for 5 to 20 ms, and a server that starts one for each job
  * answered its clients that much later each time (the picture library's previews, 2026-12-02).
  */
-export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, input = null, onLine = null, killTree = false, stopGrace = 5000, anyExit = false } = {}) {
+export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, input = null, onLine = null, onStart = null, killTree = false, stopGrace = 5000, anyExit = false, keep = 65536 } = {}) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) return reject(new Error("Cancelled."));
     const spawner = spawnerThread();
@@ -93,7 +99,10 @@ export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, 
     };
     // What the spawner says of it: started, its lines, its end
     spawner.pending.set(id, (message) => {
-      if (message.pid !== undefined) return spawner.running.set(id, message.group ? -message.pid : message.pid);
+      if (message.pid !== undefined) {
+        spawner.running.set(id, message.group ? -message.pid : message.pid);
+        return onStart && onStart(message.pid);
+      }
       if (message.lines !== undefined) return onLine && message.lines.forEach(([stream, line]) => onLine(line, stream));
       if (message.error !== undefined) return end(new Error("Could not run " + command + ": " + message.error));
       const result = { code: message.code, signal: message.signal ?? null, stdout: message.stdout, stderr: message.stderr };
@@ -109,7 +118,7 @@ export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, 
         end(new Error("Timed out after " + timeout + " ms: " + command));
       }, timeout);
     }
-    spawner.worker.postMessage({ run: id, command, args, cwd, env, input, lines: typeof(onLine) === "function", tree: killTree });
+    spawner.worker.postMessage({ run: id, command, args, cwd, env, input, lines: typeof(onLine) === "function", tree: killTree, keep });
   });
 }
 
@@ -146,6 +155,8 @@ function spawnerThread() {
   return made;
 }
 
+const PUMP_PAGE = 50; // jobs of the queue read at a time, looking for the next to start
+
 /**
  * The runner of a Fountain's jobs (documents/jobs.md): takes queued jobs in order, at most
  * `concurrency` at a time, and awaits the handler of each one's kind.
@@ -158,14 +169,18 @@ function spawnerThread() {
  *   it may be what stopped the server.
  * - `timeout`: milliseconds, or milliseconds by kind (`{ convert: 3600e3 }`). A job that runs
  *   longer is told to stop through its signal, and failed.
+ * - `limits`, by kind (`{ convert: 1 }`): at most so many of that kind at a time, within
+ *   `concurrency`. A job whose kind is at its limit waits, and those queued after it of other
+ *   kinds go ahead of it (J13).
  */
 export class JobRunner {
-  constructor(fountain, { handlers = {}, concurrency = 4, onError = () => {}, onChange = () => {}, retry = null, bootRestarts = 3, timeout = null } = {}) {
+  constructor(fountain, { handlers = {}, concurrency = 4, limits = {}, onError = () => {}, onChange = () => {}, retry = null, bootRestarts = 3, timeout = null } = {}) {
     this.onChange = onChange; // (job, from, to), in the transaction that changes the job's state
     this.fountain = fountain;
     this.well = fountain.well;
     this.handlers = handlers;
     this.concurrency = concurrency;
+    this.limits = limits; // kind → how many of it may run at once
     this.onError = onError;
     this.running = new Map(); // job → AbortController
     this.timedOut = new Set(); // running jobs whose time is up
@@ -214,16 +229,32 @@ export class JobRunner {
 
   pump() {
     if (this.stopped) return;
+    // The queue holds queued and running jobs, in order: each queued one that is not waiting to be
+    // tried again, and whose kind is not at its limit, is started, until `concurrency` are running.
+    // A page at a time: a queue of thousands costs no more for each job than one of ten, unless
+    // its first ones wait for their kinds.
+    let after = null;
     while (this.running.size < this.concurrency) {
-      // The queue holds queued and running jobs: the first that is not running is next.
-      const candidates = this.fountain.state.jobs.members({ limit: this.running.size + this.retrying.size + 1 });
-      const job = candidates.find((candidate) => !this.running.has(candidate) && !this.retrying.has(candidate) && candidate.state === "queued");
-      if (job === undefined) break;
-      this.start(job);
+      const page = this.fountain.state.jobs.entries({ limit: PUMP_PAGE, ...(after === null ? {} : { after }) });
+      for (const { member: job } of page) {
+        if (this.running.size >= this.concurrency) break;
+        if (!this.running.has(job) && !this.retrying.has(job) && job.state === "queued" && this.roomFor(job.kind)) this.start(job);
+      }
+      if (page.length < PUMP_PAGE) break;
+      after = page[page.length - 1];
     }
     if (this.running.size === 0 && this.retrying.size === 0 && this.fountain.state.jobs.first() === undefined) {
       for (const resolve of this.waiting.splice(0)) resolve();
     }
+  }
+
+  /** Whether one more job of a kind may run now: below its limit, if it has one (J13). */
+  roomFor(kind) {
+    const limit = this.limits[kind];
+    if (!(limit >= 0)) return true;
+    let running = 0;
+    for (const job of this.running.keys()) if (job.kind === kind) running += 1;
+    return running < limit;
   }
 
   start(job) {

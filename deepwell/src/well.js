@@ -1468,8 +1468,10 @@ export class Well {
    * crash after the work and before the tombstone is cleared makes it run again. If it throws,
    * the tombstone stays, and it is tried again after a while (`options.releaseRetry`).
    *
-   * A class whose static `canRelease(well)` says false is not released yet: its tombstones wait,
-   * without counting as failures. `Directory` waits so for the file root.
+   * A class whose static `canRelease(well, fields)` says false is not released yet: its tombstones
+   * wait, without counting as failures. It is asked of each tombstone, with the fields `release`
+   * would be given: of its objects in general, or of this one. `Directory` waits so for the file
+   * root it is under.
    *
    * After `options.releaseAttempts` failures (10), the release is given up: the class's static
    * `abandon(fields, well, error)` is called, if it has one, to put the resource where people
@@ -1494,7 +1496,7 @@ export class Well {
         } catch (error) {
           continue;
         }
-        if (typeof(Class.canRelease) === "function" && !Class.canRelease(this)) continue;
+        if (typeof(Class.canRelease) === "function" && !Class.canRelease(this, this.releaseFields(value.record))) continue;
         next = { id, value, Class };
         break;
       }

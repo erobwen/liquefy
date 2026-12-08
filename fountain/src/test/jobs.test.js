@@ -175,6 +175,29 @@ describe("jobs", function () {
     }
   });
 
+  it("runs at most a kind's limit of its jobs at once, and those of other kinds queued after them go ahead (J13)", async function () {
+    // Three slow jobs of a kind limited to one, then two of another kind: those two don't wait for the three
+    started(3);
+    const events = [];
+    const runner = world.fountain.startJobs({
+      concurrency: 4,
+      limits: { convert: 1 },
+      handlers: {
+        convert: async (job) => { events.push("start convert " + job.target.name); await sleep(40); events.push("end convert " + job.target.name); },
+        index: async (job) => { events.push("start index " + job.target.name); await sleep(5); events.push("end index " + job.target.name); },
+      },
+    });
+    const admin = world.fountain.sessionFor(world.fountain.superUser);
+    world.well.atomic(() => {
+      for (const picture of world.well.root.album.pictures) world.fountain.enqueue(new Job("convert", { target: picture }));
+    });
+    world.fountain.call(admin, "work", ["index", 2]);
+    await runner.settled();
+    // One convert at a time, in order; the indexes done while the first convert ran
+    assert.deepEqual(events.filter((event) => event.includes("convert")), ["start convert p0", "end convert p0", "start convert p1", "end convert p1", "start convert p2", "end convert p2"]);
+    assert.ok(events.indexOf("end index p1") < events.indexOf("end convert p0"), events.join(", "));
+  });
+
   it("runs an external program for each job, and fails the job when the program does", async function () {
     started(3);
     const errors = [];
@@ -439,6 +462,28 @@ describe("jobs that fail, hang, or stop their server", function () {
 
 describe("runProcess: what a program writes, and how it ended", function () {
   this.timeout(20000);
+
+  it("keeps the end of what a program writes, or all of it (keep), its characters whole however its chunks fall", async function () {
+    // A megabyte of a three-byte character, written at once: the pipe's chunks split characters
+    const script = "process.stdout.write('€'.repeat(350000)); process.stderr.write('x'.repeat(100000))";
+    const kept = await runProcess(process.execPath, ["-e", script]);
+    assert.equal(kept.stdout, "€".repeat(65536));
+    assert.equal(kept.stderr.length, 65536);
+    const whole = await runProcess(process.execPath, ["-e", script], { keep: Infinity });
+    assert.equal(whole.stdout, "€".repeat(350000));
+    assert.equal(whole.stderr.length, 100000);
+  });
+
+  it("says the program's process id once it has started (onStart), as the program knows it", async function () {
+    const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
+    const told = [];
+    let said = null;
+    const answer = await runProcess(process.execPath, ["-e", "console.log(process.pid); setTimeout(() => {}, 200);"], { onStart: (pid) => told.push({ pid, alive: alive(pid) }), onLine: (line) => { said = Number(line); } });
+    assert.equal(answer.code, 0);
+    assert.equal(told.length, 1, "once");
+    assert.equal(told[0].pid, said);
+    assert.ok(process.platform === "win32" || told[0].alive, "running as it was told");
+  });
 
   it("gives a program's lines as it writes them, each stream's, and the last one unfinished", async function () {
     const seen = [];

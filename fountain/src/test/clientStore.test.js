@@ -307,6 +307,15 @@ describe("the client store: writing", function () {
     assert.equal(card.text, "ANYONE'S");
   });
 
+  it("says, of an argument a call can't send, that it is the call's argument (not a field)", async function () {
+    // An array not frozen: what a field couldn't hold either, but no field is written
+    const world = started();
+    stocked(world);
+    const alice = await member(world, "alice", "a");
+    assert.throws(() => alice.store.session.shout([1, 2]), /^DataModelError: A call's argument cannot hold an array that is neither synchronized nor frozen/);
+    assert.throws(() => alice.store.session.shout(new Set([undefined])), /^DataModelError: A set element cannot be undefined/);
+  });
+
   it("shows its own write again on an object that left every selection while the write was pending, and came back", async function () {
     // Found by the full-stack simulation (simulation.js): the object became a stub, and when its
     // record came again, the written field stayed missing, also once the write was confirmed.

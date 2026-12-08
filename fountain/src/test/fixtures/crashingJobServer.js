@@ -17,4 +17,8 @@ if (state !== "queued" && state !== "running") {
   fountain.close();
   well.close();
   await store.close();
+} else {
+  // The jobs' timers do not keep a process alive, and this one has no socket that would: it
+  // is kept alive until its job kills it.
+  setInterval(() => {}, 1000);
 }

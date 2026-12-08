@@ -58,7 +58,11 @@ On one person's own machine, `createFountain({ localUser: { name: "local" } })` 
 connection without a token in as one stored user, and `serveWebSockets` then takes
 connections over loopback only. Server code that has made sure of a user itself signs a
 session in with `fountain.signInAs(session, user)`; an administrator resets a password
-with `fountain.setPassword(user, password)`.
+with `fountain.setPassword(user, password)`. A login service may answer later (an
+asynchronous identity provider), `admit` decides at every sign-in through one who may come
+in, and `slidingTokens` keeps a token alive while it is used. `@liquefy/fountain/http` has
+the session cookie, HttpOnly, which signs in every tab of a browser, and `authenticate`,
+which authorizes a plain HTTP request by the same sign-in.
 
 A session's method runs as trusted code, as one transaction that is made whole
 or not at all. A write made as a user is asked about first: the object's

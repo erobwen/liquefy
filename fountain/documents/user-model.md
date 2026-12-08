@@ -1,6 +1,6 @@
 # The user model
 
-*Specification, draft. Part of [Fountain](../README.md). It details [the whitepaper](../whitepaper.md), section 4, for the fourth step of its roadmap: users, the super user, sessions, signing in, the session's remote methods, and authorization. It is implemented in `src/index.js` and `src/credentials.js`, on [Deepwell](../../deepwell#readme).*
+*Specification, draft. Part of [Fountain](../README.md). It details [the whitepaper](../whitepaper.md), section 4, for the fourth step of its roadmap: users, the super user, sessions, signing in, the session's remote methods, and authorization. It is implemented in `src/index.js`, `src/credentials.js` and `src/http.js`, on [Deepwell](../../deepwell#readme).*
 
 This document states what a user and a session are, how a session comes to act as a user, what a client can make the server do, and what is asked before a client's write is made. Each rule that can be checked is stated as an invariant, with who maintains it and how it is verified, in the style of Deepwell's [data model](../../deepwell/documents/data-model.md).
 
@@ -82,11 +82,26 @@ Signing in is a call to a method of the session. Each way ends in the same place
 **A2. A failed sign-in says nothing of why.** `signIn` returns null whether the name is unknown, the password wrong, the user disabled, or the user one that has no password. A hash is computed in every case, so the time it takes does not say whether the name exists.
 
 **A3. An access token from an external login service is verified before it is believed.** `signInWith(issuer, accessToken)` gives the token to the verifier the Fountain was given for that issuer. `jwtVerifier` makes one for JSON Web Tokens: it checks the signature, with a key the application gave for the issuer; that the algorithm is one the verifier accepts, never one the token chose; the issuer; the audience; and the time. The user is the one recorded for that issuer and subject. If there is none, one is made only if the application gave a function that says with which fields; otherwise the sign-in fails.
-Fetching an issuer's keys is the application's: Fountain verifies without waiting.
+Fetching an issuer's keys is the application's.
+
+**A3a. A login service may answer later.** A verifier may return a promise: one that asks its service over the network, or runs a program. A client's `signInWith` is then prepared as a password is (A1a): the verifier is awaited outside any transaction, while the client's later messages wait and other clients are answered, and the call then runs as one transaction with what the service said: the look-up, the user made, the sign-in. A verifier that answers null refuses, and `signInWith` returns null; one that throws refuses, and the call fails with its error; either way no user is made. Server code calls `await fountain.callAsync(session, "signInWith", [issuer, accessToken])`, which prepares as a client's call does; `fountain.call` with a verifier that answers later fails, saying so. A verifier that answers at once works either way. Session methods of the application stay synchronous: signing in is the one place where the answer itself must wait.
+*Verified by:* tests of a service that answers after 20 ms, and after 300 ms while another client's call is answered at once; of one that says no, one that fails, and a name of no service; none of which makes a user.
 *Verified by:* tests of each check, of a token signed with HS256 using the public key as the secret, and of a token with no algorithm.
 
-**A4. A token stands for a sign-in, and the server keeps only its hash.** A token is 32 random bytes. The server stores its SHA-256 hash, the account, and when it expires. `resume(token)` gives a session the user of a token that is known, not expired, and whose user is not disabled. Signing out forgets the session's token.
+**A4. A token stands for a sign-in, and the server keeps only its hash.** A token is 32 random bytes. The server stores its SHA-256 hash, the account, and when it expires. `resume(token)` gives a session the user of a token that is known, not expired, and whose user is not disabled. Signing out forgets the session's token. Connections that come with the same token, such as a browser's tabs, share its session: signing out in one signs out all.
 *Verified by:* tests of resuming, of a wrong token, of a token after signing out, and of one that is old.
+
+**A5. Whether a user may come in is asked at every sign-in through a service.** `createFountain({ admit(user, issuer, claims) })` is given what the service says of the user each time, `claims` included, and `user`, or null for one not yet made. False refuses: no user is made for one who is new, and one who exists is disabled, which ends their sessions and tokens (N5). Who may come in is then decided in one place, from what the service says now: being an administrator there can be taken away. `externalUser` still decides with which fields a new user is made.
+*Verified by:* a test of a user the service does not make an administrator, refused and not made; and of one whose rights the service takes away, disabled at their next sign-in, with their session ended.
+
+**A6. A token can live as long as it is used, and expired tokens are swept.** With `createFountain({ slidingTokens: true })`, `tokenLifetime` is counted from a token's last use: taking it up again, a connection's message, an HTTP request it authorizes. The new expiry is written at most once a minute. `fountain.startWork()` forgets expired tokens in the background, a few a turn, from an index of tokens by expiry; without it, an expired token is forgotten when it is presented.
+*Verified by:* a test of a twelve-hour token used every ten minutes for a day, and of one not used, which expires and is swept; of two uses within a minute that write once; and of a token that does not slide without the option.
+
+**A7. A browser can keep its sign-in in a cookie no script reads.** `sessionCookie(fountain, { name, path, secure, trustProxy, sameSite, allowedOrigins })` (`@liquefy/fountain/http`) is the session cookie: HttpOnly, `SameSite=Strict` by default, and `Secure` by default. After signing in, the page gives the server its token, `rememberSignIn(token)` (`@liquefy/fountain/client/websocket`), which is a POST to `path`; the server checks the token and that the page is of its own origin, and sets the cookie. The page keeps no token. `serveWebSockets(fountain, { cookie })` signs in each socket whose upgrade carries the cookie, when its hello has no token: every tab of the browser, and every socket opened again. `forgetSignIn()` clears the cookie and ends its sign-in, in every tab (A4). A cookie whose sign-in has ended opens an anonymous socket. `secure: "auto"` sets `Secure` for a request that came over HTTPS, from `X-Forwarded-Proto`, which any client can send: it needs `trustProxy: true`. The token in the hello stays, for workers and clients that are not browsers.
+*Verified by:* a test of two tabs on one cookie, the second signed in by it, an HTTP request by the same sign-in, and a sign-out in the first that ends the second; tests of the cookie's attributes, of a bad token, of a page of another origin, which is refused; and of `"auto"` behind a proxy.
+
+**A8. A plain HTTP request is authorized by the same sign-in.** `authenticate(fountain, request, { cookie })` gives the user of the request's `Authorization: Bearer` token, or of its session cookie: null if it has none, or its token is unknown, expired, or a disabled user's. Uploads, downloads and other routes that carry files use it, until blobs over HTTP (whitepaper 8.17) are built. `fountain.userOfToken(token)` is the same for a token in hand.
+*Verified by:* tests of a cookie, a Bearer header, an expired token, and a disabled user.
 
 ---
 
@@ -231,6 +246,7 @@ What is written in a transaction is counted once it is stored, so a client's tra
 - **The protocol:** connections, messages, sending a session and its selections to its clients, and checking that arguments and results are data.
 - **Selections per session as the roadmap means them:** named selectors, subscription counts, and telling a client to drop what it no longer may read.
 - **Limits** on sign-in attempts and on calls (whitepaper section 8.12).
+- **Admitting on password sign-ins and on resuming.** `admit` is asked at sign-ins through a service only.
 - **Reporting an authorization method that reads outside the client's selection**, which is the client's side.
 - **Keeping an authorization method from writing.**
 - **More than one way to sign in by name:** a user has one name to sign in by, and any number of external identities.

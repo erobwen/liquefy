@@ -139,6 +139,12 @@ class IdentitiesBySubject extends Index {
   keyOf(identity) { return [identity.issuer, identity.subject]; }
 }
 
+/** Tokens by when they expire: the expired are a range at its start, swept in the background. */
+class TokensByExpiry extends Index {
+  static serverOnly = true;
+  keyOf(token) { return token.expires; }
+}
+
 class TokensByHash extends Index {
   static serverOnly = true;
   keyOf(token) { return token.hash; }
@@ -155,6 +161,7 @@ class FountainState extends Synchronized {
     this.accounts = new AccountsByName();
     this.identities = new IdentitiesBySubject();
     this.tokens = new TokensByHash();
+    this.tokensByExpiry = new TokensByExpiry();
     this.applied = new AppliedByTx(); // the table of applied transactions (protocol section 10)
     this.appliedByClient = new AppliedByClient();
     this.appliedByTime = new AppliedByTime();
@@ -256,17 +263,40 @@ export class Session extends Synchronized {
    */
   signInWith(issuer, accessToken) {
     const fountain = this.fountain;
-    const verify = fountain.identityProviders[issuer];
-    if (typeof(verify) !== "function") throw new AuthenticationError("No login service \"" + issuer + "\" is known.");
-    const { subject, claims } = verify(accessToken);
+    const verify = fountain.identityProvider(issuer);
+    if (verify === null) throw new AuthenticationError("No login service \"" + issuer + "\" is known.");
+    // What the service said, asked before the call when the call came from a client (A3a); asked
+    // now otherwise, which a service that answers later cannot be.
+    let verified;
+    const prepared = fountain.takeVerified(issuer, accessToken);
+    if (prepared !== undefined) {
+      if (prepared.error !== undefined) throw prepared.error;
+      verified = prepared.value;
+    } else {
+      verified = verify(accessToken);
+      if (verified !== null && typeof(verified) === "object" && typeof(verified.then) === "function") {
+        verified.catch(() => {});
+        throw new AuthenticationError("The login service \"" + issuer + "\" answers later: a client's call waits for it; server code calls await fountain.callAsync(session, \"signInWith\", [issuer, accessToken]).");
+      }
+    }
+    if (!verified) return null;
+    const { subject, claims } = verified;
     let identity = fountain.state.identities.get([issuer, subject])[0];
     if (identity === undefined) {
+      if (fountain.admit !== null && fountain.admit(null, issuer, claims) === false) return null;
       const fields = fountain.externalUser ? fountain.externalUser(issuer, claims) : null;
       if (!fields) return null;
       const user = fountain.makeUser(fields, null);
       identity = fountain.addIdentity(user, issuer, subject);
+    } else {
+      const user = identity.account.user;
+      if (user.disabled) return null;
+      // Whether the user may still come in, from what the service says of them now (A5).
+      if (fountain.admit !== null && fountain.admit(user, issuer, claims) === false) {
+        fountain.disable(user);
+        return null;
+      }
     }
-    if (identity.account.user.disabled) return null;
     return fountain.bind(this, identity.account);
   }
 
@@ -279,6 +309,7 @@ export class Session extends Synchronized {
       fountain.forgetToken(found);
       return false;
     }
+    fountain.usedToken(found);
     fountain.bind(this, found.account, found);
     return true;
   }
@@ -498,12 +529,12 @@ function logError(error, { what }) {
 }
 
 export class Fountain {
-  constructor({ well, Session: SessionClass = Session, superUser, localUser = null, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true, maxSubscriptions = 1000, appliedTransactions = {}, onError = logError, onWorkerEnd = null } = {}) {
+  constructor({ well, Session: SessionClass = Session, superUser, localUser = null, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true, maxSubscriptions = 1000, appliedTransactions = {}, onError = logError, onWorkerEnd = null, admit = null, slidingTokens = false } = {}) {
     if (!well) throw new Error("createFountain() needs a Deepwell store: { well }.");
     if (SessionClass !== Session && !(SessionClass.prototype instanceof Session)) throw new Error("A Fountain's session class extends Session.");
     if (!registered) {
       registerClasses({ "Fountain.User": User, "Fountain.Account": Account, "Fountain.Identity": Identity, "Fountain.Token": Token,
-        "Fountain.AccountsByName": AccountsByName, "Fountain.IdentitiesBySubject": IdentitiesBySubject, "Fountain.TokensByHash": TokensByHash,
+        "Fountain.AccountsByName": AccountsByName, "Fountain.IdentitiesBySubject": IdentitiesBySubject, "Fountain.TokensByHash": TokensByHash, "Fountain.TokensByExpiry": TokensByExpiry,
         "Fountain.State": FountainState, "Fountain.Session": Session, "Fountain.Connection": Connection, "Fountain.Presence": Presence,
         "Fountain.Query": Query, ...transactionClasses, ...jobClasses });
       registered = true;
@@ -519,6 +550,12 @@ export class Fountain {
     this.Session = SessionClass;
     this.identityProviders = identityProviders;
     this.externalUser = externalUser;
+    // Asked at every sign-in through a login service (user-model.md A5): (user, issuer, claims),
+    // where user is null for one not yet made. False refuses, and disables a user who exists.
+    this.admit = admit;
+    this.verified = new Map(); // issuer and access token → what their service said, prepared before a call (A3a)
+    // With slidingTokens, a token's lifetime is counted from when it was last used (A6).
+    this.slidingTokens = slidingTokens;
     this.scrypt = scrypt;
     this.tokenLifetime = tokenLifetime;
     this.now = now;
@@ -631,6 +668,13 @@ export class Fountain {
         }
       });
     }
+    if (this.state.tokensByExpiry === undefined) {
+      // A database from before tokens were swept: those it has are filed by expiry now.
+      well.atomic(() => {
+        this.state.tokensByExpiry = new TokensByExpiry();
+        for (const token of this.state.tokens.members()) this.state.tokensByExpiry.add(token);
+      });
+    }
     if (this.state.jobs === undefined) {
       well.atomic(() => {
         this.state.jobs = new JobsBySequence();
@@ -739,6 +783,10 @@ export class Fountain {
         const forgot = this.forgetApplied(FORGET_APPLIED);
         if (forgot > 0) progressed = true;
         if (forgot === FORGET_APPLIED) remaining = true;
+        // Tokens that have expired, a few a turn (user-model.md A6).
+        const swept = this.sweepTokens(FORGET_APPLIED);
+        if (swept > 0) progressed = true;
+        if (swept === FORGET_APPLIED) remaining = true;
       } catch (error) {
         onError(error);
       }
@@ -1130,7 +1178,10 @@ export class Fountain {
     const live = this.liveSessions.get(hash);
     if (live !== undefined && live.user !== null) {
       const found = this.state.tokens.get(hash)[0];
-      if (found !== undefined && found.expires > this.now() && !found.account.user.disabled) return live;
+      if (found !== undefined && found.expires > this.now() && !found.account.user.disabled) {
+        this.usedToken(found);
+        return live;
+      }
       this.liveSessions.delete(hash); // its connections keep it until they close; no new one joins
     }
     const session = this.createSession();
@@ -1780,6 +1831,57 @@ export class Fountain {
     for (const session of [...(this.sessions.get(user) || [])]) this.unbind(session, false);
   }
 
+  /**
+   * A token is used: with sliding tokens, its expiry moves to a lifetime from now, written at
+   * most once a minute (user-model.md A6).
+   */
+  usedToken(token) {
+    if (!this.slidingTokens || token === null || token === undefined) return;
+    const now = this.now();
+    if (now - (token.expires - this.tokenLifetime) < 60 * 1000 || token.expires <= now) return;
+    this.well.atomic(() => { token.expires = now + this.tokenLifetime; });
+  }
+
+  /**
+   * The user a token is good for, or null: unknown, expired, or a disabled user's. A worker's
+   * token is good while the worker lives. With sliding tokens, asking counts as a use. For HTTP
+   * requests (`authenticate`).
+   */
+  userOfToken(token) {
+    if (typeof(token) !== "string" || token === "") return null;
+    const hash = tokenHash(token);
+    const worker = this.workerTokens.get(hash);
+    if (worker !== undefined) return worker.user !== null && !worker.user.disabled ? worker.user : null;
+    const found = this.state.tokens.get(hash)[0];
+    if (found === undefined || found.expires <= this.now() || found.account.user.disabled) return null;
+    this.usedToken(found);
+    return found.account.user;
+  }
+
+  /** Ends the sign-in a token stands for: its session, in every connection, and the token. */
+  endToken(token) {
+    if (typeof(token) !== "string" || token === "") return;
+    const hash = tokenHash(token);
+    const live = this.liveSessions.get(hash);
+    if (live !== undefined) this.unbind(live, true);
+    const found = this.state.tokens.get(hash)[0];
+    if (found !== undefined) this.forgetToken(found);
+  }
+
+  /** A session's connection was used: its token, if it has one, slides (A6). */
+  usedSession(session) {
+    if (!this.slidingTokens) return;
+    const state = sessionStates.get(session);
+    if (state !== undefined && state.token !== null) this.usedToken(state.token);
+  }
+
+  /** Forgets up to `limit` tokens that have expired, oldest first. Returns how many. Done by startWork. */
+  sweepTokens(limit = 64) {
+    const expired = this.state.tokensByExpiry.members({ before: this.now(), limit });
+    if (expired.length > 0) this.well.atomic(() => { for (const token of expired) this.forgetToken(token); });
+    return expired.length;
+  }
+
   /** Enables a user who was disabled: they can sign in again. */
   enable(user) {
     this.well.atomic(() => { user.disabled = false; });
@@ -1823,6 +1925,7 @@ export class Fountain {
   forgetToken(token) {
     this.well.atomic(() => {
       this.state.tokens.delete(token);
+      if (this.state.tokensByExpiry.has(token)) this.state.tokensByExpiry.delete(token);
       const tokens = token.account.tokens;
       const at = tokens.indexOf(token);
       if (at !== -1) tokens.splice(at, 1);
@@ -2006,6 +2109,7 @@ export class Fountain {
       resumed = new Token(account, tokenHash(token), this.now() + this.tokenLifetime);
       account.tokens.push(resumed);
       this.state.tokens.add(resumed);
+      this.state.tokensByExpiry.add(resumed);
     }
     stateOf(session).token = resumed;
     if (resumed !== null) this.liveSessions.set(resumed.hash, session);
@@ -2105,7 +2209,40 @@ export class Fountain {
    * sign in, change a password, and make a user.
    */
   preparesCall(name) {
+    if (name === "signInWith") return true;
     return this.asyncPasswords && (name === "signIn" || name === "changePassword" || name === "createUser");
+  }
+
+  /** The verifier of a login service, or null. */
+  identityProvider(issuer) {
+    if (typeof(issuer) !== "string" || !Object.hasOwn(this.identityProviders, issuer)) return null;
+    const verify = this.identityProviders[issuer];
+    return typeof(verify) === "function" ? verify : null;
+  }
+
+  /** What a login service said of an access token, asked before the call, used once; or undefined. */
+  takeVerified(issuer, accessToken) {
+    const key = issuer + "\n" + accessToken;
+    const list = this.verified.get(key);
+    if (list === undefined) return undefined;
+    const entry = list.shift();
+    if (list.length === 0) this.verified.delete(key);
+    return entry;
+  }
+
+  /**
+   * Calls a method of a session as a client's call does: prepared first, outside any
+   * transaction, with what it waits for (hashing passwords, asking a login service), and then
+   * run. For server code and tests; `call` runs at once.
+   */
+  async callAsync(target, name, args = []) {
+    if (!this.preparesCall(name)) return this.call(target, name, args);
+    const forget = await this.prepareCall(target, name, args).catch(() => () => {});
+    try {
+      return this.call(target, name, args);
+    } finally {
+      forget();
+    }
   }
 
   /**
@@ -2119,6 +2256,7 @@ export class Fountain {
     const session = viewOf(target).session;
     const checks = [];
     const hashes = [];
+    const verifications = [];
     const check = async (password, stored) => {
       if (typeof(password) !== "string" || !stored) return;
       const right = await verifyPasswordAsync(password, stored);
@@ -2134,7 +2272,23 @@ export class Fountain {
       this.passwordHashes.get(password).push(made);
       hashes.push([password, made]);
     };
-    if (name === "signIn") {
+    if (name === "signInWith") {
+      // A login service may answer later, over the network (A3a): asked here, outside any
+      // transaction, while other clients are answered; the call finds its answer.
+      const [issuer, accessToken] = args;
+      const verify = this.identityProvider(issuer);
+      if (verify === null) return () => {};
+      let entry;
+      try {
+        entry = { value: await verify(accessToken) };
+      } catch (error) {
+        entry = { error };
+      }
+      const key = issuer + "\n" + accessToken;
+      if (!this.verified.has(key)) this.verified.set(key, []);
+      this.verified.get(key).push(entry);
+      verifications.push([key, entry]);
+    } else if (name === "signIn") {
       const [signInName, password] = args;
       const account = this.accountNamed(signInName);
       // The decoy for a name that is not known, as signIn does: the time says nothing.
@@ -2150,6 +2304,13 @@ export class Fountain {
       if (fields && typeof(fields) === "object" && session.mayCreateUsers() === true) await hash(fields.password);
     }
     return () => {
+      for (const [key, entry] of verifications) {
+        const list = this.verified.get(key);
+        if (list === undefined) continue;
+        const at = list.indexOf(entry);
+        if (at >= 0) list.splice(at, 1);
+        if (list.length === 0) this.verified.delete(key);
+      }
       for (const [stored, password] of checks) this.passwordChecks.get(stored)?.delete(password);
       for (const [password, made] of hashes) {
         const list = this.passwordHashes.get(password);

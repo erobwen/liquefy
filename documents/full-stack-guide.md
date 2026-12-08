@@ -196,7 +196,7 @@ A component then reads `store.session.home.pictures`, and is built again when it
 
 - Delete a record, a file or a directory.
 - Choose the path of a directory the store owns, or build one from a name.
-- Add an HTTP route, a message type or a polling loop for state that a shared object could hold.
+- Add an HTTP route, a message type or a polling loop for state that a shared object could hold. A route for what does not fit in a field, uploads and downloads of files, is allowed: authorize it with `authenticate` ([the user model](../fountain/documents/user-model.md), A8).
 - Wait in a session method for an external program, a large file or the network.
 - Write, or start work, from a selector.
 - Read an object's fields in a view without the loading wrapper.

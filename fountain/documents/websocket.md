@@ -12,6 +12,8 @@ import { serveWebSockets } from "@liquefy/fountain/websocket";
 const sockets = serveWebSockets(fountain, { server: http, path: "/fountain" });
 // Who may connect (WS6): allowedOrigins, allowedHosts, loopbackOnly.
 serveWebSockets(fountain, { server: http, allowedOrigins: ["https://app.example.com"] });
+// Signed in by a session cookie (WS7), from @liquefy/fountain/http:
+serveWebSockets(fountain, { server: http, cookie: sessionCookie(fountain) });
 await sockets.close();
 
 // The client, in a browser or in Node 22 and later:
@@ -53,6 +55,9 @@ Attached to an HTTP server, the server's side takes the upgrades to its path onl
 
 Without any of them, any page may connect, as before.
 *Verified by:* tests of pages of other origins and of a Host name that is not loopback, with a local user; of the two lists without one; of a server that listens everywhere, reached by an address that is not loopback; and of `loopbackOnly: false`.
+
+**WS7. A socket may be signed in by a cookie.** With `cookie`, a session cookie (`sessionCookie`, [the user model](user-model.md) A7), the token in the cookie of a socket's upgrade signs it in when its hello has none. A cookie whose sign-in has ended opens an anonymous socket, not a refused one.
+*Verified by:* the tests of the user model's A7.
 
 ---
 

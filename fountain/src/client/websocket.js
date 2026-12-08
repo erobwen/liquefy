@@ -9,6 +9,24 @@
  * It uses the WebSocket of the browser, or of Node 22 and later, or one given.
  */
 
+/**
+ * Gives the server a token to keep in the browser's session cookie (`sessionCookie` on the
+ * server), after signing in: `rememberSignIn(await store.session.signIn(name, password))`. Every
+ * tab of the browser, and every socket opened again, is then signed in by the cookie, and the
+ * page keeps no token where its scripts could read it.
+ */
+export async function rememberSignIn(token, { path = "/fountain/session", fetch = globalThis.fetch } = {}) {
+  if (typeof(token) !== "string" || token === "") throw new Error("rememberSignIn() takes the token a sign-in gave.");
+  const response = await fetch(path, { method: "POST", body: token, credentials: "same-origin", headers: { "Content-Type": "text/plain" } });
+  if (!response.ok) throw new Error("The server did not keep the sign-in: " + response.status + ".");
+}
+
+/** Clears the browser's session cookie, and ends its sign-in, in every tab. */
+export async function forgetSignIn({ path = "/fountain/session", fetch = globalThis.fetch } = {}) {
+  const response = await fetch(path, { method: "DELETE", credentials: "same-origin" });
+  if (!response.ok) throw new Error("The server did not end the sign-in: " + response.status + ".");
+}
+
 export function connectWebSocket(store, url, {
   WebSocket = globalThis.WebSocket,
   reconnect = true,

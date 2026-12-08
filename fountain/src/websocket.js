@@ -14,6 +14,9 @@
  * `allowedOrigins` and `allowedHosts`, each a list or a function. With a Fountain that has a
  * local user, it takes connections that arrive over loopback only, from pages on a loopback
  * name, unless `loopbackOnly: false`.
+ *
+ * With `cookie`, a session cookie (`sessionCookie`, from `@liquefy/fountain/http`), a socket
+ * whose upgrade carries the cookie is signed in by it, when its hello has no token.
  */
 
 import { WebSocketServer, WebSocket } from "ws";
@@ -67,7 +70,7 @@ function allowing(given, normalize, what) {
   return (value) => allowed.has(normalize(value));
 }
 
-export function serveWebSockets(fountain, { server, port, host, path = "/fountain", heartbeat = 30000, maxMessage = 1 << 20, maxBuffered = 64 << 20, allowedOrigins, allowedHosts, loopbackOnly = fountain.localUser != null } = {}) {
+export function serveWebSockets(fountain, { server, port, host, path = "/fountain", heartbeat = 30000, maxMessage = 1 << 20, maxBuffered = 64 << 20, allowedOrigins, allowedHosts, loopbackOnly = fountain.localUser != null, cookie = null } = {}) {
   if (server === undefined && port === undefined) throw new Error("serveWebSockets() takes an HTTP server to attach to, { server }, or a port, { port }.");
   // Who may connect. A page's origin is checked against `allowedOrigins`: a page elsewhere that
   // a browser was sent to would otherwise connect with the user's own reach, and, by DNS
@@ -115,7 +118,7 @@ export function serveWebSockets(fountain, { server, port, host, path = "/fountai
   if (server !== undefined) server.on("upgrade", upgrade);
   const alive = new WeakMap(); // socket → whether it answered the last ping
 
-  sockets.on("connection", (socket) => {
+  sockets.on("connection", (socket, request) => {
     alive.set(socket, true);
     // As text: the records a commit sends to many connections are serialized once for all.
     // A client that does not read what it is sent is not buffered for without end: past
@@ -127,7 +130,7 @@ export function serveWebSockets(fountain, { server, port, host, path = "/fountai
         return;
       }
       socket.send(text);
-    }, { text: true });
+    }, { text: true, token: cookie !== null ? cookie.tokenOf(request) : null });
     // The server closes the connection after reload, refused and protocolError; the socket follows.
     connection.onClose = () => {
       if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close(1000);

@@ -137,8 +137,9 @@ function publicMessage(error) {
 }
 
 export class ServerConnection {
-  constructor(fountain, send, { text = false } = {}) {
+  constructor(fountain, send, { text = false, token = null } = {}) {
     this.fountain = fountain;
+    this.cookieToken = token; // the token the transport found in a cookie, for a hello without one
     this.transmit = send;
     this.text = text; // whether the transport is given JSON text, rather than values
     this.onClose = null; // called once when the connection closes, from either side: the transport closes
@@ -189,6 +190,7 @@ export class ServerConnection {
   }
 
   take(message) {
+    if (this.view !== null && this.view !== undefined) this.fountain.usedSession(this.view.session);
     try {
       if (message === null || typeof(message) !== "object" || typeof(message.type) !== "string") throw new ProtocolError("A message is an object with a type.");
       if (this.phase === "hello") {
@@ -252,6 +254,9 @@ export class ServerConnection {
     if (message.token !== undefined && message.token !== null) {
       session = fountain.sessionForToken(message.token);
       if (session === null) return refuse("refused", "token");
+    } else if (this.cookieToken !== null) {
+      // Signed in by the browser's cookie (A7); one whose sign-in has ended is anonymous.
+      session = fountain.sessionForToken(this.cookieToken) || fountain.connectionSession();
     } else {
       session = fountain.connectionSession(); // anonymous, or the local user (user-model.md N6)
     }

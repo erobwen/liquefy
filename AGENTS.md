@@ -86,6 +86,7 @@ import { open, Synchronized, synchronized, Index } from "@liquefy/deepwell";
 import { fileRoot } from "@liquefy/deepwell/files";
 import { createFountain, Session, Job, runProcess, RemoteError } from "@liquefy/fountain";
 import { serveWebSockets } from "@liquefy/fountain/websocket";
+import { sessionCookie, authenticate } from "@liquefy/fountain/http";
 
 // Browser
 import { createClientStore } from "@liquefy/fountain/client";
@@ -105,7 +106,8 @@ The full list, with the reasons, is in section 4 of [the guide](documents/full-s
 - **Build a path** under the store's file root. Take one from `files.directory`, `files.inside`
   or `files.claim`.
 - **Add an HTTP route, a message type, or a polling loop** for state a shared object could hold.
-  Progress, status and errors are fields of shared objects.
+  Progress, status and errors are fields of shared objects. A route for uploading or downloading
+  files is the exception: authorize it with `authenticate` from `@liquefy/fountain/http`.
 - **Wait in a session method** for an external program, a large file or the network. Make the
   object that will hold the result, queue a job, and return.
 - **Write, or start work, from a selector.** A selector is a pure rule.

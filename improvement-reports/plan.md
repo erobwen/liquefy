@@ -162,6 +162,19 @@ grandchildren, needs a Windows variant.
 
 ## Step 6. Login through another system, and HTTP (phase 7)
 
+**Done** in Fountain 0.2.0, not yet released, with steps 3 and 5. The user model, A3a and A5 to A8, says so.
+How it differs from what is written below:
+
+- The cookie is not set over the socket, which cannot set one. `sessionCookie(fountain, options)` is a small
+  handler the application mounts: the page posts its token to it after signing in (`rememberSignIn`), and it
+  checks the token and the page's origin and sets the cookie; `forgetSignIn` deletes it and ends the sign-in.
+  `serveWebSockets({ cookie })` and `authenticate(fountain, req, { cookie })` read it.
+- `admit` is given null for a user not yet made, and false then makes no user.
+- The tabs of a browser are not several sessions on one token: connections with the same token share its live
+  session, so signing out in one ends it in all, without telling each.
+- A synchronous call of `signInWith` with a provider that answers later fails, saying so; server code uses
+  `fountain.callAsync`.
+
 1. **Asynchronous identity providers.** `signInWith` awaits the provider outside any transaction, as
    `preparesCall` does for passwords; the lookup, the user and `bind` then follow in one transaction. A synchronous
    provider is unchanged.

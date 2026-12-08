@@ -19,6 +19,7 @@
     ".": "./src/index.js",
     "./client": "./src/client/store.js",
     "./websocket": "./src/websocket.js",
+    "./http": "./src/http.js",
     "./client/websocket": "./src/client/websocket.js",
     "./client/parent": "./src/client/parent.js"
   },

@@ -253,7 +253,7 @@ export class ServerConnection {
       session = fountain.sessionForToken(message.token);
       if (session === null) return refuse("refused", "token");
     } else {
-      session = fountain.createSession();
+      session = fountain.connectionSession(); // anonymous, or the local user (user-model.md N6)
     }
     this.client = typeof(message.client) === "string" ? message.client : null;
     this.code = message.code === undefined ? null : message.code; // the client's code version (code-versions.md)

@@ -10,6 +10,8 @@
 // The server, attached to an HTTP server, or on a port of its own ({ port: 8080 }):
 import { serveWebSockets } from "@liquefy/fountain/websocket";
 const sockets = serveWebSockets(fountain, { server: http, path: "/fountain" });
+// Who may connect (WS6): allowedOrigins, allowedHosts, loopbackOnly.
+serveWebSockets(fountain, { server: http, allowedOrigins: ["https://app.example.com"] });
 await sockets.close();
 
 // The client, in a browser or in Node 22 and later:
@@ -44,8 +46,18 @@ Attached to an HTTP server, the server's side takes the upgrades to its path onl
 
 ---
 
+**WS6. Who may connect is checked before the socket opens.** An upgrade that is refused is answered with HTTP 403, and no connection is made.
+- `allowedOrigins`: the origins whose pages may connect, as a list (`["https://app.example.com"]`, compared as the browser writes an origin) or a function `(origin, request) => boolean`. A page elsewhere that a user's browser was sent to would otherwise connect with the user's own reach. A client that is not a browser sends no Origin, and is not asked: the check keeps out other sites' pages, not other programs.
+- `allowedHosts`: the names the server may be reached by, in the Host header, as a list (`["localhost", "app.example.com"]`, without ports) or a function `(host, request) => boolean`. It keeps out DNS rebinding, where a name of an attacker's resolves to the server's own address.
+- `loopbackOnly`: a connection must come in over loopback, and both lists default to loopback names (`localhost`, names under `.localhost`, `127.0.0.1`, `[::1]`). It is on when the Fountain has a local user (user-model.md N6), and off otherwise. On a port of its own it then listens on `127.0.0.1` (or on `host`). Attached to an HTTP server that listens beyond loopback, it says so through the Fountain's `onError`, and refuses every connection from elsewhere. `loopbackOnly: false` is the application's decision that the local user may be reached from other machines.
+
+Without any of them, any page may connect, as before.
+*Verified by:* tests of pages of other origins and of a Host name that is not loopback, with a local user; of the two lists without one; of a server that listens everywhere, reached by an address that is not loopback; and of `loopbackOnly: false`.
+
+---
+
 # 3. Not done
 
-- **Origin checks and limits** on the server: which origins may connect, how many sockets a client may open, and how many messages it may send. An HTTP server in front can check the origin; `serveWebSockets` takes `server` for that.
+- **Limits** on the server: how many sockets a client may open, and how many messages it may send.
 - **Compression** of messages (`permessage-deflate`).
 - **Back pressure.** A client that reads slowly is sent everything, and the server buffers it.

@@ -142,6 +142,8 @@ export function defineClasses({ Synchronized, synchronized }) {
 - Use a plain write for the rest: renaming, reordering, editing.
 - A client starts from what its session refers to. Set those fields in `signedIn()`.
 
+**An application on one person's own machine needs no sign-in.** `createFountain({ localUser: { name: "local" } })` signs every connection without a token in as one stored user, so the rights and the session's methods are the same code as with sign-in ([the user model](../fountain/documents/user-model.md), N6). `serveWebSockets` then takes connections over loopback only, from pages on `localhost`. On a server that others reach, check where pages come from with `allowedOrigins` ([the WebSocket transport](../fountain/documents/websocket.md), WS6).
+
 ## 2.7 Long work goes in steps
 
 Nothing on the server may run for long without returning to the event loop: not a session method, not an import, not a migration. While it runs, no client is answered, and nothing it has touched can be dropped from memory.

@@ -51,7 +51,7 @@ const fountain = createFountain({ well, Session: AppSession, superUser: { name: 
 
 **N1. A session is a volatile object.** It is synchronized, and never stored (Deepwell's design, section 2). It is gone after a restart; what survives is the token (A4).
 
-**N2. A session starts anonymous.** `fountain.createSession()` makes a session whose user is null. Only signing in, by one of the ways of section 4, gives it a user; `fountain.sessionFor(user)` does for server code that is to act as a user.
+**N2. A session starts anonymous.** `fountain.createSession()` makes a session whose user is null. Only signing in, by one of the ways of section 4, gives it a user; `fountain.sessionFor(user)` does for server code that is to act as a user. A connection that comes without a token is the one exception: with a local user, it is signed in as that user (N6).
 
 **N3. A client reads its own session, and no other, and writes none.** `mayRead` of a session is true for that session only, the super user's included. No client writes a field of a session: what a session's fields hold is decided by the server.
 *Verified by:* a test.
@@ -60,6 +60,10 @@ const fountain = createFountain({ well, Session: AppSession, superUser: { name: 
 *Maintained by:* `unbind`. *Verified by:* tests of signing out and of disabling a user.
 
 **N5. Disabling a user ends everything of theirs.** Every session of the user ends (N4), every token of theirs is forgotten, and no sign-in of theirs succeeds until they are enabled again.
+
+**N6. With a local user, whoever connects is that user.** `createFountain({ localUser: { name: "local", ...fields } })` is for an application that runs on one person's own machine, with no sign-in. The user is made the first time a Fountain is given the option, and is the same user from then on, whatever name a later start gives; it is `fountain.localUser`. It has no name to sign in by and no password. Each connection that comes without a token is signed in as it (`fountain.connectionSession()`), with no token issued: the next connection is signed in the same way, also after a restart. `canRead`, `canWrite` and the session's methods see a real user, and are the same code as on a server where people sign in. A client may still sign in as another user, and one that signs out is anonymous until it connects again. While the local user is disabled, connections are anonymous.
+A local user on a port that others reach is an open door: with one, `serveWebSockets` takes connections over loopback only, from pages on a loopback name ([the WebSocket transport](websocket.md), WS6).
+*Verified by:* tests of two connections signed in as the local user with no token stored, of the same user after a restart under another name, and of a disabled local user.
 
 A connection, which lasts for one browser tab and holds the order of a client's messages, belongs to the protocol, and is not in this step.
 
@@ -92,7 +96,20 @@ Fetching an issuer's keys is the application's: Fountain verifies without waitin
 
 `session.changePassword(present, next)` changes the password of the user that is signed in, who gives the present one.
 
-`fountain.makeUser`, `fountain.addIdentity`, `fountain.disable` and `fountain.enable` are the same operations for the application's server code, which runs as the system.
+`fountain.makeUser`, `fountain.addIdentity`, `fountain.disable` and `fountain.enable` are the same operations for the application's server code, which runs as the system. Each is one transaction, or part of the one it is called in.
+
+`fountain.setPassword(user, password)` is an administrator's reset: the user signs in by their name with the new password. Their sessions and tokens are kept; to end them too, disable the user and enable them again.
+
+`fountain.signInAs(session, user)` signs a session in as a user, for server code that has made sure of who the user is itself, such as a session method that asked another system. It returns a token, as `signIn` does, or null for a disabled user; with `{ token: false }` none is issued, and the sign-in lasts as long as the session.
+
+```javascript
+class AppSession extends Session {
+    signInByBadge(badge) {
+        const user = badgeHolder(badge);            // the application's own check
+        return user ? this.fountain.signInAs(this, user) : null;
+    }
+}
+```
 
 ---
 

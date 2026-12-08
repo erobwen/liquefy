@@ -1,7 +1,9 @@
 import assert from "assert";
 import { WebSocket as NodeSocket } from "ws";
 import { createServer } from "node:net";
-import { Synchronized, synchronized, registerClasses } from "@liquefy/deepwell";
+import { createServer as createHttpServer } from "node:http";
+import { networkInterfaces } from "node:os";
+import { Synchronized, synchronized, registerClasses, model } from "@liquefy/deepwell";
 import { Session } from "../index.js";
 import { createClientStore } from "../client/store.js";
 import { connectWebSocket } from "../client/websocket.js";
@@ -56,8 +58,8 @@ afterEach(async function () {
 });
 
 /** A server listening on a port of its own, with a board of two cards. */
-async function listening(options = {}) {
-  const world = server({ Session: SocketSession, selectors, code: "1" });
+async function listening(options = {}, fountainOptions = {}) {
+  const world = server({ Session: SocketSession, selectors, code: "1", ...fountainOptions });
   const { fountain, well } = world;
   const admin = fountain.sessionFor(fountain.superUser);
   fountain.call(admin, "createUser", [{ name: "alice", password: "a" }]);
@@ -198,5 +200,115 @@ describe("the WebSocket transport", function () {
     const [socket] = world.sockets.sockets.clients;
     socket.removeAllListeners("message");
     await until(() => alice.transport.status.state !== "open", "the client to give up on it", 2000);
+  });
+});
+
+/** Opens a raw socket with the headers given: "open", or the HTTP status it was refused with. */
+function attempt(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const socket = new NodeSocket(url, { headers });
+    socket.once("open", () => {
+      socket.terminate();
+      resolve("open");
+    });
+    socket.once("unexpected-response", (request, response) => {
+      request.destroy();
+      resolve(response.statusCode);
+    });
+    socket.once("error", reject);
+  });
+}
+
+/** An address of this machine that is not loopback, or null. */
+function outsideAddress() {
+  for (const entries of Object.values(networkInterfaces())) {
+    for (const entry of entries || []) if (entry.family === "IPv4" && !entry.internal) return entry.address;
+  }
+  return null;
+}
+
+describe("who may connect over WebSockets", function () {
+  this.timeout(10000);
+
+  it("signs every connection without a token in as the local user, with no token stored", async function () {
+    const world = await listening({}, { localUser: { name: "local" } });
+    const local = world.fountain.localUser;
+    assert.equal(local.name, "local");
+    const stores = [];
+    for (let i = 0; i < 2; i++) {
+      const store = clientStore();
+      const transport = connectWebSocket(store, world.url, { minDelay: 20 });
+      running.push(async () => transport.close());
+      await until(() => store.session !== null && store.session.user !== null, "the session to be signed in");
+      stores.push(store);
+    }
+    assert.equal(world.fountain.sessionsOf(local).length, 2);
+    assert.equal(local.account.tokens.length, 0);
+    // A client signs in as someone else as usual, and signing out leaves it anonymous.
+    stores[0].token = await stores[0].session.signIn("alice", "a");
+    assert.equal(world.fountain.sessionsOf(local).length, 1);
+    await stores[0].session.signOut();
+    assert.equal(stores[0].session.user, null);
+  });
+
+  it("keeps the local user the same user, whatever name it is given later", function () {
+    const first = server({ localUser: { name: "local" } });
+    const user = first.fountain.localUser;
+    first.fountain.close();
+    first.well.close();
+    const again = server({ store: first.store, localUser: { name: "renamed" } });
+    running.push(async () => { again.fountain.close(); again.well.close(); });
+    assert.equal(model.identityOf(again.fountain.localUser), model.identityOf(user));
+    assert.equal(again.fountain.localUser.name, "local");
+  });
+
+  it("with a local user, refuses pages of other origins, and Host names that are not loopback", async function () {
+    const world = await listening({}, { localUser: { name: "local" } });
+    assert.equal(world.sockets.sockets.address().address, "127.0.0.1", "it listens on loopback only");
+    assert.equal(await attempt(world.url), "open", "a client that is not a browser sends no Origin");
+    assert.equal(await attempt(world.url, { Origin: "http://localhost:5191" }), "open");
+    assert.equal(await attempt(world.url, { Origin: "http://127.0.0.1:5191" }), "open");
+    assert.equal(await attempt(world.url, { Origin: "http://evil.example" }), 403);
+    assert.equal(await attempt(world.url, { Origin: "null" }), 403);
+    // DNS rebinding: a name of the attacker's that resolves to 127.0.0.1.
+    assert.equal(await attempt(world.url, { Host: "evil.example:" + world.sockets.port }), 403);
+    assert.equal(world.fountain.connections.size, 0);
+  });
+
+  it("checks allowedOrigins and allowedHosts without a local user", async function () {
+    const world = await listening({ allowedOrigins: ["https://app.example"], allowedHosts: ["127.0.0.1"] });
+    assert.equal(await attempt(world.url, { Origin: "https://app.example" }), "open");
+    assert.equal(await attempt(world.url, { Origin: "https://app.example:443" }), "open", "origins compare as the browser writes them");
+    assert.equal(await attempt(world.url, { Origin: "https://other.example" }), 403);
+    assert.equal(await attempt(world.url, { Host: "localhost:" + world.sockets.port }), 403);
+    const open = await listening({});
+    assert.equal(await attempt(open.url, { Origin: "https://anywhere.example" }), "open", "without them, anyone may connect, as before");
+  });
+
+  it("with a local user, refuses connections from beyond loopback on a server that listens everywhere, and says so", async function () {
+    const address = outsideAddress();
+    if (address === null) this.skip();
+    const reported = [];
+    const world = server({ Session: SocketSession, selectors, code: "1", localUser: { name: "local" }, onError: (error) => reported.push(error.message) });
+    const http = createHttpServer();
+    const sockets = serveWebSockets(world.fountain, { server: http });
+    await new Promise((resolve) => http.listen(0, "0.0.0.0", resolve));
+    running.push(async () => {
+      await sockets.close();
+      await new Promise((resolve) => http.close(resolve));
+      world.fountain.close();
+      world.well.close();
+    });
+    const port = http.address().port;
+    assert.equal(reported.length, 1);
+    assert.match(reported[0], /beyond loopback/);
+    assert.equal(await attempt("ws://127.0.0.1:" + port + "/fountain"), "open");
+    assert.equal(await attempt("ws://" + address + ":" + port + "/fountain", { Host: "localhost:" + port }), 403);
+  });
+
+  it("takes loopbackOnly: false as the application's own decision", async function () {
+    const world = await listening({ loopbackOnly: false }, { localUser: { name: "local" } });
+    assert.notEqual(world.sockets.sockets.address().address, "127.0.0.1");
+    assert.equal(await attempt(world.url, { Origin: "http://evil.example" }), "open");
   });
 });

@@ -54,6 +54,12 @@ fountain.call(session, "signIn", ["admin", password]);   // what a client's call
 fountain.as(session, () => { document.title = "New"; });  // what a client's write will do: asks canWrite
 ```
 
+On one person's own machine, `createFountain({ localUser: { name: "local" } })` signs every
+connection without a token in as one stored user, and `serveWebSockets` then takes
+connections over loopback only. Server code that has made sure of a user itself signs a
+session in with `fountain.signInAs(session, user)`; an administrator resets a password
+with `fountain.setPassword(user, password)`.
+
 A session's method runs as trusted code, as one transaction that is made whole
 or not at all. A write made as a user is asked about first: the object's
 `canWrite`, that the session holds the object, and that it refers only to what

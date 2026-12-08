@@ -52,6 +52,12 @@ over; a replaced `statfs` that says `nfs`.
 
 ## Step 3. A trusted local user (phase 2)
 
+**Done** in Fountain 0.2.0, not yet released (it also takes Aquifer 0.2.0, from step 2). One change from what is
+written below: `serveWebSockets` attached to an HTTP server does not decide where that server listens, so it
+cannot refuse to listen. With a local user, it refuses every connection that does not arrive over loopback, and
+reports through `onError` when the server listens beyond it. On a port of its own, it listens on `127.0.0.1`. A
+connection signed in as the local user is given no token, so none piles up in the database.
+
 From the login report, the part the studio needs first:
 
 1. `createFountain({ localUser: { name: "local" } })`: the user is made once, and every connection without a token

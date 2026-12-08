@@ -147,6 +147,7 @@ class FountainState extends Synchronized {
   constructor() {
     super();
     this.superUser = null;
+    this.localUser = null; // the user of every connection without a token, with createFountain({ localUser })
     this.accounts = new AccountsByName();
     this.identities = new IdentitiesBySubject();
     this.tokens = new TokensByHash();
@@ -493,7 +494,7 @@ function logError(error, { what }) {
 }
 
 export class Fountain {
-  constructor({ well, Session: SessionClass = Session, superUser, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true, maxSubscriptions = 1000, appliedTransactions = {}, onError = logError } = {}) {
+  constructor({ well, Session: SessionClass = Session, superUser, localUser = null, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true, maxSubscriptions = 1000, appliedTransactions = {}, onError = logError } = {}) {
     if (!well) throw new Error("createFountain() needs a Deepwell store: { well }.");
     if (SessionClass !== Session && !(SessionClass.prototype instanceof Session)) throw new Error("A Fountain's session class extends Session.");
     if (!registered) {
@@ -587,6 +588,16 @@ export class Fountain {
       });
     }
     this.state = well.root.fountain;
+    // The trusted local user (user-model.md N6): made the first time it is asked for, and the same
+    // user from then on, whatever name the option gives later.
+    this.localUser = null;
+    if (localUser !== null && localUser !== undefined) {
+      if (typeof(localUser) !== "object" || typeof(localUser.name) !== "string" || localUser.name === "") {
+        throw new Error("localUser is { name, ...fields }: the user every connection without a token is signed in as.");
+      }
+      if (!this.state.localUser) well.atomic(() => { this.state.localUser = this.makeUser({ ...localUser }, null); });
+      this.localUser = this.state.localUser;
+    }
     if (this.state.applied === undefined) {
       well.atomic(() => {
         this.state.applied = new AppliedByTx();
@@ -1616,8 +1627,44 @@ export class Fountain {
     for (const session of [...(this.sessions.get(user) || [])]) this.unbind(session, false);
   }
 
+  /** Enables a user who was disabled: they can sign in again. */
   enable(user) {
-    user.disabled = false;
+    this.well.atomic(() => { user.disabled = false; });
+  }
+
+  /**
+   * Sets a user's password, as an administrator's reset: the user then signs in by their name
+   * with it. Their sessions and tokens are kept; to end them as well, disable the user and enable
+   * them again. A user who signs in through an external service only has no password to set.
+   */
+  setPassword(user, password) {
+    if (!user || !user.account || user.account.name === null) throw new AuthenticationError("Only a user who signs in by a name has a password to set.");
+    if (typeof(password) !== "string" || password === "") throw new AuthenticationError("A password is a string that is not empty.");
+    this.well.atomic(() => { user.account.password = this.passwordHash(password); });
+  }
+
+  /**
+   * Signs a session in as a user, for server code that has made sure of who the user is itself:
+   * a session method that asked another system, say. Returns a token for the client to keep, as
+   * `signIn` does, or null if the user is disabled. With `{ token: false }`, no token is issued,
+   * and the sign-in lasts as long as the session.
+   */
+  signInAs(session, user, { token = true } = {}) {
+    if (!user || !user.account) throw new AuthenticationError("signInAs() signs a session in as a user with an account.");
+    if (user.disabled) return null;
+    return this.well.atomic(() => this.bind(session, user.account, null, { token }));
+  }
+
+  /**
+   * The session of a connection that came without a token: anonymous, or signed in as the local
+   * user if the Fountain has one (user-model.md N6). No token is issued for it: the next connection
+   * is signed in the same way.
+   */
+  connectionSession() {
+    const session = this.createSession();
+    const local = this.localUser;
+    if (local !== null && !local.disabled) this.signInAs(session, local, { token: false });
+    return session;
   }
 
   forgetToken(token) {
@@ -1794,18 +1841,21 @@ export class Fountain {
     session.user = user;
   }
 
-  /** Binds a session to the user of an account, and issues a token unless it resumes one. */
-  bind(session, account, resumed = null) {
+  /**
+   * Binds a session to the user of an account, and issues a token unless it resumes one, or is
+   * told not to. Server code calls `signInAs`.
+   */
+  bind(session, account, resumed = null, { token: issue = true } = {}) {
     this.unbind(session, false);
     let token = null;
-    if (resumed === null) {
+    if (resumed === null && issue) {
       token = newToken();
       resumed = new Token(account, tokenHash(token), this.now() + this.tokenLifetime);
       account.tokens.push(resumed);
       this.state.tokens.add(resumed);
     }
     stateOf(session).token = resumed;
-    this.liveSessions.set(resumed.hash, session);
+    if (resumed !== null) this.liveSessions.set(resumed.hash, session);
     this.setUser(session, account.user);
     session.signedIn();
     return token;

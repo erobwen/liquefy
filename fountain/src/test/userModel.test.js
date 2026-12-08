@@ -185,6 +185,98 @@ describe("signing in", function () {
   });
 });
 
+describe("signing in from server code, and a local user", function () {
+  it("signs a session in as a user for server code, with a token or without", function () {
+    const { fountain } = setUp();
+    const { alice } = withUsers(fountain);
+    const session = fountain.createSession();
+    const token = fountain.signInAs(session, alice);
+    assert.equal(session.user, alice);
+    assert.equal(fountain.call(fountain.createSession(), "resume", [token]), true);
+    const kept = alice.account.tokens.length;
+    const brief = fountain.createSession();
+    assert.equal(fountain.signInAs(brief, alice, { token: false }), null);
+    assert.equal(brief.user, alice);
+    assert.equal(alice.account.tokens.length, kept);
+    fountain.call(brief, "signOut", []);
+    assert.equal(brief.user, null);
+    fountain.disable(alice);
+    assert.equal(fountain.signInAs(fountain.createSession(), alice), null);
+    assert.throws(() => fountain.signInAs(fountain.createSession(), null), AuthenticationError);
+  });
+
+  it("signs in from a session method that made sure of the user itself", function () {
+    class TrustingSession extends AppSession {
+      signInByBadge(badge) {
+        const user = badge === "b-17" ? this.fountain.accountNamed("alice").user : null;
+        return user ? this.fountain.signInAs(this, user) : null;
+      }
+    }
+    const { fountain } = setUp({ fountain: { Session: TrustingSession } });
+    const { alice } = withUsers(fountain);
+    const session = fountain.createSession();
+    assert.equal(fountain.call(session, "signInByBadge", ["wrong"]), null);
+    assert.equal(session.user, null);
+    assert.equal(typeof(fountain.call(session, "signInByBadge", ["b-17"])), "string");
+    assert.equal(session.user, alice);
+  });
+
+  it("sets a password as an administrator's reset", function () {
+    const { fountain } = setUp();
+    const { alice, aliceSession } = withUsers(fountain);
+    fountain.setPassword(alice, "reset-pw");
+    assert.equal(fountain.call(fountain.createSession(), "signIn", ["alice", "alice-pw"]), null);
+    assert.notEqual(fountain.call(fountain.createSession(), "signIn", ["alice", "reset-pw"]), null);
+    assert.equal(aliceSession.user, alice, "sessions are kept");
+    assert.throws(() => fountain.setPassword(alice, ""), AuthenticationError);
+    const external = fountain.makeUser({ name: "Ext" }, null);
+    assert.throws(() => fountain.setPassword(external, "pw"), AuthenticationError);
+  });
+
+  it("enables a user in a transaction of its own, also inside another", function () {
+    const { fountain, well } = setUp();
+    const { alice } = withUsers(fountain);
+    fountain.disable(alice);
+    const before = well.lastCommit;
+    fountain.enable(alice);
+    assert.equal(well.lastCommit, before + 1);
+    assert.equal(alice.disabled, false);
+    fountain.disable(alice);
+    assert.throws(() => well.atomic(() => {
+      fountain.enable(alice);
+      throw new Error("undone");
+    }), /undone/);
+    assert.equal(alice.disabled, true, "undone with the transaction it was part of");
+  });
+
+  it("makes the local user once, and signs connections without a token in as it", function () {
+    const { fountain, store } = setUp({ fountain: { localUser: { name: "local", role: "owner" } } });
+    const local = fountain.localUser;
+    assert.equal(local.name, "local");
+    assert.equal(local.role, "owner");
+    assert.equal(local.account.name, null, "no name to sign in by: no password to guess");
+    const session = fountain.connectionSession();
+    assert.equal(session.user, local);
+    assert.equal(local.account.tokens.length, 0);
+    assert.throws(() => setUp({ store: new MemoryStore(), fountain: { localUser: "local" } }), /localUser is { name/);
+    // Without the option, connections are anonymous again, and the user is kept for later.
+    const first = opened.pop();
+    first.fountain.close();
+    first.well.close();
+    const { fountain: plain } = setUp({ store });
+    assert.equal(plain.localUser, null);
+    assert.equal(plain.connectionSession().user, null);
+  });
+
+  it("leaves connections anonymous while the local user is disabled", function () {
+    const { fountain } = setUp({ fountain: { localUser: { name: "local" } } });
+    fountain.disable(fountain.localUser);
+    assert.equal(fountain.connectionSession().user, null);
+    fountain.enable(fountain.localUser);
+    assert.equal(fountain.connectionSession().user, fountain.localUser);
+  });
+});
+
 describe("signing in through an external login service", function () {
   const issuer = "https://login.example.com";
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });

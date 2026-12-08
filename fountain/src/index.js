@@ -280,24 +280,8 @@ export class Session extends Synchronized {
       }
     }
     if (!verified) return null;
-    const { subject, claims } = verified;
-    let identity = fountain.state.identities.get([issuer, subject])[0];
-    if (identity === undefined) {
-      if (fountain.admit !== null && fountain.admit(null, issuer, claims) === false) return null;
-      const fields = fountain.externalUser ? fountain.externalUser(issuer, claims) : null;
-      if (!fields) return null;
-      const user = fountain.makeUser(fields, null);
-      identity = fountain.addIdentity(user, issuer, subject);
-    } else {
-      const user = identity.account.user;
-      if (user.disabled) return null;
-      // Whether the user may still come in, from what the service says of them now (A5).
-      if (fountain.admit !== null && fountain.admit(user, issuer, claims) === false) {
-        fountain.disable(user);
-        return null;
-      }
-    }
-    return fountain.bind(this, identity.account);
+    const account = fountain.accountForIdentity(issuer, verified.subject, verified.claims);
+    return account === null ? null : fountain.bind(this, account);
   }
 
   /** Takes a sign-in up again, with the token it gave. Returns whether the token was good. */
@@ -1908,6 +1892,54 @@ export class Fountain {
     if (!user || !user.account) throw new AuthenticationError("signInAs() signs a session in as a user with an account.");
     if (user.disabled) return null;
     return this.well.atomic(() => this.bind(session, user.account, null, { token }));
+  }
+
+  /**
+   * The account of the user a login service calls `subject`: the one it was found to be before,
+   * or one made now, of the fields `externalUser(issuer, claims)` gives. Null if no user is made
+   * for it, the user is disabled, or `admit` refuses them, which disables one who exists
+   * (user-model.md A5). In a transaction.
+   */
+  accountForIdentity(issuer, subject, claims = {}) {
+    let identity = this.state.identities.get([issuer, subject])[0];
+    if (identity === undefined) {
+      if (this.admit !== null && this.admit(null, issuer, claims) === false) return null;
+      const fields = this.externalUser ? this.externalUser(issuer, claims) : null;
+      if (!fields) return null;
+      const user = this.makeUser(fields, null);
+      identity = this.addIdentity(user, issuer, subject);
+      return identity.account;
+    }
+    const user = identity.account.user;
+    if (user.disabled) return null;
+    // Whether the user may still come in, from what the service says of them now (A5).
+    if (this.admit !== null && this.admit(user, issuer, claims) === false) {
+      this.disable(user);
+      return null;
+    }
+    return identity.account;
+  }
+
+  /**
+   * A session signed in as the user of an identity that the transport verified, such as by a
+   * cookie of another system as the WebSocket was opened (websocket.md WS8): found or made as
+   * `signInWith` finds or makes it, and asked about by `admit`. No token is issued, as the
+   * transport verifies each connection again. Null if there is no user for it.
+   */
+  sessionForIdentity({ issuer, subject, claims = {} }) {
+    const session = this.createSession();
+    const actor = this.actor;
+    this.actor = null; // trusted code, as a remote method is
+    let account;
+    try {
+      account = this.well.atomic(() => this.accountForIdentity(issuer, subject, claims));
+      if (account !== null) this.signInAs(session, account.user, { token: false });
+    } finally {
+      this.actor = actor;
+    }
+    if (account !== null) return session;
+    this.endConnectedSession(session);
+    return null;
   }
 
   /**

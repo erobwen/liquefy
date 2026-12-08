@@ -436,3 +436,27 @@ describe("jobs that fail, hang, or stop their server", function () {
     assert.equal(alive(), false, "the program's own program is gone too");
   });
 });
+
+describe("runProcess: what a program writes, and how it ended", function () {
+  this.timeout(20000);
+
+  it("gives a program's lines as it writes them, each stream's, and the last one unfinished", async function () {
+    const seen = [];
+    const started = Date.now();
+    const program = `console.log("one"); console.error("warned"); setTimeout(() => { process.stdout.write("two\\r\\nthree"); }, 400);`;
+    const result = await runProcess(process.execPath, ["-e", program], { onLine: (line, stream) => seen.push([line, stream, Date.now() - started]) });
+    assert.deepEqual(seen.map(([line, stream]) => [line, stream]).sort(), [["one", "stdout"], ["three", "stdout"], ["two", "stdout"], ["warned", "stderr"]]);
+    const one = seen.find(([line]) => line === "one");
+    const three = seen.find(([line]) => line === "three");
+    assert.ok(three[2] - one[2] >= 300, "the first line came as it was written, not at the end");
+    assert.equal(result.stdout, "one\ntwo\r\nthree");
+  });
+
+  it("says how a program ended: its code on the error, or, with anyExit, as the answer", async function () {
+    const failing = ["-e", `console.log("out"); console.error("bad"); process.exit(3)`];
+    await assert.rejects(runProcess(process.execPath, failing), (error) => error.code === 3 && error.stdout === "out\n" && /bad \(exit code 3\)/.test(error.message));
+    const answer = await runProcess(process.execPath, failing, { anyExit: true });
+    assert.equal(answer.code, 3);
+    assert.equal(answer.stderr, "bad\n");
+  });
+});

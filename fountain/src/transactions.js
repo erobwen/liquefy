@@ -266,7 +266,7 @@ function writesOnlyVolatile(message, identityOfTemp) {
     let entry = null;
     try { entry = model.classByName(record.$class); } catch (error) { return false; }
     if (!entry || entry.Class.volatile !== true) return false;
-    made.add(record.temp);
+    made.add(record.$temp);
   }
   for (const write of writes) {
     const id = write !== null && typeof(write) === "object" ? write.id : undefined;
@@ -430,23 +430,23 @@ export function applyTransaction(connection, message) {
       // The objects the client made, empty first, so that they can refer to each other.
       const creates = Array.isArray(message.create) ? message.create : [];
       for (const record of creates) {
-        at = { create: record.temp };
-        if (typeof(record.temp) !== "string" || record.temp.length > MAX_NAME || created.has(record.temp)) throw new Refusal("value", at, "A temporary identity is a short string, used once.");
+        at = { create: record.$temp };
+        if (typeof(record.$temp) !== "string" || record.$temp.length > MAX_NAME || created.has(record.$temp)) throw new Refusal("value", at, "A temporary identity is a short string, used once.");
         const name = record.$class;
         const entry = name === ARRAY_CLASS || name === OBJECT_CLASS ? null : model.classByName(name);
         if (entry !== null && (entry.Class.serverOnly === true || (entry.Class.volatile === true && entry.Class.presence !== true))) throw new Refusal("value", at, "A client cannot make an object of that class.");
-        created.set(record.temp, model.makeFromRecord(name === ARRAY_CLASS ? { $class: ARRAY_CLASS, $elements: [] } : { $class: name, $version: entry === null ? 0 : entry.version }));
+        created.set(record.$temp, model.makeFromRecord(name === ARRAY_CLASS ? { $class: ARRAY_CLASS, $elements: [] } : { $class: name, $version: entry === null ? 0 : entry.version }));
       }
       for (const record of creates) {
-        at = { create: record.temp };
-        const object = created.get(record.temp);
+        at = { create: record.$temp };
+        const object = created.get(record.$temp);
         if (Array.isArray(object)) {
           object.push(...(record.$elements || []).map(decode));
           continue;
         }
         for (const key of Object.keys(record)) {
-          if (key === "temp" || key === "$class" || key === "$version") continue;
-          at = { create: record.temp, field: unescapeKey(key) };
+          if (key === "$temp" || key === "$class" || key === "$version") continue;
+          at = { create: record.$temp, field: unescapeKey(key) };
           if (isMemberKey(object, unescapeKey(key))) throw new Refusal("authorization", at, "A client writes fields, not members of the object's class (user-model.md Z7).");
           object[unescapeKey(key)] = decode(record[key]);
         }
@@ -465,10 +465,10 @@ export function applyTransaction(connection, message) {
       }
       // Whether the user may make each, as made: once all are, since they may refer to each other (Z8).
       for (const record of creates) {
-        at = { create: record.temp };
-        const object = created.get(record.temp);
+        at = { create: record.$temp };
+        const object = created.get(record.$temp);
         if (Array.isArray(object)) continue;
-        const fields = Object.keys(record).filter((key) => key !== "temp" && key !== "$class" && key !== "$version").map(unescapeKey);
+        const fields = Object.keys(record).filter((key) => key !== "$temp" && key !== "$class" && key !== "$version").map(unescapeKey);
         if (!fountain.mayCreate(view, object, fields)) throw new Refusal("authorization", at, "The user may not make this object (user-model.md Z8).");
       }
 
@@ -592,7 +592,7 @@ function currentValues(connection, written, arrays) {
     const object = fountain.objectFor(id);
     if (!object || !fountain.holds(connection.view, object) || !fountain.mayRead(connection.view, object)) continue;
     const record = clientRecord(fountain.well, object);
-    const entry = { id };
+    const entry = { $id: id };
     for (const key of (written.get(id) || new Map()).keys()) entry[key] = key in record ? record[key] : ABSENT;
     if (arrays.has(id) || Array.isArray(object)) entry.$elements = record.$elements;
     current.push(entry);

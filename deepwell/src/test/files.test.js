@@ -266,10 +266,20 @@ describe("directories at chosen paths", function () {
     assert.equal(top.parent, null);
   });
 
-  it("refuses names that are not one plain level, or that look fresh", function () {
+  it("refuses names that are not one plain level, that Windows refuses, or that look fresh", function () {
     const picture = original("harbour");
-    for (const name of ["", "..", ".hidden", "-x", "a/b", "a\\b", "to gif", "x-0123456789abcdef01234567"]) {
+    for (const name of ["", ".", "..", ".hidden", "-x", " x", "x ", "x.", "a/b", "a\\b", "a:b", "what?", "a*", "a\"b", "<a>", "a|b", "tab\tname", "x".repeat(256), "x-0123456789abcdef01234567"]) {
       assert.throws(() => well.atomic(() => { well.root.x = files.claim(picture.work, name); }), /claimed|cannot be claimed/, JSON.stringify(name));
+    }
+  });
+
+  it("takes the names people give folders: spaces, and letters of any language", function () {
+    const picture = original("harbour");
+    for (const name of ["to gif", "Lisen och tjuven P30453", "Ämnet_teckenspråk_P35830", "Frukost på Tiffany's", "книга (2)", "v1.2"]) {
+      let claimed;
+      well.atomic(() => { well.root[name] = claimed = files.claim(picture.work, name); });
+      assert.equal(files.ensure(claimed), join(files.pathOf(picture.work), name));
+      assert.ok(existsSync(join(files.pathOf(picture.work), name)));
     }
   });
 
@@ -604,11 +614,15 @@ describe("owned directories over time: adopting, sweeping, grace, renaming", fun
     well.atomic(() => {
       node = new Node("book", files.claim(null, "book"));
       node.scratch = files.directory("scratch");
+      node.braille = files.claim(node.folder, "to braille");
+      node.work = files.inside(node.folder, "work");
       well.root.node = node;
     });
     files.ensure(node.folder);
     files.ensure(node.scratch);
-    mkdirSync(join(files.ensure(node.folder), "steps")); // the content of an owned directory
+    files.ensure(node.work);
+    mkdirSync(join(files.ensure(node.folder), "steps")); // the application's own, in an owned directory
+    mkdirSync(join(files.ensure(node.braille), "stray copy")); // in a claimed directory, two levels down
     mkdirSync(join(files.root, "copied-by-hand"));
     writeFileSync(join(files.root, "copied-by-hand", "a.txt"), "a");
     writeFileSync(join(files.root, "loose-file.txt"), "a file, not a directory");
@@ -618,15 +632,19 @@ describe("owned directories over time: adopting, sweeping, grace, renaming", fun
       throw new Error("The transaction fails.");
     }), /fails/);
     const report = files.sweep();
-    assert.deepEqual(report.unowned.sort(), ["copied-by-hand", "never-stored"]);
+    assert.deepEqual(report.unowned.sort(), ["book/steps", "book/to braille/stray copy", "copied-by-hand", "never-stored"], "at every level of what is claimed, and not what inside() made");
     assert.deepEqual(report.unchecked, [node.scratch.path]);
     assert.ok(existsSync(join(files.root, "copied-by-hand")), "a report moves nothing");
-    files.sweep({ act: "aside" });
+    // A claimed directory's own work folders are its business: not looked at.
+    const consider = (path) => path !== "book/steps";
+    files.sweep({ act: "aside", consider });
     assert.ok(existsSync(join(files.root, ".unowned", "copied-by-hand", "a.txt")));
     assert.ok(!existsSync(join(files.root, "copied-by-hand")));
+    assert.ok(!existsSync(join(files.pathOf(node.braille), "stray copy")));
     assert.ok(existsSync(join(files.pathOf(node.folder), "steps")));
+    assert.ok(existsSync(files.pathOf(node.work)));
     assert.ok(existsSync(join(files.root, "loose-file.txt")));
-    assert.deepEqual(files.sweep().unowned, []);
+    assert.deepEqual(files.sweep({ consider }).unowned, []);
     assert.throws(() => files.sweep({ act: "delete" }), /act is/);
   });
 

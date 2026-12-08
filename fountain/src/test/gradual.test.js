@@ -115,7 +115,7 @@ describe("gradual delivery (whitepaper 8.18)", function () {
     sendTurns(world, [channel]);
     assert.equal(client.objects.get(id(last)).text, "changed");
     assert.equal(client.objects.get(id(gone)), undefined, "never sent");
-    const sent = messages.flatMap((message) => message.objects || []).map((object) => object.id);
+    const sent = messages.flatMap((message) => message.objects || []).map((object) => object.$id);
     assert.equal(sent.filter((each) => each === id(last)).length, 1, "sent once");
   });
 

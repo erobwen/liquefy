@@ -187,10 +187,17 @@ function moveAside(root, path) {
   }
 }
 
-/** A chosen name: one level, of letters, digits, dots, dashes and underscores, not a fresh one's. */
+/**
+ * A chosen name: one level, as people name folders - letters of any language, digits, spaces and
+ * punctuation - but none of the characters a file system of Windows refuses (a tree may be shared
+ * with one), not beginning with "." (the root's own: what is being removed), "-" or a space, and
+ * not ending with a space or a ".". Not a fresh one's.
+ */
+const REFUSED = /[\u0000-\u001f\u007f/\\:*?"<>|]/;
+const claimable = (name) => typeof(name) === "string" && name !== "" && !REFUSED.test(name) && !/^[.\-\s]/.test(name) && !/[.\s]$/.test(name) && Buffer.byteLength(name) <= 255;
 function checkName(name) {
-  if (typeof(name) !== "string" || !/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(name)) {
-    throw new Error("A claimed directory's name is one level of letters, digits, \".\", \"-\" and \"_\", not beginning with \".\" or \"-\": not \"" + name + "\".");
+  if (!claimable(name)) {
+    throw new Error("A claimed directory's name is one level, without \\ / : * ? \" < > | or control characters, not beginning with \".\", \"-\" or a space, and not ending with \".\" or a space: not \"" + name + "\".");
   }
   if (/-[0-9a-f]{24}$/.test(name)) throw new Error("The name \"" + name + "\" ends as a fresh directory's does (files.directory), and cannot be claimed.");
 }
@@ -488,30 +495,46 @@ export function fileRoot(well, directory, { remove = (path) => rm(path, { recurs
       return object;
     },
     /**
-     * Looks under the root for directories that nothing owns: at the top level, where a claimed
-     * path or a fresh one begins. A directory there that no claimed path names is `unowned`:
-     * made for a transaction that was never stored, copied in by hand, or left by another
-     * program. Fresh names cannot be told from those of objects without reading the whole store,
-     * and are listed apart, as `unchecked`. With `act: "aside"`, the unowned are moved to
-     * `.unowned/`. Nothing is ever deleted. Call it outside a transaction.
+     * Looks for directories that nothing owns: at the top level of the root, and in every
+     * claimed directory, where a claimed path may begin. A directory there with a name that can
+     * be claimed, which no claimed path names, is `unowned`: made for a transaction that was
+     * never stored, copied in by hand, or left by another program. Its paths are relative to the
+     * root, with "/". `consider(path)` says which to look at: a claimed directory may hold
+     * directories of its own that are its business, such as an application's work folders.
+     * Fresh names cannot be told from those of objects without reading the whole store: those at
+     * the top level are listed apart, as `unchecked`, and those deeper, made by `inside()`, are
+     * not looked at. With `act: "aside"`, the unowned are moved to `.unowned/`, each whole.
+     * Nothing is ever deleted. Call it outside a transaction.
      */
-    sweep({ act = "report" } = {}) {
+    sweep({ act = "report", consider = () => true } = {}) {
       if (act !== "report" && act !== "aside") throw new Error("files.sweep(): act is \"report\" or \"aside\".");
       completeMoves();
       const paths = well.root[REGISTRY];
+      // An entry whose object is reclaimed is a release on its way: not unowned.
+      const claimed = new Set(paths instanceof DirectoryPaths ? paths.members().map((entry) => entry.path) : []);
       const unowned = [];
       const unchecked = [];
-      for (const entry of readdirSync(root, { withFileTypes: true })) {
-        if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-        if (FRESH.test(entry.name)) {
-          unchecked.push(entry.name);
-          continue;
+      const directoriesIn = (directory) => {
+        try {
+          return readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+        } catch (error) {
+          if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
+          throw error;
         }
-        // An entry whose object is reclaimed is a release on its way: not unowned.
-        if (paths instanceof DirectoryPaths && paths.get(entry.name).length > 0) continue;
-        unowned.push(entry.name);
+      };
+      for (const container of ["", ...claimed]) {
+        for (const name of directoriesIn(container === "" ? root : join(root, container))) {
+          if (name.startsWith(".")) continue;
+          const path = container === "" ? name : container + "/" + name;
+          if (FRESH.test(name)) {
+            if (container === "") unchecked.push(name);
+            continue;
+          }
+          if (!claimable(name) || claimed.has(path) || !consider(path)) continue;
+          unowned.push(path);
+        }
       }
-      if (act === "aside") for (const name of unowned) putAside(join(root, name), name, UNOWNED);
+      if (act === "aside") for (const path of unowned) putAside(join(root, path), path, UNOWNED);
       return { unowned, unchecked };
     },
     /** Deletes what has waited in `.removed/` past the grace period. It is also done on a timer. */

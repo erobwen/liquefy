@@ -71,7 +71,7 @@ export const jobClasses = { "Fountain.Job": Job, "Fountain.JobsBySequence": Jobs
  * thread that does it, on Windows for 5 to 20 ms, and a server that starts one for each job
  * answered its clients that much later each time (the picture library's previews, 2026-12-02).
  */
-export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, input = null, killTree = false, stopGrace = 5000 } = {}) {
+export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, input = null, onLine = null, killTree = false, stopGrace = 5000, anyExit = false } = {}) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) return reject(new Error("Cancelled."));
     const spawner = spawnerThread();
@@ -80,6 +80,7 @@ export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, 
     const end = (error, result) => {
       if (!spawner.pending.has(id)) return;
       spawner.pending.delete(id);
+      spawner.running.delete(id);
       if (spawner.pending.size === 0) spawner.worker.unref();
       if (timer !== null) clearTimeout(timer);
       if (signal) signal.removeEventListener("abort", stop);
@@ -90,10 +91,15 @@ export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, 
       spawner.worker.postMessage({ kill: id, grace: stopGrace });
       end(new Error("Cancelled."));
     };
+    // What the spawner says of it: started, its lines, its end
     spawner.pending.set(id, (message) => {
-      if (message.error !== undefined) end(new Error("Could not run " + command + ": " + message.error));
-      else if (message.code === 0) end(null, { code: 0, stdout: message.stdout, stderr: message.stderr });
-      else end(new Error((message.stderr.trim().split("\n").slice(-3).join("\n") || command + " failed") + " (exit code " + message.code + ")"));
+      if (message.pid !== undefined) return spawner.running.set(id, message.group ? -message.pid : message.pid);
+      if (message.lines !== undefined) return onLine && message.lines.forEach(([stream, line]) => onLine(line, stream));
+      if (message.error !== undefined) return end(new Error("Could not run " + command + ": " + message.error));
+      const result = { code: message.code, signal: message.signal ?? null, stdout: message.stdout, stderr: message.stderr };
+      if (message.code === 0 || anyExit) return end(null, result);
+      const said = message.stderr.trim().split("\n").slice(-3).join("\n") || command + " failed";
+      end(Object.assign(new Error(said + (message.code === null ? " (stopped by " + message.signal + ")" : " (exit code " + message.code + ")")), result));
     });
     spawner.worker.ref(); // the process stays while a program runs
     if (signal) signal.addEventListener("abort", stop, { once: true });
@@ -103,7 +109,7 @@ export function runProcess(command, args = [], { signal, cwd, env, timeout = 0, 
         end(new Error("Timed out after " + timeout + " ms: " + command));
       }, timeout);
     }
-    spawner.worker.postMessage({ run: id, command, args, cwd, env, input, tree: killTree });
+    spawner.worker.postMessage({ run: id, command, args, cwd, env, input, lines: typeof(onLine) === "function", tree: killTree });
   });
 }
 
@@ -112,7 +118,7 @@ let spawner = null;
 function spawnerThread() {
   if (spawner !== null) return spawner;
   const worker = new Worker(new URL("./spawner.js", import.meta.url));
-  const made = { worker, next: 1, pending: new Map() };
+  const made = { worker, next: 1, pending: new Map(), running: new Map() }; // running: id → its pid, or -pid of its group
   worker.on("message", (message) => {
     const handler = made.pending.get(message.id);
     if (handler) handler(message);
@@ -126,6 +132,16 @@ function spawnerThread() {
     if (spawner === made) spawner = null;
   });
   worker.unref();
+  // The server's process ending: the programs still running are killed with it, their groups too
+  process.once("exit", () => {
+    for (const pid of made.running.values()) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // (Ended meanwhile)
+      }
+    }
+  });
   spawner = made;
   return made;
 }

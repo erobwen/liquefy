@@ -41,12 +41,12 @@ class Missing extends Error {
  * a hundred connections given the same new picture copy and serialize it once, not a hundred
  * times. Both are kept by the record, and go with it.
  */
-const objectForms = new WeakMap(); // record → { id, ...record }
-const objectTexts = new WeakMap(); // { id, ...record } → its JSON
+const objectForms = new WeakMap(); // record → { $id: id, ...record }
+const objectTexts = new WeakMap(); // { $id: id, ...record } → its JSON
 
 function objectForm(id, record) {
   let form = objectForms.get(record);
-  if (form === undefined || form.id !== id) objectForms.set(record, form = { id, ...record });
+  if (form === undefined || form.$id !== id) objectForms.set(record, form = { $id: id, ...record });
   return form;
 }
 
@@ -137,9 +137,10 @@ function publicMessage(error) {
 }
 
 export class ServerConnection {
-  constructor(fountain, send, { text = false, token = null } = {}) {
+  constructor(fountain, send, { text = false, token = null, identity = null } = {}) {
     this.fountain = fountain;
     this.cookieToken = token; // the token the transport found in a cookie, for a hello without one
+    this.identity = identity; // who the transport verified the client to be, if it did: { issuer, subject, claims }
     this.transmit = send;
     this.text = text; // whether the transport is given JSON text, rather than values
     this.onClose = null; // called once when the connection closes, from either side: the transport closes
@@ -250,8 +251,13 @@ export class ServerConnection {
     if (message.client !== undefined && message.client !== null && !(typeof(message.client) === "string" && CLIENT_IDENTITY.test(message.client))) {
       return refuse("refused", "client");
     }
+    // Whom the transport verified, the session is signed in as: a token the client kept is not
+    // asked about, as it might be another user's (websocket.md WS8).
     let session;
-    if (message.token !== undefined && message.token !== null) {
+    if (this.identity !== null) {
+      session = fountain.sessionForIdentity(this.identity);
+      if (session === null) return refuse("refused", "identity");
+    } else if (message.token !== undefined && message.token !== null) {
       session = fountain.sessionForToken(message.token);
       if (session === null) return refuse("refused", "token");
     } else if (this.cookieToken !== null) {
@@ -490,12 +496,12 @@ export class ServerConnection {
     const volatileObjects = []; // presence objects at what joined, sent after the selection
     for (const { id, record } of joinedObjects) {
       if (isVolatileId(id)) {
-        volatileObjects.push({ id, ...record });
+        volatileObjects.push({ $id: id, ...record });
         continue;
       }
       // On resuming, the client keeps what it holds unless it changed while it was away (R1).
       if (resume !== null && resume.held.has(id) && !(this.fountain.well.db.lastChanged(id) > resume.commit)) continue;
-      objects.push({ id, ...record });
+      objects.push({ $id: id, ...record });
     }
     for (const id of members) {
       if (!this.memberships.has(id)) this.memberships.set(id, new Set());

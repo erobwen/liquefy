@@ -161,7 +161,9 @@ export function defineClasses({ Synchronized, synchronized }) {
 - Use a plain write for the rest: renaming, reordering, editing.
 - A client starts from what its session refers to. Set those fields in `signedIn()`.
 
-**An application on one person's own machine needs no sign-in.** `createFountain({ localUser: { name: "local" } })` signs every connection without a token in as one stored user, so the rights and the session's methods are the same code as with sign-in ([the user model](../fountain/documents/user-model.md), N6). `serveWebSockets` then takes connections over loopback only, from pages on `localhost`. On a server that others reach, check where pages come from with `allowedOrigins` ([the WebSocket transport](../fountain/documents/websocket.md), WS6).
+**An application on one person's own machine needs no sign-in.** `createFountain({ localUser: { name: "local" } })` signs every connection without a token in as one stored user, so the rights and the session's methods are the same code as with sign-in ([the user model](../fountain/documents/user-model.md), N6). `serveWebSockets` then takes connections over loopback only, from pages on `localhost`.
+
+**Only the application's own pages connect.** `serveWebSockets` refuses a page of another site, which a user's browser would otherwise let connect with the user's cookies; serve the page and the socket from one origin, or name the page's origin in `allowedOrigins`. Where people are signed in by another system already, such as an intranet's cookie or a header a proxy in front sets, `accept(request)` reads it and returns `{ identity: { issuer, subject, claims } }`: the socket's session is signed in as that user, made the first time and asked about by `admit` each time, with no token ([WebSocket](../fountain/documents/websocket.md), WS6 and WS8). On a server that others reach, check where pages come from with `allowedOrigins` ([the WebSocket transport](../fountain/documents/websocket.md), WS6).
 
 ## 2.7 Long work goes in steps
 

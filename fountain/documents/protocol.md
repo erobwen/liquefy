@@ -207,7 +207,7 @@ The session may refuse a selector or a starting object (whitepaper section 4.5),
   "sub": 7,
   "commit": 18240,
   "members": ["n123", "n124", "n130"],
-  "objects": [ { "id": "n124", "$class": "Chapter", "$version": 0, "title": "One" } ],
+  "objects": [ { "$id": "n124", "$class": "Chapter", "$version": 0, "title": "One" } ],
   "stubs": { "n99": "User" },
   "pending": { "n130": "Chapter" }
 }
@@ -215,7 +215,7 @@ The session may refuse a selector or a starting object (whitepaper section 4.5),
 
 - `commit`: the commit the selection was computed at. It is never later than the commits the client receives after it, and never earlier than those it has received before it.
 - `members`: every identity in the selection.
-- `objects`: the records of members the client did not already hold, as of `commit`, each with its identity under `id`.
+- `objects`: the records of members the client did not already hold, as of `commit`, each with its identity under `$id`: a key of the encoding's own (data model E1), so that it is never one of the object's fields - a field named `id` is the application's, and is sent as any field is.
 - `stubs`: for every identity that a delivered record refers to and that the client neither holds nor already knows as a stub, its class name.
 - `pending`: members whose records come later, by class (S1). Absent when there are none.
 - `selecting`: `true` while the server is still computing the selection: more members join in `commit` messages, and `{ "type": "selected", "sub": 7, "commit": 18240 }` follows when it has walked the selection whole (S1).
@@ -276,7 +276,7 @@ At the end of each Cascade transaction that changed shared objects (`onTransacti
   "type": "transaction",
   "tx": "k3f9.412",
   "base": 18240,
-  "create": [ { "temp": "t5521", "$class": "Paragraph", "$version": 0, "text": "Hello" } ],
+  "create": [ { "$temp": "t5521", "$class": "Paragraph", "$version": 0, "text": "Hello" } ],
   "writes": [
     { "id": "n130", "set": { "title": "New title" }, "was": { "title": "Old title" } },
     { "id": "n130", "delete": ["subtitle"], "was": { "subtitle": "Draft" } },
@@ -290,7 +290,7 @@ At the end of each Cascade transaction that changed shared objects (`onTransacti
 - `tx`: the transaction identity.
 - `base`: the last commit the client had received when it made the transaction (whitepaper section 8.9).
 - `answered`: the counter up to which every transaction of the client had been answered when it made this one: one less than the counter of the first it had sent, or numbered, and not had answered. Absent for none. The server forgets their records (section 10).
-- `create`: local objects that became shared in the transaction, because a shared object came to refer to them (data model O2), each with its temporary identity and its whole state.
+- `create`: local objects that became shared in the transaction, because a shared object came to refer to them (data model O2), each with its temporary identity under `$temp` (a key of the encoding's own, as `$id` is: a field named `temp` is the application's) and its whole state.
 - `writes`: changes to shared objects, in the order they were made, coalesced: a field written several times appears once, with its last value.
 - `was`: only for objects in gated subscriptions (section 7.5): for each field written or deleted, the value it had on the client just before this transaction. A field that was absent is given as `{ "$absent": true }`.
 - A reference to an object that has only a temporary identity, whether made in this transaction or in an earlier one that is still pending, is written `{ "$temp": "t5521" }`.
@@ -357,7 +357,7 @@ This requires the server to keep the splices of each positional array for a whil
   "tx": "k3f9.412",
   "reason": "gated",
   "at": { "id": "n130", "field": "title" },
-  "current": [ { "id": "n130", "title": "Someone else's title" } ]
+  "current": [ { "$id": "n130", "title": "Someone else's title" } ]
 }
 ```
 
@@ -610,7 +610,7 @@ Some synchronized objects are never stored: the session and the connection (whit
   "type": "volatile",
   "tx": "k3f9.413",
   "created": { "t5530": "v212" },
-  "objects": [ { "id": "v212", "$class": "Cursor", "$version": 0, "paragraph": { "$ref": "n131" }, "offset": 4 } ],
+  "objects": [ { "$id": "v212", "$class": "Cursor", "$version": 0, "paragraph": { "$ref": "n131" }, "offset": 4 } ],
   "changes": [ { "id": "v81", "set": { "user": { "$ref": "n7" } } } ],
   "left": ["v200"]
 }

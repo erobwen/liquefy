@@ -197,7 +197,7 @@ describe("code versions", function () {
     state.nextTx = 50;
     state.pending.push({
       type: "transaction", tx: before.store.client + ".49", base: state.lastCommit,
-      create: [{ temp: "t-old-1", $class: "VersionNote", $version: 0, body: "from old code" }],
+      create: [{ $temp: "t-old-1", $class: "VersionNote", $version: 0, body: "from old code" }],
       writes: [{ id: arrayId, insert: { after: firstId, before: null, at: 2, elements: [{ $temp: "t-old-1" }] } }],
     });
     assert.ok(shelfId);

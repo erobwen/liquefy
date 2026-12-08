@@ -110,6 +110,11 @@ const NETWORK_TYPES = new Map([
   [0x01021997, "9p"], // also WSL's drives of Windows, /mnt/c
   [0x00c36400, "ceph"],
   [0x5346414f, "afs"],
+  [0x6b414653, "kafs"],
+  [0x564c, "ncp"],
+  [0x47504653, "gpfs"],
+  [0x0bd00bd0, "lustre"],
+  [0x013111a8, "ibrix"],
 ]);
 
 /**

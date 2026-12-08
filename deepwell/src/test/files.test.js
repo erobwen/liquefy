@@ -2,7 +2,7 @@ import assert from "assert";
 import { mkdtempSync, rmSync, writeFileSync, existsSync, readdirSync, readFileSync, mkdirSync, renameSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { MemoryStore, checkIntegrity } from "@liquefy/aquifer";
 import { open, Synchronized, synchronized, registerClasses, Index, repeat } from "../index.js";
 import { fileRoot, Directory } from "../files.js";
@@ -797,7 +797,7 @@ describe("several file roots in one store", function () {
     assert.notEqual(well.root.a, well.root.b);
     assert.equal(one.pathOf(well.root.a), join(base, "one", "local"));
     assert.equal(two.pathOf(well.root.b), join(base, "two", "local"));
-    assert.ok(two.ensure(well.root.fresh).startsWith(join(base, "two", "local") + "/"));
+    assert.ok(two.ensure(well.root.fresh).startsWith(join(base, "two", "local") + sep));
     // (A directory of one root's means nothing to another)
     assert.throws(() => one.pathOf(well.root.b), /under another file root \("two"\)/);
     assert.throws(() => one.claim(well.root.b, "x"), /under another file root/);

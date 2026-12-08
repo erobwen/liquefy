@@ -123,6 +123,17 @@ the encoding of values and records.
 npm test -w @liquefy/deepwell
 ```
 
+## New in 0.2.1
+
+Nothing an application has must change.
+
+- A store may have several file roots, each by a name of the application's:
+  `fileRoot(well, directory, { name })`, for a work directory on another disk, say. A Directory
+  belongs to the root it was made under, and its release waits while that root is not given.
+- `files.sweep()` also reports `missing`: the chosen paths an object stands for whose directory
+  is gone from the disk.
+- A class's static `canRelease(well, fields)` is asked of each tombstone, with its fields.
+
 ## Upgrading from 0.1
 
 Deepwell 0.2 takes Aquifer 0.2, and its lock: see Aquifer's README.

@@ -155,6 +155,15 @@ node tools/simulate.js --seeds 1-500            # a sweep
 node tools/simulate.js --seeds 282 --kind memory   # one run again
 ```
 
+## New in 0.2.1
+
+Nothing an application has must change. It takes Deepwell 0.2.1.
+
+- `startJobs({ limits: { convert: 1 } })`: at most so many jobs of a kind at once, within
+  `concurrency`; jobs of other kinds go ahead of one that waits ([jobs](https://github.com/erobwen/liquefy/blob/main/fountain/documents/jobs.md), J13).
+- `runProcess` takes `keep`, how much of what a program writes is kept (`Infinity`: all of it),
+  and `onStart(pid)`; what a program writes is read as UTF-8, its characters whole.
+
 ## Upgrading from 0.1
 
 Fountain 0.2 takes Aquifer 0.2 and Deepwell 0.2: see their READMEs.

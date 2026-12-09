@@ -95,6 +95,7 @@ export class Well {
     this.indexes = model.indexes;
     this.world = model.world;
     this.onClose = onClose;
+    this.closeListeners = new Set(); // whenClosed(): what stops with the store, such as a watch of a file root
     if (classes) model.registerClasses(classes);
 
     this.objects = new Map(); // identity → WeakRef(object): the identity map (data model O4)
@@ -201,6 +202,22 @@ export class Well {
     this.removeTransactionEndListener();
     this.removeWriteCheck();
     this.onClose();
+    const listeners = [...this.closeListeners];
+    this.closeListeners.clear();
+    for (const listener of listeners) listener();
+  }
+
+  /**
+   * Calls `listener` when the store is closed (at once if it is): for what runs beside the store
+   * and stops with it, such as a watch of a file root. Returns a function that takes it back.
+   */
+  whenClosed(listener) {
+    if (this.closed) {
+      listener();
+      return () => {};
+    }
+    this.closeListeners.add(listener);
+    return () => this.closeListeners.delete(listener);
   }
 
   /*------------------------------------------------------------------

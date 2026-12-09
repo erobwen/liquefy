@@ -104,6 +104,15 @@ needs from it:
   a transaction can neither read nor write it, and `onReclaimed` comes when
   it is gone.
 
+## New in 0.2.1
+
+Nothing an application has must change.
+
+- `networkFilesystem(directory)` of `@liquefy/aquifer/disk` (Node only): the kind of network
+  filesystem a directory is on, such as "nfs", "cifs" or "9p" (WSL's drives of Windows), or null
+  for a local disk: what LmdbStore checks before opening a database. Deepwell's `files.watch`
+  uses it to tell where a watch of the operating system's does not see every change.
+
 ## Upgrading from 0.1
 
 - An `LmdbStore` locks its directory while it is open (`server.lock`). A second opening, by

@@ -1,6 +1,6 @@
 {
   "name": "@liquefy/deepwell",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Persistent JavaScript objects on top of Aquifer's records.",
   "keywords": [
     "persistence",
@@ -39,7 +39,7 @@
   },
   "homepage": "https://github.com/erobwen/liquefy/tree/main/deepwell#readme",
   "dependencies": {
-    "@liquefy/aquifer": "^0.2.0"
+    "@liquefy/aquifer": "^0.2.1"
   },
   "peerDependencies": {
     "@liquefy/reactive": "^4.1.2"

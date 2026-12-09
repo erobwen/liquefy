@@ -1,6 +1,6 @@
 {
   "name": "@liquefy/aquifer",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Prototype of a persistent JavaScript object store with change-driven garbage collection.",
   "keywords": [
     "database",
@@ -17,6 +17,7 @@
   "exports": {
     ".": "./src/index.js",
     "./lmdb": "./src/store/LmdbStore.js",
+    "./disk": "./src/disk.js",
     "./fuzz": "./src/fuzz/fuzz.js"
   },
   "files": [

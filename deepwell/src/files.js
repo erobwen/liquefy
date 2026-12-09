@@ -23,6 +23,7 @@
  *   await well.releaseAll();                       // or Fountain's background work
  *
  *   files.sweep();                                 // what lies under the root that nothing owns
+ *   files.watch(({ added, changed, removed, missing }) => ...);   // what changes on disk, by anyone
  *
  * A store may have several file roots, each by a name of the application's (a work directory of
  * its own: `fileRoot(well, "/mnt/share/work", { name: "share" })`); the one without a name is the
@@ -37,6 +38,7 @@ import { mkdirSync, readdirSync, renameSync, existsSync, statSync, rmdirSync } f
 import { randomBytes } from "node:crypto";
 import { join, resolve, sep, dirname } from "node:path";
 import { Synchronized, Index, weak, synchronized, registerClasses, model } from "./index.js";
+import { watchTree } from "./watch.js";
 
 const roots = new WeakMap(); // well → Map(name → what fileRoot set up for it): its file roots, "" the default one
 
@@ -405,6 +407,24 @@ export function fileRoot(well, directory, { name: rootName = "", remove = (path)
     return well.root[REGISTRY_FIELD];
   }
 
+  /**
+   * Of the paths that went from the disk, the chosen paths an object stands for, at them or
+   * inside them, whose directory is not there now: what `sweep()` reports as missing.
+   */
+  function missingOf(removed) {
+    const paths = well.root[REGISTRY_FIELD];
+    if (!(paths instanceof DirectoryPaths) || removed.length === 0) return [];
+    const found = new Set();
+    for (const path of removed) {
+      const entries = [...paths.get(path), ...paths.entries({ after: path + "/", before: path + "/￿" }).map(({ member }) => member)];
+      for (const entry of entries) {
+        if (standsFor(entry) === undefined) continue; // reclaimed: its directory is going
+        if (!statSync(join(root, entry.path), { throwIfNoEntry: false })?.isDirectory()) found.add(entry.path);
+      }
+    }
+    return [...found].sort();
+  }
+
   /** The path a Directory object has, checked against the one it is inside. */
   function current(object) {
     const parent = own(object).parent;
@@ -569,6 +589,49 @@ export function fileRoot(well, directory, { name: rootName = "", remove = (path)
       const standing = paths instanceof DirectoryPaths ? paths.members().filter((entry) => standsFor(entry) !== undefined).map((entry) => entry.path) : [];
       const missing = standing.filter((path) => !statSync(join(root, path), { throwIfNoEntry: false })?.isDirectory());
       return { unowned, unchecked, missing };
+    },
+    /**
+     * Watches the tree under the root for changes, made by the server or by anyone else: copied
+     * in, deleted or unzipped by hand, written by another program. `onChange({ added, changed,
+     * removed, missing })` is called with a batch at a time, as paths relative to the root, with
+     * "/": the directories and files added and removed, and the files changed (a directory is
+     * not "changed" when something in it is: that is reported by its own path). `missing` is what
+     * `sweep()` reports as missing, for what this batch removed: the chosen paths an object
+     * stands for whose directory is gone, for the application to let their objects go, in a
+     * transaction, or make them again. The root's own names, beginning with ".", are not
+     * watched.
+     *
+     * - `consider(path, directory)` says what to watch; a directory it refuses is left out with
+     *   everything in it.
+     * - `mode`: "auto" (the default), "events" or "poll". "events" takes the operating system's
+     *   events, reported once things have been quiet for `debounce` ms (500); "poll" reads the
+     *   whole tree every `interval` ms (60000) and compares. "auto" polls on a network disk (SMB,
+     *   NFS, WSL's drives of Windows), where a watch does not see what other machines write, and
+     *   goes to polling when a watch fails; `onMode(mode, reason)` says so.
+     * - `onError(error)`: a reading that failed. Watching goes on.
+     *
+     * Returns `{ mode, reason, ready, stop() }`: `ready` is a promise of the first reading of the
+     * tree, from which changes are reported. It stops when the store is closed. It keeps no
+     * process alive.
+     */
+    watch(onChange, { consider = () => true, mode, debounce, interval, onMode, onError, detect, watch } = {}) {
+      if (typeof(onChange) !== "function") throw new Error("files.watch(onChange): onChange({ added, changed, removed, missing }) is called with what changed.");
+      if (well.closed) throw new Error("files.watch(): the store is closed.");
+      const watching = watchTree(root, {
+        mode, debounce, interval, onMode, onError, detect, watch,
+        consider: (path, directory) => !(path.indexOf("/") === -1 && path.startsWith(".")) && consider(path, directory),
+        onChange: ({ added, changed, removed }) => {
+          if (well.closed) return;
+          onChange({ added, changed, removed, missing: missingOf(removed) });
+        },
+      });
+      const forget = well.whenClosed(() => watching.stop());
+      const stop = watching.stop;
+      watching.stop = () => {
+        forget();
+        stop();
+      };
+      return watching;
     },
     /** Deletes what has waited in `.removed/` past the grace period. It is also done on a timer. */
     purge,

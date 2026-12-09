@@ -83,7 +83,8 @@ object that all its owners share, and is found again, with what is in it, by a
 claim made before its directory is deleted. A tree on disk is taken over with
 `files.adopt`, a claimed directory is renamed or moved with `files.rename` and
 `files.move`, a grace period keeps released directories in `.removed/` for a
-while, and `files.sweep()` reports what lies under the root that nothing owns.
+while, `files.sweep()` reports what lies under the root that nothing owns, and
+`files.watch(onChange)` reports what changes there, by the server or by anyone else.
 `well.pendingReleases` counts what is waiting to be released, and
 `well.whyAlive(object)` says what keeps an object alive.
 
@@ -122,6 +123,18 @@ the encoding of values and records.
 ```console
 npm test -w @liquefy/deepwell
 ```
+
+## New in 0.2.2
+
+Nothing an application has must change. It takes Aquifer 0.2.1.
+
+- `files.watch(onChange, { consider, mode, debounce, interval })` watches a file root's tree
+  for changes made by anyone - copied in or deleted by hand, unzipped, written by another
+  program - and reports `{ added, changed, removed, missing }` a batch at a time, as paths
+  relative to the root. It takes the operating system's events where they are reliable, and
+  reads the whole tree every `interval` on a network disk, or when the watch fails
+  ([design](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/design.md), section 9.5, "Watching"). It stops when the store is closed.
+- `well.whenClosed(listener)`: for what runs beside a store and stops with it.
 
 ## New in 0.2.1
 

@@ -28,11 +28,13 @@ import { AuthenticationError, DEFAULT_SCRYPT, hashPassword, verifyPassword, hash
 import { ChangeSet, ALL, recordReads, touches, makeDelivery, applyDelivery, clientRecord } from "./observation.js";
 import { isPart, withParts, wholeSelection } from "./selections.js";
 import { ServerConnection, PROTOCOL, classesDigest } from "./protocol.js";
+import { Scheduler, DEFAULT_WEIGHTS } from "./scheduler.js";
 import { transactionClasses, AppliedTransaction, TempIdentity, AppliedByTx, AppliedByClient, AppliedByTime, AppliedClient, AppliedClientsById, AppliedClientsByTime, TempsByClient, SpliceHistory, isMemberKey, counterOf } from "./transactions.js";
 import { Job, JobsBySequence, JobRunner, jobClasses, runProcess } from "./jobs.js";
 import { killProcess, detachForTree, crashIn, tail } from "./processes.js";
 import { AnsweringThread, ThreadError, ThreadEndedError } from "./threads.js";
 
+export { Scheduler, DEFAULT_WEIGHTS };
 export { AuthenticationError, jwtVerifier, ChangeSet, ALL, applyDelivery, ServerConnection, PROTOCOL, classesDigest, Job, runProcess, Query, AnsweringThread, ThreadError, ThreadEndedError };
 
 export class AuthorizationError extends Error {
@@ -515,7 +517,7 @@ function logError(error, { what }) {
 }
 
 export class Fountain {
-  constructor({ well, Session: SessionClass = Session, superUser, localUser = null, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true, maxSubscriptions = 1000, appliedTransactions = {}, onError = logError, onWorkerEnd = null, admit = null, slidingTokens = false } = {}) {
+  constructor({ well, Session: SessionClass = Session, superUser, localUser = null, identityProviders = {}, externalUser = null, scrypt = DEFAULT_SCRYPT, tokenLifetime = 30 * 24 * 60 * 60 * 1000, now = () => Date.now(), code = null, gradual = {}, asyncPasswords = true, maxSubscriptions = 1000, appliedTransactions = {}, onError = logError, onWorkerEnd = null, admit = null, slidingTokens = false, schedule = {} } = {}) {
     if (!well) throw new Error("createFountain() needs a Deepwell store: { well }.");
     if (SessionClass !== Session && !(SessionClass.prototype instanceof Session)) throw new Error("A Fountain's session class extends Session.");
     if (!registered) {
@@ -558,6 +560,9 @@ export class Fountain {
     // What the server's own code threw where a client is told only that something failed (protocol
     // M3): a query's computation, and a message the server could not handle. `onError(error, { what })`.
     this.onError = onError;
+    // The order in which clients' messages are taken when the server is busy, by their priority
+    // classes (scheduling.md): `schedule: { budget, weights }`, or `false` to take each at once.
+    this.scheduler = schedule === false ? null : new Scheduler({ ...schedule, onError: (error, context) => this.onError(error, context) });
     // Told of each worker client that ends, with how (workers.md): (end, { session, user, given }).
     this.onWorkerEnd = onWorkerEnd;
     // Gradual delivery (whitepaper 8.18, observation.md D10): when more than `threshold`
@@ -859,6 +864,7 @@ export class Fountain {
     for (const thread of [...this.threads]) thread.close();
     this.threads.clear();
     for (const connection of [...this.connections]) connection.close();
+    if (this.scheduler !== null) this.scheduler.close();
     for (const view of [...this.views]) this.closeView(view);
     this.removeCheck();
     this.removeCommitListener();
@@ -934,9 +940,10 @@ export class Fountain {
    * "done", "failed", "crashed", "stopped", "unresponsive", "timeout" or "spawn-failed". When the
    * worker ends, its connection closes and its sign-in ends. Its token is never stored.
    */
-  fork(module, { user, give = {}, args = [], env = {}, execArgv, thread = false, heartbeat = null, timeout = 0, stopGrace = 5000, killTree = false, stderr: keep = 8192, onAlive = null } = {}) {
+  fork(module, { user, give = {}, args = [], env = {}, execArgv, thread = false, heartbeat = null, timeout = 0, stopGrace = 5000, killTree = false, stderr: keep = 8192, onAlive = null, priority = "worker" } = {}) {
     if (!user || !user.account) throw new Error("A worker client signs in as a user with an account: fork(module, { user }).");
     if (user.disabled) throw new Error("A worker client cannot sign in as a user who is disabled.");
+    if (this.scheduler !== null) this.scheduler.check(priority);
     const given = {};
     for (const [name, object] of Object.entries(give)) {
       const id = model.identityOf(object);
@@ -1027,7 +1034,7 @@ export class Fountain {
       let open = true;
       connection = this.connect((message) => {
         if (open) worker.postMessage(message);
-      });
+      }, { priority });
       stderr = tail(worker.stderr, keep, process.stderr);
       worker.on("message", (message) => {
         seen();
@@ -1057,7 +1064,7 @@ export class Fountain {
       });
       connection = this.connect((message) => {
         if (child.connected) child.send(message);
-      });
+      }, { priority });
       stderr = tail(child.stderr, keep, process.stderr);
       child.on("message", (message) => {
         seen();
@@ -1127,7 +1134,8 @@ export class Fountain {
   /**
    * A new connection, for one client: `send(message)` is how its messages leave, and the
    * connection's `receive(message)` is how the client's arrive. Call its `close()` when the
-   * transport closes.
+   * transport closes. `priority` is its class, by which its messages are taken when the server is
+   * busy ("interactive", the default; "worker"; "background": scheduling.md).
    */
   connect(send, options = {}) {
     return new ServerConnection(this, send, options);

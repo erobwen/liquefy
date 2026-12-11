@@ -44,7 +44,7 @@ const shelfRules = {
 
 function server(store = new MemoryStore(), options = {}) {
   const well = open({ store });
-  const fountain = createFountain({ well, Session: WireSession, superUser: { name: "admin", password: "secret" }, scrypt: SCRYPT, asyncPasswords: false, ...options });
+  const fountain = createFountain({ well, Session: WireSession, superUser: { name: "admin", password: "secret" }, scrypt: SCRYPT, asyncPasswords: false, schedule: false, ...options });
   fountain.registerSelector("shelf", shelfRules);
   return { well, fountain, store };
 }

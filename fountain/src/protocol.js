@@ -24,6 +24,8 @@ export const CLIENT_IDENTITY = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** How many messages of a client wait while one of its calls is prepared, before the connection is closed. */
 const MAX_WAITING = 1000;
+/** How many messages of a client wait in its inbox for the scheduler, before the connection is closed (scheduling.md). */
+const MAX_QUEUED = 100000;
 
 /** The key under which a connection gives its view: see index.js. */
 const VIEW = Symbol.for("fountain.view");
@@ -137,8 +139,12 @@ function publicMessage(error) {
 }
 
 export class ServerConnection {
-  constructor(fountain, send, { text = false, token = null, identity = null } = {}) {
+  constructor(fountain, send, { text = false, token = null, identity = null, priority = "interactive" } = {}) {
     this.fountain = fountain;
+    // Its priority class, by which the scheduler takes its messages when the server is busy (scheduling.md)
+    this.priority = fountain.scheduler === null ? priority : fountain.scheduler.classFor(priority);
+    this.scheduled = false; // in the scheduler's queue of its class
+    this.readySince = 0;
     this.cookieToken = token; // the token the transport found in a cookie, for a hello without one
     this.identity = identity; // who the transport verified the client to be, if it did: { issuer, subject, claims }
     this.transmit = send;
@@ -169,24 +175,42 @@ export class ServerConnection {
   /**
    * Takes one message from the client. Never throws: what goes wrong is answered, or closes the
    * connection. While a call is being prepared (passwords hashed off this thread), the client's
-   * later messages wait, so that they are taken in the order sent; other clients go on.
+   * later messages wait, so that they are taken in the order sent; other clients go on. While the
+   * server is busy, they wait in the same inbox for the scheduler, which takes them by the
+   * client's priority (scheduling.md).
    */
   receive(message) {
+    // Gone, or waiting for a prepared call?
     if (this.phase === "closed") return;
     if (this.preparing) {
       // A client that sends on and on while a password is hashed is not waited for without end.
-      if (this.waiting.length >= MAX_WAITING) {
-        this.send({ type: "protocolError", message: "Too many messages while a call is prepared." });
-        return this.close();
-      }
+      if (this.waiting.length >= MAX_WAITING) return this.tooMany("Too many messages while a call is prepared.");
       this.waiting.push(message);
       return;
     }
-    this.take(message);
+    // Taken at once, while the server keeps up
+    const scheduler = this.fountain.scheduler;
+    if (scheduler === null) return this.take(message);
+    if (this.waiting.length === 0 && scheduler.mayTakeNow(this)) return scheduler.run(() => this.take(message));
+    // Or in its turn
+    if (this.waiting.length >= MAX_QUEUED) return this.tooMany("Too many messages waiting for the server.");
+    this.waiting.push(message);
+    scheduler.ready(this);
   }
 
-  /** Takes the messages that waited for a prepared call, until one starts preparing again. */
+  /** Closes a connection that sends more than is waited for. */
+  tooMany(told) {
+    this.send({ type: "protocolError", message: told });
+    this.close();
+  }
+
+  /** Takes the messages that waited for a prepared call, until one starts preparing again; or gives them to the scheduler. */
   takeWaiting() {
+    const scheduler = this.fountain.scheduler;
+    if (scheduler !== null) {
+      if (!this.preparing && this.waiting.length > 0) scheduler.ready(this);
+      return;
+    }
     while (!this.preparing && this.waiting.length > 0 && this.phase !== "closed") this.take(this.waiting.shift());
   }
 
@@ -220,6 +244,7 @@ export class ServerConnection {
   close() {
     if (this.phase === "closed") return;
     this.phase = "closed";
+    this.waiting = []; // what the scheduler had not taken goes with it
     if (this.removeDeliveryListener) this.removeDeliveryListener();
     if (this.view !== null) this.fountain.closeConnection(this);
     if (this.onClose !== null) this.onClose();

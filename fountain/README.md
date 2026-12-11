@@ -168,6 +168,14 @@ Nothing an application has must change. It takes Deepwell 0.2.3.
   ([the client store](https://github.com/erobwen/liquefy/blob/main/fountain/documents/client-store.md), section 7).
 - `fountain.userMayRead(user, object)`: what `mayRead` says of a session, asked of a user, for a
   plain HTTP request.
+- A scheduler, on by default: while the server keeps up, each message is taken as it arrives; when
+  it does not, messages wait in their connection's inbox and are taken in turns, by their
+  client's priority class: `interactive` (a WebSocket's), `worker` (`fork`'s) and `background`,
+  sharing the server 8 to 2 to 1, so that people are not made to wait behind a burst of workers.
+  `createFountain({ schedule: { budget, weights } })`, `fork(module, { priority })`,
+  `serveWebSockets(fountain, { priority })`, `fountain.scheduler.stats()`; `schedule: false`
+  takes every message at once
+  ([scheduling](https://github.com/erobwen/liquefy/blob/main/fountain/documents/scheduling.md)).
 
 ## New in 0.2.2
 
@@ -228,7 +236,8 @@ time before each is built, are in [documents](https://github.com/erobwen/liquefy
 [the WebSocket transport](https://github.com/erobwen/liquefy/blob/main/fountain/documents/websocket.md),
 [background work](https://github.com/erobwen/liquefy/blob/main/fountain/documents/background.md),
 [jobs](https://github.com/erobwen/liquefy/blob/main/fountain/documents/jobs.md),
-[worker clients](https://github.com/erobwen/liquefy/blob/main/fountain/documents/workers.md) and
+[worker clients](https://github.com/erobwen/liquefy/blob/main/fountain/documents/workers.md),
+[scheduling](https://github.com/erobwen/liquefy/blob/main/fountain/documents/scheduling.md) and
 [queries](https://github.com/erobwen/liquefy/blob/main/fountain/documents/queries.md), here, on
 [the data model](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/data-model.md), which is Deepwell's. The storage and garbage collection layer
 was built first, in Aquifer, and is described in

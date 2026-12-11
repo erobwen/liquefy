@@ -71,6 +71,7 @@ node --watch server.js
 | The client store: `meta`, saving, errors, reconnecting | [the client store](fountain/documents/client-store.md) |
 | Live queries, paging a large collection | [queries](fountain/documents/queries.md) |
 | Work that takes time | [jobs](fountain/documents/jobs.md), [worker clients](fountain/documents/workers.md) |
+| Who goes first when the server is busy | [scheduling](fountain/documents/scheduling.md) |
 | Cursors, who is here | [presence](fountain/documents/presence.md) |
 | Collecting and deleting in the background | [background work](fountain/documents/background.md) |
 | Deploying new code to open tabs | [code versions](fountain/documents/code-versions.md) |

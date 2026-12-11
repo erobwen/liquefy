@@ -124,9 +124,10 @@ function allowing(given, normalize, what) {
   return (value) => allowed.has(normalize(value));
 }
 
-export function serveWebSockets(fountain, { server, port, host, path = "/fountain", heartbeat = 30000, maxMessage = 1 << 20, maxBuffered = 64 << 20, allowedOrigins, allowedHosts, loopbackOnly = fountain.localUser != null, cookie = null, accept = null } = {}) {
+export function serveWebSockets(fountain, { server, port, host, path = "/fountain", heartbeat = 30000, maxMessage = 1 << 20, maxBuffered = 64 << 20, allowedOrigins, allowedHosts, loopbackOnly = fountain.localUser != null, cookie = null, accept = null, priority = "interactive" } = {}) {
   if (server === undefined && port === undefined) throw new Error("serveWebSockets() takes an HTTP server to attach to, { server }, or a port, { port }.");
   if (accept !== null && typeof(accept) !== "function") throw new Error("serveWebSockets(): accept is a function of the request.");
+  if (typeof(priority) !== "function" && fountain.scheduler !== null) fountain.scheduler.check(priority);
   // Who may connect. A page's origin is checked: a browser does not keep a page from opening a
   // WebSocket to another site, and sends its cookies with it, so a page elsewhere that a browser
   // was sent to would otherwise connect with the user's own reach, and, by DNS rebinding, to a
@@ -202,7 +203,7 @@ export function serveWebSockets(fountain, { server, port, host, path = "/fountai
         return;
       }
       socket.send(text);
-    }, { text: true, token: cookie !== null ? cookie.tokenOf(request) : null, identity: identities.get(request) ?? null });
+    }, { text: true, token: cookie !== null ? cookie.tokenOf(request) : null, identity: identities.get(request) ?? null, priority: typeof(priority) === "function" ? priority(request) : priority });
     // The server closes the connection after reload, refused and protocolError; the socket follows.
     connection.onClose = () => {
       if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close(1000);

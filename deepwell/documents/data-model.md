@@ -160,7 +160,7 @@ A frozen value does not contain references to synchronized objects. Allowing the
 
 A map or set held by a synchronized field must not be changed in place. To change one, a new one is written. Cascade has no observable maps or sets; a collection that is changed entry by entry is a record object, an array object, or a structure of objects.
 
-**V8. Binary data.** A `Uint8Array` is a value. It is meant for small data, such as an icon; larger data belongs in a blob (whitepaper section 8.17).
+**V8. Binary data.** A `Uint8Array` is a value. It is meant for small data, such as an icon; larger data belongs in a blob: an object whose bytes are kept beside its record and not in it ([design](design.md), section 9.6; whitepaper section 8.17).
 
 **Open.** How a client is stopped from changing a held `Date`, `Map`, `Set`, or `Uint8Array` in place, which would not be noticed. The options: freezing what can be frozen (a `Map` can be made read-only only by wrapping it), copying on read, or reporting it in development by comparing with a stored copy. The proposal is to report it in development, and to document it.
 

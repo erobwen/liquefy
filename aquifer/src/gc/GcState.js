@@ -38,6 +38,8 @@
  *   v/<obj>                 the commit (logical clock) that last changed the object
  *   b/<obj>                 tombstone: what the layer above wants kept of a reclaimed object,
  *                           written in the transaction that deletes it, until it is cleared
+ *   a/<obj>                 content: bytes kept beside an object's record, which no read of the
+ *                           record brings, deleted in the transaction that deletes it (R7)
  *
  * Clusters (§6.9): level-0 clusters are regions of objects; a level-k cluster (a meta-region)
  * holds level k-1 clusters. Every level-0 region has a chain of containers of the same length,
@@ -74,6 +76,7 @@ export const STABLE = "STABLE";
 const objectKey = (id) => `o/${id}`;
 const versionKey = (id) => `v/${id}`;
 const tombstoneKey = (id) => `b/${id}`;
+const contentKey = (id) => `a/${id}`;
 const TOMBSTONE_PREFIX = "b/";
 const metaKey = (id) => `g/${id}`;
 const treeKey = (parent, child) => `t/${parent}/${child}`;
@@ -112,7 +115,7 @@ const treeInPrefix = (to) => `P/${to}/`;
 const deferralKey = (deferred, id) => `${deferred.kind === "ms" ? "h" : "d"}/${String(deferred.at).padStart(16, "0")}/${id}`;
 
 export const keys = {
-  objectKey, versionKey, activeKey, readyKey, tombstoneKey, tombstonePrefix: TOMBSTONE_PREFIX, metaKey, treeKey, treePrefix, cohortKey, memberKey, memberPrefix, deferralKey,
+  objectKey, versionKey, contentKey, activeKey, readyKey, tombstoneKey, tombstonePrefix: TOMBSTONE_PREFIX, metaKey, treeKey, treePrefix, cohortKey, memberKey, memberPrefix, deferralKey,
   regionKey, regionMemberKey, regionMemberPrefix, flagKey, flagPrefix, structureKey,
   suspendedKey, suspendedPrefix, edgeKey, edgePrefix, reverseKey, reversePrefix, topKey, rehomeKey, scrubKey, workKey, workPrefix, mirrorKey, mirrorPrefix, treeOutKey, treeOutPrefix,
   treeInKey, treeInPrefix,
@@ -421,6 +424,7 @@ export class GcState {
     this.bury(id);
     this.tx.delete(objectKey(id));
     this.tx.delete(versionKey(id));
+    this.tx.delete(contentKey(id));
     this.deleteMeta(id);
   }
 
@@ -1581,6 +1585,7 @@ export class GcState {
           this.bury(member);
           this.tx.delete(objectKey(member));
           this.tx.delete(versionKey(member));
+          this.tx.delete(contentKey(member));
           this.deleteMeta(member);
           deleted.push(member);
         } else {

@@ -143,6 +143,7 @@ It avoids most global work. However, garbage cycles that span partitions still r
 | `d/<deadline>/<obj>` | — | Deferred cuts, ordered by deadline (§9.3) |
 | `v/<obj>` | commit | The commit that last changed the object, for the layer above (invariant R3) |
 | `b/<obj>` | what the layer above returned | **Tombstone:** what the layer above wants kept of a reclaimed object, written in the transaction that deletes it and kept until that layer clears it (§10.3, invariant R6). Not part of the collector's state. |
+| `a/<obj>` | bytes | **Content:** bytes kept beside an object's record, which no read of the record brings, deleted in the transaction that deletes it (invariant R7). Not part of the collector's state. |
 
 The prototype has more keys, for worklists, cohort membership, suspension, tasks and mirrors: the list at the top of `src/gc/GcState.js` is complete.
 

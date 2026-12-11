@@ -103,6 +103,19 @@ needs from it:
   reclaimed, and is about to be deleted: reads give nothing for it already,
   a transaction can neither read nor write it, and `onReclaimed` comes when
   it is gone.
+- **Content:** `tx.putContent(id, bytes)` keeps a `Uint8Array` beside an
+  object's record, under a key of its own, and `db.content(id)` reads it.
+  No read of the record brings it, the collector's included, and it is
+  deleted in the transaction that deletes the record. Deepwell's blobs
+  are kept this way.
+
+## New in 0.2.2
+
+Nothing an application has must change.
+
+- `tx.putContent(id, bytes)` and `db.content(id)`: bytes kept beside an object's record, read
+  only when asked for, and reclaimed with the object (invariant R7). A store made by an earlier
+  version needs nothing done to it.
 
 ## New in 0.2.1
 

@@ -88,6 +88,13 @@ while, `files.sweep()` reports what lies under the root that nothing owns, and
 `well.pendingReleases` counts what is waiting to be released, and
 `well.whyAlive(object)` says what keeps an object alive.
 
+Binary data that is more than a small value is a blob: `Blob`, of
+`@liquefy/deepwell/blobs`. `new Blob(bytes, { type })` is an object with a
+`type`, a `size` and a `hash`, whose bytes are kept in the database beside
+its record, and read only by `blob.bytes()`. It is stored when something
+refers to it, and collected, with its bytes, when nothing does
+([design](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/design.md), section 9.6). It holds up to `Blob.limit`, 1 MiB.
+
 **Indexes** (`src/indexes.js`, specified in [documents/indexes.md](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/indexes.md)):
 a class that extends `Index` and defines `keyOf(member)` is a B-tree of
 persistent objects. `index.add(product)` files a member under its key; a write
@@ -123,6 +130,18 @@ the encoding of values and records.
 ```console
 npm test -w @liquefy/deepwell
 ```
+
+## New in 0.2.3
+
+Nothing an application has must change. It takes Aquifer 0.2.2.
+
+- `Blob`, of `@liquefy/deepwell/blobs` (Node only): binary data as an object. Its record holds
+  its `type`, `size` and `hash`; its bytes are kept beside the record, in the database, so that
+  loading it, selecting it and collecting around it cost a few fields. `new Blob(bytes, { type })`,
+  `await Blob.fromFile(path, { type })`, `blob.bytes()`. For a thumbnail or a cover, up to
+  `Blob.limit` (1 MiB); an application's own blob classes extend it
+  ([design](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/design.md), section 9.6).
+- `well.content(object)`, and `giveContent(object, bytes)` of `src/well.js`: what `Blob` is made of.
 
 ## New in 0.2.2
 

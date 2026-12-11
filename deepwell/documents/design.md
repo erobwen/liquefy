@@ -573,6 +573,22 @@ What was there is kept, as a map from path to what a stat says: a directory, or 
 
 **Not done.** A sweep does not tell which fresh names have objects, and neither does a watch: a directory of a fresh name removed by hand is reported as removed, not as missing. A watch in `events` mode whose root is itself deleted and made again sees nothing more (on Windows the watch ends without an error); it is not watched for. The map a watch keeps holds every path it watches: for a very large tree, `consider` keeps it to what the application reads. The count of failed attempts is kept in memory, and starts again when the store is opened again. Moving a directory made by `inside()`, or one with such a directory inside it, is refused at use rather than made to work. An object owns directories only, not single files: a file is kept in a directory that is owned. A primary index holds its members strongly: a node taken out of the tree it is in, and left in a primary index, keeps its directory, until it is taken out of the index too; `whyAlive` finds it. An index that only orders nodes kept elsewhere is a secondary one ([indexes](indexes.md), section 9), which lets them go.
 
+## 9.6 Blobs
+
+Binary data that is too large to be a value in a field is a blob ([whitepaper](../../fountain/whitepaper.md) section 8.17): `Blob`, of `@liquefy/deepwell/blobs`, an object that stands for bytes that never change.
+
+**The record describes the bytes, and does not hold them.** A blob's fields are its `type`, its `size` and its `hash` (SHA-256, in hex). Its bytes are its content: Aquifer keeps them beside the record, under a key of their own (`tx.putContent`, Aquifer's invariant R7). Aquifer stores a record as one value, read whole by every read of it, Deepwell's as it makes the object and the collector's as it traces. So bytes in a field are read, and decoded, each time the collector passes, and are in memory while the object is. Beside the record they are read by `blob.bytes()` and by nothing else, and a blob costs a load, a selection and the collector a few fields, whatever its size.
+
+**Made like any object.** `new Blob(bytes, { type })`, or `await Blob.fromFile(path, { type })`, makes a local object, with a copy of the bytes; it is stored when a stored object refers to it, and its content is written in the transaction that writes its record (`giveContent`, `Well.flush`). A blob that nothing stores leaves nothing. An application's own blob classes extend `Blob`, with fields of their own, such as what the blob is of, and a `canRead`.
+
+**Reclaimed like any object.** The collector deletes the content in the transaction that deletes the record. Nothing is left to release, and there is no tombstone: this is what keeping the bytes in the database buys, against a file beside it (section 9.5), with its two crashes to mind.
+
+**Immutable.** The bytes are given when the blob is made, and there is no way to give others. `canWrite` says no to every user, and `canCreate` too: a client does not make one. Server code that writes a blob's `type`, `size` or `hash` makes them untrue; nothing stops it.
+
+**Small.** The bytes are in the database, in its file and in its backups, and each read brings all of them. `Blob.limit` is the most a blob holds, 1 MiB unless it is set otherwise. Larger content is kept in a directory that an object owns (section 9.5), and served by the application.
+
+**Not done.** Content in files above a size, behind the same class (whitepaper section 8.17: where the content is kept is an implementation matter). Blobs made from an upload by a client. Reading a part of a blob. A blob whose record was reclaimed while its object was held, and which is then referred to again, is stored anew without its bytes: `bytes()` gives null.
+
 # 10. Open questions
 
 | Question | Section |

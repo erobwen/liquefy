@@ -30,6 +30,8 @@
  *   db.tombstones(), db.tombstone(id),           in the transaction that deletes it; isDead(other)
  *   db.clearTombstone(id), db.clearTombstones()  says whether another goes too, or has gone
  *   db.tombstoneCount()                          how many tombstones are not yet cleared
+ *   tx.putContent(id, bytes), db.content(id)     bytes kept beside an object's record, which no
+ *                                                read of the record brings, and which go with it
  *   db.pathTo(id)                                what keeps an object alive: a path from ROOT
  *   db.collector.backlog()                       how much collector work is pending
  *   db.identity, db.backup(path)                 which database this is; a copy, which is
@@ -269,6 +271,17 @@ export class Database {
   }
 
   /**
+   * The content kept beside an object's record (`tx.putContent`), as a Uint8Array of its own, or
+   * undefined if the object has none, does not exist, or is being reclaimed. Nothing else reads
+   * it: not `get`, and not the collector, which reads every record it traces.
+   */
+  content(id) {
+    const bytes = this.store.get(keys.contentKey(id));
+    if (bytes === undefined || !this.store.has(keys.objectKey(id)) || this.isDead(id)) return undefined;
+    return new Uint8Array(bytes);
+  }
+
+  /**
    * Whether an object is dead: stored still, in a cohort that is being reclaimed, and so deleted
    * within a few steps (§10.3). `get` gives nothing for it already; the layer above, which is told
    * by `onReclaimed` only once it is deleted, asks this of what it holds in memory meanwhile.
@@ -459,6 +472,23 @@ export class ObjectTransaction {
     this.tx.put(keys.objectKey(id), record);
     this.records.set(id, record);
     this.referencesAfter.set(id, strongReferences(record));
+  }
+
+  /**
+   * Keeps bytes beside an object's record, under a key of their own: the record does not hold
+   * them, so reading it, as the layer above and the collector do, does not read them. They are
+   * deleted in the transaction that deletes the record. Given again, they replace what was kept.
+   */
+  putContent(id, bytes) {
+    if (!(bytes instanceof Uint8Array)) throw new Error("An object's content is a Uint8Array");
+    if (!this.exists(id)) throw new Error(`No object ${id} to give content`);
+    this.tx.put(keys.contentKey(id), bytes);
+  }
+
+  /** The content kept beside an object's record, or undefined. */
+  content(id) {
+    const bytes = this.exists(id) ? this.tx.get(keys.contentKey(id)) : undefined;
+    return bytes === undefined ? undefined : new Uint8Array(bytes);
   }
 
   set(id, field, value) {

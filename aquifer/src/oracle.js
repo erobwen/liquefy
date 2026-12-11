@@ -93,6 +93,10 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
   for (const key of store.keys("b/")) {
     if (objectIds.has(key.slice(2))) problems.push(`R6: tombstone for existing object ${key.slice(2)}`);
   }
+  // R7: content is kept only beside an object that exists.
+  for (const key of store.keys("a/")) {
+    if (!objectIds.has(key.slice(2))) problems.push(`R7: content for missing object ${key.slice(2)}`);
+  }
   // R3: the commit that last changed an object is kept only for objects that exist.
   const clock = store.get("meta/clock") ?? 0;
   for (const [key, commit] of store.range("v/")) {

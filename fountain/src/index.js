@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { Queries, Query } from "./queries.js";
 import { Synchronized, synchronized, Index, registerClasses, model, world } from "@liquefy/deepwell";
+import "@liquefy/deepwell/blobs"; // registers Deepwell.Blob, a class every client store has (http.js serves them)
 import { AuthenticationError, DEFAULT_SCRYPT, hashPassword, verifyPassword, hashPasswordAsync, verifyPasswordAsync, newToken, tokenHash, jwtVerifier } from "./credentials.js";
 import { ChangeSet, ALL, recordReads, touches, makeDelivery, applyDelivery, clientRecord } from "./observation.js";
 import { isPart, withParts, wholeSelection } from "./selections.js";
@@ -2381,6 +2382,20 @@ export class Fountain {
   mayRead(target, object) {
     const fixed = this.fixedReadRight(target, object);
     return fixed !== undefined ? fixed : object.canRead(viewOf(target).session.user) === true;
+  }
+
+  /**
+   * Whether a user may read an object, asked without a session: for a plain HTTP request, which
+   * comes with a sign-in and no session (`serveBlobs`). It is what `mayRead` says of a session of
+   * the user's, in the same order (user-model.md Z5), with a grant of any of the user's sessions
+   * counting. With no user, an object is read only if its own `canRead(null)` says so.
+   */
+  userMayRead(user, object) {
+    if (isPart(object) || isServerOnly(object) || object instanceof Session) return false;
+    if (this.isSuperUser(user)) return true;
+    if (user !== null && this.sessionsOf(user).some((session) => stateOf(session).grants.has(object))) return true;
+    if (typeof(object.canRead) === "function") return object.canRead(user) === true;
+    return user !== null;
   }
 
   /**

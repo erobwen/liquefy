@@ -327,7 +327,7 @@ A `Map` or a `Set` is supported as a value in the same way: frozen in effect, re
 
 **Binary data**
 
-A `Uint8Array` is a value, for small amounts of data such as an icon. Anything larger is a blob (section 8.17).
+A `Uint8Array` is a value, for small amounts of data such as an icon. Anything larger is a blob (section 8.17): an object, whose bytes are not in its record.
 
 **A plain object that is not frozen**
 
@@ -1575,7 +1575,7 @@ A session method that throws writes nothing, and its error is returned to the ca
 
 ## 8.17 Files and binary data
 
-*Status: open.*
+*Status: built for content kept in the object store, up to a megabyte: `Blob` of `@liquefy/deepwell/blobs` ([Deepwell's design](../deepwell/documents/design.md), section 9.6), served over HTTP by `serveBlobs` and found by `store.blobUrl` ([the client store](documents/client-store.md), section 7). Open: content in files beside the store, and uploads.*
 
 A document with images needs somewhere to keep them.
 
@@ -1863,7 +1863,8 @@ Found by reading the paper against the code, 2026-12-05, and checked again 2026-
 - **Live queries as server-local objects** (sections 5.5 and 5.6): a query is a volatile synchronized object that its client subscribes to and pages by writing its range ([queries](documents/queries.md)).
 - **The client's own subscriptions and loading as synchronized state of its session** (section 4.1): they are state of the client store.
 - **Unloading by hold count** (sections 2.6 and 3.7): an object that nothing holds stays in memory until JavaScript's own collector takes it.
-- **Limits, undo, shared publications, blobs, several servers** (sections 8.11 to 8.13, 8.17 and 8.7), and the throttling of presence (section 3.11).
+- **Limits, undo, shared publications, several servers** (sections 8.11 to 8.13 and 8.7), and the throttling of presence (section 3.11).
+- **Of blobs** (section 8.17): content kept in files beside the store, and uploads. A blob is made on the server, and its content is in the object store.
 - **A visualizer for Fountain** (above): Aquifer's exists; it shows nothing of Deepwell or Fountain.
 
 ## What is built and described elsewhere

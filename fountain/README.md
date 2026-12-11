@@ -155,6 +155,20 @@ node tools/simulate.js --seeds 1-500            # a sweep
 node tools/simulate.js --seeds 282 --kind memory   # one run again
 ```
 
+## New in 0.2.3
+
+Nothing an application has must change. It takes Deepwell 0.2.3.
+
+- Blobs (Deepwell's `Blob`): a client that selects one is sent its `type`, `size` and `hash`, and
+  not its bytes. `serveBlobs(fountain, { cookie })` of `@liquefy/fountain/http` serves the bytes
+  over HTTP, to a user who may read the blob (`canRead`, as for any object), cached for good:
+  a blob never changes, and its URL names its content. `store.blobUrl(blob)` is that URL, for an
+  `<img>`; `await store.blobBytes(blob)` and `store.blobText(blob)` fetch it. An application's
+  blob classes extend `store.Blob` in the browser
+  ([the client store](https://github.com/erobwen/liquefy/blob/main/fountain/documents/client-store.md), section 7).
+- `fountain.userMayRead(user, object)`: what `mayRead` says of a session, asked of a user, for a
+  plain HTTP request.
+
 ## New in 0.2.2
 
 Nothing an application has must change.

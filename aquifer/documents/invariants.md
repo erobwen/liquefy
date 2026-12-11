@@ -81,6 +81,10 @@ Each invariant names who maintains it and how it is verified. "Oracle" means `ch
 *Maintained by:* `GcState.bury`, called by `deleteObject` and `deleteClusterWhole` before the record is deleted; `Database.clearTombstone`, `clearTombstones`. *Verified:* oracle (no tombstone for an object that exists); `upward.test.js` ("tombstones").
 *Why it matters:* the layer above releases what an object stood for outside the database, a directory or an entry in a secondary index, after the object is gone. Told only in memory (`onReclaimed`), it would lose track of it in a crash.
 
+**R7. Content is kept beside an object that exists, and goes with it.** `tx.putContent(id, bytes)` writes bytes under `a/<id>`, a key of their own: the record `o/<id>` does not hold them, so no read of the record, by the layer above or by the collector as it traces, reads them. `db.content(id)` reads them, and gives nothing for an object that is gone or dead. A key `a/<id>` exists only if `o/<id>` does: the transaction that deletes the record deletes it. Content holds no references, and changes nothing of what is reclaimed.
+*Maintained by:* `ObjectTransaction.putContent`; `GcState.deleteObject` and `deleteClusterWhole`. *Verified:* oracle (no content for a missing object); `upward.test.js` ("content").
+*Why it matters:* a blob's bytes are stored in the same transaction as the object that stands for them, are in the same backup, and are reclaimed with it, with no tombstone and no work afterwards; and a megabyte of them costs nothing where only the record is read.
+
 ## 3.2 The spanning tree
 
 **T1. Tree keys mirror tree parents.** `t/<p>/<c>` exists if and only if `g/c.treeParent = p`.

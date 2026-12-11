@@ -104,7 +104,32 @@ A transaction recovered across a reload is applied when its commit comes, as any
 
 ---
 
-# 7. Not done
+# 7. Blobs
+
+A blob (Deepwell's `Blob`: [design](../../deepwell/documents/design.md), section 9.6) is binary data that never changes, as an object. A client that selects one holds its `type`, its `size` and its `hash`. Its bytes are not sent with the selection: they are fetched over HTTP when something shows them.
+
+**On the server**, one line beside the session cookie:
+
+```javascript
+import { sessionCookie, serveBlobs } from "@liquefy/fountain/http";
+
+const cookie = sessionCookie(fountain);
+const blobs = serveBlobs(fountain, { cookie });
+const http = createServer((req, res) => {
+  if (cookie.handle(req, res) || blobs.handle(req, res)) return;
+  ...
+});
+```
+
+**In the browser**, `store.blobUrl(blob)` is the URL of a blob's bytes, or null while the blob has not arrived: `<img src>` takes it as it is. `await store.blobBytes(blob)` gives a `Uint8Array`, and `store.blobText(blob)` a string, or null if the server does not give them. An application's blob classes extend `store.Blob` here, as they extend `Blob` on the server.
+
+- **B1. The bytes are served to whoever may read the blob.** A request is signed in by the session cookie or a Bearer token, and the blob is served if `fountain.userMayRead(user, blob)`: the order of `mayRead` (user model, Z5), with `canRead(user)` of the blob's class deciding where it has one. A plain `Blob` has none, and is read by any user who is signed in. A blob that only some may read is of a class of the application's, which refers to what it is of: `canRead(user) { return this.book.canRead(user); }`. Without a sign-in the answer is 401, unless the blob's own `canRead(null)` gives it; to a user who may not read it, 403; for what is no blob, is collected, or has another hash, 404. With a local user (N6), a request without a sign-in is that user's.
+- **B2. A blob that has been fetched is not fetched again.** The URL is `<path>/<identity>/<hash>`, and the answer says `Cache-Control: private, max-age=31536000, immutable`, with the hash as its ETag. The hash is in the URL because an identity can come again, for another object, in a database restored from a backup: the URL of other bytes is another URL. A user who has fetched a blob keeps it in the browser's cache after the right to read it is taken away, as a client keeps anything it was sent.
+- **B3. The bytes are served as what the blob says they are.** `Content-Type` is the blob's `type`, with `X-Content-Type-Options: nosniff` and a `Content-Security-Policy` that lets a document served so run nothing. Blobs are made by the server, so their types are the application's choice.
+
+*Verified by:* `blobs.test.js`. *Not done:* uploads that make a blob; ranges; a worker client, which has no HTTP, reads a blob's fields only.
+
+# 8. Not done
 
 - **Of gated subscriptions:** a gated object that leaves a selection with local changes keeps none of them, and a draft is not kept by `saveState`.
 - **Reading a field of a stub** is not reported (data model S3).

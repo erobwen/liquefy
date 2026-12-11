@@ -21,6 +21,28 @@ import { DataModelError, ARRAY_CLASS, OBJECT_CLASS, escapeKey, unescapeKey, RECO
 import { RuleLoad, Selection, NotLoaded } from "./ruleLoad.js";
 import { createIndexes } from "./indexes.js";
 
+/**
+ * The content given to objects that are not stored yet: object → Uint8Array. An object is made
+ * before any store knows of it, so its content waits here, and is written beside its record by
+ * the transaction that stores it. What is never stored goes with its object.
+ */
+const pendingContent = new WeakMap();
+
+/**
+ * Gives a local object its content: bytes that are kept beside its record when it is stored,
+ * and read only by `well.content(object)`, never with the record (blobs.js).
+ */
+export function giveContent(object, bytes) {
+  if (!(bytes instanceof Uint8Array)) throw new DataModelError("An object's content is a Uint8Array.");
+  pendingContent.set(object, bytes);
+}
+
+/** The content of an object that no store has yet, as a Uint8Array of the caller's own, or null. */
+export function contentBeforeStored(object) {
+  const pending = pendingContent.get(object);
+  return pending === undefined ? null : new Uint8Array(pending);
+}
+
 /** How many identities without a record are remembered (Well.gone) before the memory starts over. */
 const GONE_KEPT = 100000;
 
@@ -248,6 +270,18 @@ export class Well {
     this.objects.set(id, new WeakRef(object));
     this.forget.register(object, id);
     this.stubs.delete(id);
+  }
+
+  /**
+   * The content of an object, as a Uint8Array of the caller's own, or null if it has none: what
+   * it was given before it was stored (`giveContent`), read from the store, where it is kept
+   * beside the record and not in it. Null too for an object whose record has been reclaimed.
+   */
+  content(object) {
+    const pending = pendingContent.get(object);
+    if (pending !== undefined) return new Uint8Array(pending);
+    if (!this.isStored(object)) return null;
+    return this.db.content(this.model.identityOf(object)) ?? null;
   }
 
   /*------------------------------------------------------------------
@@ -783,6 +817,11 @@ export class Well {
       const identityOf = (object) => this.model.identityOf(object) ?? newIds.get(object);
       for (const hook of storingHooks) hook(identityOf);
       for (const object of created) tx.replace(newIds.get(object), this.encode(object, identify, identityOf));
+      // Content is written beside the record of what has it, in the same transaction (blobs.js).
+      for (const object of created) {
+        const content = pendingContent.get(object);
+        if (content !== undefined) tx.putContent(newIds.get(object), content);
+      }
       for (const object of storedChanged) {
         if (!this.isStored(object)) continue;
         const id = this.model.identityOf(object);
@@ -798,7 +837,10 @@ export class Well {
       throw error;
     }
     this.lastCommit = commit.commit;
-    for (const object of created) this.adoptAs(object, newIds.get(object));
+    for (const object of created) {
+      this.adoptAs(object, newIds.get(object));
+      pendingContent.delete(object); // stored: read from the store from now on
+    }
     for (const [reference, id] of naming) {
       if (reference.knownId === undefined) reference.knownId = id;
       reference.resolve ??= this.resolve;

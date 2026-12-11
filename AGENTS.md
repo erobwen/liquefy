@@ -65,6 +65,7 @@ node --watch server.js
 | What a field may hold, classes, migrations | [the data model](deepwell/documents/data-model.md) |
 | Indexes | [indexes](deepwell/documents/indexes.md) |
 | Files and directories owned by objects | [Deepwell's design](deepwell/documents/design.md), section 9.5 |
+| Thumbnails, covers and other small binary data: blobs | [Deepwell's design](deepwell/documents/design.md), section 9.6, and [the client store](fountain/documents/client-store.md), section 7 |
 | Users, sessions, `canRead`, `canWrite`, `canCreate` | [the user model](fountain/documents/user-model.md) |
 | Selectors and subscriptions | [selections](fountain/documents/selections.md) |
 | The client store: `meta`, saving, errors, reconnecting | [the client store](fountain/documents/client-store.md) |
@@ -84,9 +85,10 @@ node --watch server.js
 import { LmdbStore } from "@liquefy/aquifer/lmdb";
 import { open, registerClasses, Synchronized, synchronized, Index } from "@liquefy/deepwell";
 import { fileRoot } from "@liquefy/deepwell/files";
+import { Blob } from "@liquefy/deepwell/blobs";
 import { createFountain, Session, Job, runProcess, RemoteError } from "@liquefy/fountain";
 import { serveWebSockets } from "@liquefy/fountain/websocket";
-import { sessionCookie, authenticate } from "@liquefy/fountain/http";
+import { sessionCookie, authenticate, serveBlobs } from "@liquefy/fountain/http";
 
 // Browser
 import { createClientStore } from "@liquefy/fountain/client";
@@ -114,7 +116,8 @@ The full list, with the reasons, is in section 4 of [the guide](documents/full-s
 - **Read an object's fields in a view without the loading wrapper.** Any object may not have
   arrived yet.
 - **Put a large array or large binary data in a field.** A long collection is an index, paged
-  with a query.
+  with a query. A thumbnail or a cover is a `Blob`, shown by `store.blobUrl(blob)`; what is over
+  a megabyte is a file in an owned directory.
 - **Keep view state in synchronized fields**, or shared state outside them. View state goes in
   `meta(object)` or the component.
 - **Loop over thousands of objects on the server** in one go. Do it in batches, in jobs.

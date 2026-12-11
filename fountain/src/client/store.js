@@ -157,8 +157,9 @@ export function createClientStore(options) {
 }
 
 export class ClientStore {
-  constructor({ code = null, client = randomId(), token = null, recover = null, onReload = null, world = null } = {}) {
+  constructor({ code = null, client = randomId(), token = null, recover = null, onReload = null, world = null, blobs = "/fountain/blob" } = {}) {
     this.code = code;
+    this.blobs = blobs; // where the server serves the bytes of blobs (`serveBlobs` of @liquefy/fountain/http)
     this.client = recover !== null ? recover.client : client;
     this.token = recover !== null ? recover.token : token;
     this.onReload = onReload; // called with the store when the server says to reload (code-versions.md)
@@ -199,6 +200,13 @@ export class ClientStore {
     class Query extends this.model.Synchronized {}
     this.model.registerClass(Query, { name: "Fountain.Query" });
     this.Query = Query;
+    // A blob (Deepwell's blobs.js), as a client sees it: its type, its size and its hash. Its
+    // bytes are not sent: `blobUrl` says where they are. An application's blob classes extend it.
+    class Blob extends this.model.Synchronized {
+      canWrite() { return false; }
+    }
+    this.model.registerClass(Blob, { name: "Deepwell.Blob" });
+    this.Blob = Blob;
     this.User = User;
     this.SessionClass = ClientSession;
     this.Connection = ClientConnection;
@@ -366,6 +374,37 @@ export class ClientStore {
 
   registerClasses(classes) {
     this.model.registerClasses(classes);
+  }
+
+  /**
+   * The URL of a blob's bytes, or null while the blob has not arrived: for an `<img src>`, a
+   * link, or a `fetch`. It names the blob and its content, which never changes, so a browser
+   * keeps what it has fetched, and does not ask again. The server answers it with `serveBlobs`,
+   * by the sign-in of the session cookie.
+   */
+  blobUrl(blob) {
+    if (!(blob instanceof this.Blob) || this.isStub(blob)) return null;
+    const id = this.model.identityOf(blob);
+    return id === undefined || typeof(blob.hash) !== "string" ? null : this.blobs + "/" + id + "/" + blob.hash;
+  }
+
+  /**
+   * A blob's bytes, fetched from the server: a promise of a Uint8Array, or of null if the blob
+   * has not arrived or the server does not give it. Where a URL will not do. It is signed in by
+   * the session cookie, and by the store's token if it keeps one.
+   */
+  async blobBytes(blob) {
+    const url = this.blobUrl(blob);
+    if (url === null) return null;
+    const headers = typeof(this.token) === "string" && this.token !== "" ? { Authorization: "Bearer " + this.token } : {};
+    const response = await fetch(url, { credentials: "same-origin", headers });
+    return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
+  }
+
+  /** A blob's bytes as text, read as UTF-8: a promise of a string, or of null (see `blobBytes`). */
+  async blobText(blob) {
+    const bytes = await this.blobBytes(blob);
+    return bytes === null ? null : new TextDecoder().decode(bytes);
   }
 
   /** The classes this client has, for `hello`: every registered class, but its session's and its connection's. */

@@ -128,7 +128,7 @@ fountain.registerSelector("picture", { Picture: (picture, selection) => selectio
 
 - A selector is a pure rule. It reads and selects. It does not write, start work, or touch a file: the server runs it again whenever what it read changes.
 - Keep arrays short: an array is stored and sent as one record. A long collection is an index, or a tree of objects.
-- Large binary data is not a field. *Not built yet: blobs, fetched over HTTP ([whitepaper](../fountain/whitepaper.md) section 8.17). A thumbnail of a few kilobytes can be a `Uint8Array` in an object of its own.*
+- Large binary data is not a field. A thumbnail or a cover, up to a megabyte, is a blob: `new Blob(bytes, { type })` of `@liquefy/deepwell/blobs`, an object that a field refers to. A client is sent its type, size and hash, and shows its bytes by `store.blobUrl(blob)`, which the server answers with `serveBlobs`, once for each browser ([the client store](../fountain/documents/client-store.md), section 7). A blob that not everyone may read is of a class of yours, with a `canRead`. What is larger is a file in a directory an object owns, served by a route of yours.
 
 **A large selection arrives gradually** ([whitepaper](../fountain/whitepaper.md) section 8.18). The server computes it a few hundred objects at a time, and when more than a hundred objects join at once, it sends their records fifty at a time and announces the rest, which the client holds, not yet loaded, until they come. The loading wrapper (2.3) shows them as they arrive. It still costs memory on both sides: a collection a user pages through, of thousands, is a live query ([queries](../fountain/documents/queries.md)), of which a client holds the page it shows.
 

@@ -663,3 +663,62 @@ describe("what keeps an object alive (pathTo)", function () {
     assert.equal(path[path.length - 1].id, kept);
   });
 });
+
+describe("content", function () {
+
+  it("keeps bytes beside a record, which a read of the record does not bring", function () {
+    const { db } = setup();
+    const bytes = new Uint8Array([1, 2, 3, 250]);
+    let cover;
+    db.transaction((tx) => {
+      cover = tx.create({ type: "image/jpeg" });
+      tx.putContent(cover, bytes);
+      tx.set(ROOT, "cover", ref(cover));
+      assert.deepEqual([...tx.content(cover)], [1, 2, 3, 250], "read in the transaction that wrote it");
+    });
+    assert.deepEqual(db.get(cover), { type: "image/jpeg" });
+    assert.deepEqual([...db.content(cover)], [1, 2, 3, 250]);
+    assert.equal(db.content(ROOT), undefined, "an object without content");
+    assert.equal(db.content("n999"), undefined, "no such object");
+    // What is read is the caller's own: changing it changes nothing stored.
+    db.content(cover)[0] = 9;
+    assert.equal(db.content(cover)[0], 1);
+    assertIntegrity(db);
+  });
+
+  it("refuses content that is not bytes, or of an object that does not exist", function () {
+    const { db } = setup();
+    assert.throws(() => db.transaction((tx) => tx.putContent(ROOT, "text")), /Uint8Array/);
+    assert.throws(() => db.transaction((tx) => tx.putContent("n999", new Uint8Array(1))), /No object/);
+  });
+
+  it("deletes the content in the step that reclaims its object", function () {
+    for (const regionCap of [undefined, 4]) {
+      const store = new MemoryStore();
+      const db = new Database({ store, options: regionCap === undefined ? {} : { regionCap } });
+      const covers = [];
+      db.transaction((tx) => {
+        const shelf = tx.create({});
+        for (let i = 0; i < 20; i++) {
+          const cover = tx.create({ number: i });
+          tx.putContent(cover, new Uint8Array(100).fill(i));
+          tx.set(shelf, "cover" + i, ref(cover));
+          covers.push(cover);
+        }
+        tx.set(ROOT, "shelf", ref(shelf));
+      });
+      assert.equal(store.keys("a/").length, 20);
+      db.transaction((tx) => tx.delete(ROOT, "shelf"));
+      collectAll(db);
+      assert.equal(db.get(covers[0]), undefined);
+      assert.deepEqual(store.keys("a/"), [], "no content is left of what was reclaimed");
+      assertIntegrity(db);
+    }
+  });
+
+  it("is reported by the oracle when it is left without its object", function () {
+    const { db } = setup();
+    db.store.transaction((tx) => tx.put("a/n999", new Uint8Array(1)));
+    assert.ok(checkIntegrity(db.store).some((problem) => problem.startsWith("R7")));
+  });
+});

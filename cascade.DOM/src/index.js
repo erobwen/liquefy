@@ -12,6 +12,7 @@ export { FlipAnimationContainer, animationContainer, flipAnimationContainer } fr
 export { DOMPlacingContainer } from "./DOMPlacingContainer.js";
 export { OverflowContainer, overflowContainer, DOMElementSlot, elementSlot } from "./OverflowContainer.js";
 export { DOMElementComponent, taggedElement } from "./DOMElementComponent.js";
+export { Kept, kept } from "./Kept.js";
 export { DOMTextComponent, text } from "./DOMTextComponent.js";
 export { applyStyle, defaultToPx } from "./applyStyle.js";
 export { textWidth, fitTextWithinWidth } from "./fontMetrics.js";

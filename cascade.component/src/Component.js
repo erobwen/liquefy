@@ -40,6 +40,19 @@ function getRenderParent() {
   return renderStack.length > 0 ? renderStack[renderStack.length - 1] : null;
 }
 
+// `action` run as `component`'s render - what it renders placed by it - for
+// a component that renders part of itself in a repeater of its own, outside
+// its render() (cascade.dom's Kept: what it keeps, in a pipeline it holds
+// while hidden), where it isn't on the render stack by itself.
+export function renderingAs(component, action) {
+  renderStack.push(component);
+  try {
+    return action();
+  } finally {
+    renderStack.pop();
+  }
+}
+
 // repeat(), for one of a component's own repeaters (its build, its render),
 // whose first run happens right here: if that run throws, the repeater
 // repeat() made before running it is retracted, not left behind -

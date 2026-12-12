@@ -37,6 +37,8 @@ export const {
   declareState,
   declareGiven,
   retractRepeater,
+  holdRepeater,
+  releaseRepeater,
   refreshIfNeeded,
   state,
 } = world;

@@ -166,6 +166,8 @@ function createWorld(configuration) {
     declareState,
     declareGiven,
     retractRepeater,
+    holdRepeater,
+    releaseRepeater,
     refreshIfNeeded,
 
     // Metadata
@@ -2024,6 +2026,12 @@ function createWorld(configuration) {
       sortedQueue: [],
       parkedRepeaters: [],
       wavefront: null,
+
+      // Held (holdRepeater()): none of this pipeline's work is done - what
+      // is invalidated or flagged waits in `heldRepeaters`, subscribed and
+      // keeping its writings, until releaseRepeater() puts it back, in order.
+      held: false,
+      heldRepeaters: [],
 
       // This chainHead's own membership in state.workQueue[time] - which
       // of its two lists (if either) it's currently sitting in, plus the
@@ -5843,6 +5851,10 @@ function createWorld(configuration) {
   function scheduleWork(repeater) {
     const chainHead = repeater.chainHead;
     if (repeater.options.pulledBy && scheduleThroughPuller(repeater)) return;
+    if (chainHead.held) {
+      holdWork(chainHead, repeater);
+      return;
+    }
     if (repeater.parentRepeater === null) {
       if (repeater.inATimeBucket) return;
       repeater.inATimeBucket = true;
@@ -5869,6 +5881,84 @@ function createWorld(configuration) {
       chainHead.parkedRepeaters.push(repeater);
     } else {
       sortedQueueInsert(chainHead.sortedQueue, repeater);
+    }
+  }
+
+  // Holding a pipeline - a root repeater and everything run within it (a
+  // page kept built while another is shown, say): holdRepeater(root) and
+  // none of its work is done; what is invalidated or flagged meanwhile
+  // waits, still subscribed to what it read and keeping what it wrote, so
+  // nothing has to run again just to be followed again. releaseRepeater(root)
+  // puts what waits back in the pipeline - in order, as it was queued - and
+  // runs it, at once: only what changed while it was held. Unlike retraction
+  // (retractRepeater()), nothing is taken back, and nothing that didn't
+  // change runs.
+  function holdRepeater(root) {
+    // Held; what was queued already waits with what comes
+    const chainHead = root.chainHead;
+    if (chainHead.held) return;
+    chainHead.held = true;
+    if (chainHead === state.activePipeline || chainHead.queueMembership === null) return;
+    unlinkFromLevelList(chainHead, chainHead.time, chainHead.queueMembership);
+    chainHead.queueMembership = null;
+    // (Everything it had: off the queues, and waiting)
+    const queued = [...chainHead.sortedQueue, ...chainHead.parkedRepeaters];
+    chainHead.sortedQueue = [];
+    chainHead.parkedRepeaters = [];
+    if (chainHead.rootRepeater.inATimeBucket) {
+      chainHead.rootRepeater.inATimeBucket = false;
+      queued.unshift(chainHead.rootRepeater);
+    }
+    for (const repeater of queued) {
+      repeater.inSortedQueue = false;
+      holdWork(chainHead, repeater);
+    }
+  }
+
+  function holdWork(chainHead, repeater) {
+    if (repeater.waitingWhileHeld) return;
+    repeater.waitingWhileHeld = true;
+    chainHead.heldRepeaters.push(repeater);
+  }
+
+  // Released, its work is done right here - before whoever released it goes
+  // on (a kept page is brought up to date before it's put back in the
+  // document), even from within another pipeline's work. Within a
+  // transaction, at its end, as any other work.
+  function releaseRepeater(root) {
+    // Released; what waits scheduled again, as anything invalidated is
+    const chainHead = root.chainHead;
+    if (!chainHead.held) return;
+    chainHead.held = false;
+    const waiting = chainHead.heldRepeaters;
+    chainHead.heldRepeaters = [];
+    for (const repeater of waiting) {
+      repeater.waitingWhileHeld = false;
+      if (!repeater.retracted && repeater.workStatus !== null) scheduleWork(repeater);
+    }
+    // Run now, unless within a transaction
+    if (state.postponeInvalidation > 0) return;
+    if (state.refreshingAllDirtyRepeaters) drainNow(chainHead);
+    else refreshAllDirtyRepeaters();
+  }
+
+  // One pipeline's work done now, from within another's (whose drain goes on
+  // afterwards, as it was): taken out of the queue, drained, and - if
+  // anything is left for a later wave - queued again
+  function drainNow(chainHead) {
+    if (chainHead === state.activePipeline) return;
+    const outer = state.activePipeline;
+    if (chainHead.queueMembership !== null) {
+      unlinkFromLevelList(chainHead, chainHead.time, chainHead.queueMembership);
+      chainHead.queueMembership = null;
+    }
+    state.activePipeline = chainHead;
+    try {
+      drainActivePipeline();
+    } finally {
+      // (Handed back unfinished - a wave retreated past it: queued again, as drainActivePipeline() would have)
+      if (state.activePipeline === chainHead) state.activePipeline = null;
+      state.activePipeline = outer;
     }
   }
 

@@ -291,6 +291,11 @@ export class RuleLoad {
     for (const application of growth.retryRules.splice(0)) {
       if (application.needs === null || !arrived(application.needs)) continue;
       application.retry(this);
+      // Stopped again, at another object not in memory: nothing in a later slice reads it, and the
+      // selection, once grown, is extended, which does not look again at what it holds. A whole
+      // walk reads it, and applies the rule again (found by Webarch Studio: a rule that read two
+      // objects collected meanwhile waited for the second for good, and its selection stayed short).
+      if (application.needs !== null) this.full = true;
       for (const item of application.selects) follow(application.object, item);
     }
 

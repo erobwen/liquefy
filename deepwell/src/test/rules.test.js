@@ -543,6 +543,26 @@ describe("rule loads that grow gradually (design section 3.7)", function () {
     assert.ok(held.every((node) => well.holdsOf(node) === 0));
   });
 
+  it("apply a rule again that, applied again, stops at another object not in memory", function () {
+    // The rule reads into the node's note, then into its right child: neither is in memory. The
+    // first slice stops it at the note; read, the rule is applied again and stops at the child.
+    // Found by Webarch Studio, where such a rule waited for good and the selection stayed short.
+    const well = reopen(withTree(3)); // none in memory
+    const rules = {
+      RuleNode: (node, selection) => {
+        void node.note?.text;
+        void node.right?.key;
+        selection.add(node.left);
+      },
+    };
+    const start = well.root.tree;
+    const handle = load(start, rules, { gradual: { batch: 100 } });
+    growAll(well);
+    assert.equal(handle.selected, true);
+    assert.deepEqual(keys(handle.selection), [0, 1, 3], "the root and its left children, as the rule gives");
+    handle.release();
+  });
+
   it("let what is reclaimed while they grow stay out", function () {
     const well = openWell();
     transaction(() => {

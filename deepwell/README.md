@@ -142,6 +142,10 @@ Nothing an application has must change. It takes Aquifer 0.2.2.
   `Blob.limit` (1 MiB); an application's own blob classes extend it
   ([design](https://github.com/erobwen/liquefy/blob/main/deepwell/documents/design.md), section 9.6).
 - `well.content(object)`, and `giveContent(object, bytes)` of `src/well.js`: what `Blob` is made of.
+- Fixed: a selection rule applied again in a growing load, that stopped at a second object not
+  yet in memory, waited for it for good, and its selection stayed short (writes to what it left
+  out were refused as missing). The load now walks the whole selection again once that object
+  has arrived.
 
 ## New in 0.2.2
 

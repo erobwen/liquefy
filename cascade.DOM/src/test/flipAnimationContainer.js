@@ -389,6 +389,34 @@ describe("FlipAnimationContainer (placement, no animation yet)", function () {
     assert.deepEqual(items(), ["coffee"], "and back out");
   });
 
+  it("animation switched off and on, what it places still follows its properties", function () {
+    // The explorer's grid: cells rendered by themselves while animation was
+    // off, then placed by the container again. Their properties are written
+    // as the app is rebuilt - the container, its creator's build, mid-way
+    // through being rebuilt too - and each must still be rebuilt with them.
+    const model = observable({ animate: true, size: false });
+    class Cell extends Component {
+      setProperties({ name, size }) {
+        this.name = name;
+        this.size = size;
+      }
+      build() {
+        return div(p(text(this.name)), this.size ? p(text("952 B")) : null);
+      }
+    }
+    class App extends Component {
+      build() {
+        const cells = ["a", "b"].map((name) => new Cell({ key: name, name, size: model.size }));
+        return model.animate ? flipAnimationContainer({ key: "animated" }, cells) : div({ key: "still" }, cells);
+      }
+    }
+    new App().renderOnto(new DOMElementTarget(container));
+    model.animate = false;
+    model.animate = true;
+    model.size = true;
+    assert.equal(container.textContent, "a952 Bb952 B");
+  });
+
   it("shown again, what it placed reads its properties - its creator invalidated while it was hidden", function () {
     // What it was given when shown: a portal source's portal, say -
     // undefined while its creator's writings are retracted.

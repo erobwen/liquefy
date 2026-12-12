@@ -21,7 +21,7 @@ export function getCreator() {
 // What Component itself keeps in `untracked` (and callback() in its
 // creator's) - not to be used by a subclass's initialUntracked().
 const reservedUntracked = new Set([
-  "repeater", "buildRepeater", "pullingComponent", "renderTarget", "renderContext", "renderParent",
+  "repeater", "buildRepeater", "pullingRepeater", "renderTarget", "renderContext", "renderParent",
   "ownContext", "childContext", "renderTimeless", "callbacks", "callbackBuild", "hydratedInBuild", "hydrated",
 ]);
 
@@ -449,7 +449,17 @@ export class Component {
   // dependency.
   buildOneStep() {
     const u = this.untracked;
-    u.pullingComponent = getRenderParent();
+    // Who pulls it, and its repeater as it is now - the puller is rendering
+    // (on top of the render stack), so its repeater is there. Kept, not read
+    // back through the component when an invalidation comes: that may be in
+    // the middle of the puller's own creator rebuilding, when the puller
+    // reads as its throwaway twin (its `untracked` a fresh bag, no
+    // repeater) - and this build then fell back to its own render repeater,
+    // retracted since it was last rendered by itself, and the invalidation
+    // was dropped: never rebuilt again (cells placed by a
+    // FlipAnimationContainer again after animation was switched off and on).
+    const puller = getRenderParent();
+    u.pullingRepeater = puller ? puller.untracked.repeater : null;
     // First time only: a repeat() call's first pass runs synchronously,
     // right here, which is what this method's caller needs - it uses the
     // result immediately. Its properties first, as for every later build
@@ -507,7 +517,7 @@ export class Component {
         // then in a FlipAnimationContainer again when animation is switched
         // back on) still has one, retracted, which would leave every
         // rebuild pending for good.
-        pulledBy: () => (u.pullingComponent && u.pullingComponent.untracked.repeater) || u.repeater,
+        pulledBy: () => u.pullingRepeater || u.repeater,
         // Pattern matching (ported from flow.core's getShapeAnalysis()):
         // what a rebuild constructs without a key is matched to what the
         // previous build constructed in the same place - the same class

@@ -1,6 +1,6 @@
 {
   "name": "@liquefy/reactive",
-  "version": "4.1.2",
+  "version": "4.2.0",
   "description": "Temporal signals: reactive programming with ES6 proxies, where readers and writers of the same data are ordered in time. The reactive core of Liquefy, under Cascade, Deepwell and Fountain - and usable on its own.",
   "keywords": [
     "reactive",

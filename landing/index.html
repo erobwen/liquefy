@@ -454,7 +454,7 @@ well.root.library.albums.splice(0, 1);</code></pre>
             it costs its regions, not its objects. Cycles across regions are collected too.</li>
         </ul>
         <p class="aside">
-          <strong>A first, as far as we know.</strong> Collectors for persistent object stores were built for the
+          <strong>A world's first, as far as we know.</strong> Collectors for persistent object stores were built for the
           object databases of the 1990s, but they partitioned the store and needed a global marking pass to collect
           garbage cycles that span partitions. Keeping reachability as a spanning tree, updated with each change,
           was shown for a heap in memory in 2025, as Arborescent GC. Aquifer brings it to disk, with regions as the

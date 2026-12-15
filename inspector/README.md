@@ -1,8 +1,8 @@
 # Inspector
 
-*Steps 1 to 5 of [the plan](../documents/plan-inspector.md): the explorer; the explorer and the
+*Steps 1 to 6 of [the plan](../documents/plan-inspector.md): the explorer; the explorer and the
 editor as components for applications; the system page and the class inspector; the users
-page; and validation without freezing. Not published yet.*
+page; validation; and the full validation, in maintenance. Not published yet.*
 
 The inspector of a Liquefy stack: browse and edit the shared objects of a running application,
 from the persistent root, in the application's own page. It is an ordinary Fountain client. It
@@ -36,6 +36,7 @@ systemPage(store)                                 // the system, as the server's
 classInspector(store)                             // the server's classes, as a tree
 usersPage(store)                                  // the users, for who may create them
 validationPage(store)                             // every layer checked against itself
+maintenanceNotice(store)                          // over the page while the server is in maintenance
 ```
 
 The inspection is the inspector's state for a store, one for each store. It follows the
@@ -181,8 +182,17 @@ and nothing is changed but what the collector would have done anyway.
 
 **Validate** checks the server as it is now. **Settle first, then validate** brings the collector
 to idle before the checks, which adds the check for **leaks**: objects stored and not reached. It
-holds up the server while the collector works, so it is for a quiet server. The full validation,
-with the server frozen, is step 6 of the plan.
+holds up the server while the collector works, so it is for a quiet server.
+
+**Full validation…** asks first, and then runs the same in **maintenance** (Fountain's
+[maintenance.md](../fountain/documents/maintenance.md)): every other client is told, and what it
+sends is held until it is done; jobs running are given ten seconds, then stopped and queued
+again; background work stops, and the validation drives the collector. Only the session that
+started it is heard meanwhile: its page shows the phase, and **stop** ends it at its next phase.
+It leaves maintenance when it is done, fails or is stopped. An application shows
+`maintenanceNotice(store)` anywhere in its page: a notice over everything, which cannot be
+closed, with what the server is doing and how far it has come, on every page but the one that
+started it.
 
 The server makes a report, a volatile object, and returns it at once. The validation runs after
 the method has returned, writes its phase into the report, and then its findings by layer, each
@@ -215,6 +225,8 @@ not inspect.
 | `mayValidate()` | whether this session may validate the server: what `mayInspect()` says |
 | `inspectValidate({ settle })` | the report of a validation started now, or of the one running |
 | `inspectLastValidation()` | the report of the last validation, or null |
+| `inspectValidate({ full: true, grace })` | the same, in maintenance; `grace` the milliseconds jobs are given (10000, at most 60000) |
+| `inspectStopValidation()` | stops the validation that runs, at its next phase; gives its report |
 
 The user methods ask `mayManageUsers()` rather than `mayInspect()`. `inspectWhyAlive`,
 `inspectRecord` and the user methods take an identity, not a reference: a reference to an
@@ -240,13 +252,16 @@ rendered, the system page's measures and tools and the class inspector's drawing
 `users.test.js` covers paging through the users, disabling, enabling, setting a password and
 removing, who may, and, rendered, adding, disabling, editing the fields of and removing users.
 `validation.test.js` covers a validation into a report, settling first with no leaks, the one
-running given again, a planted fault found, who may, and, rendered, validating, a finding shown
-by layer, and an identity in it looked up.
+running given again, a planted fault found, who may, the full validation in maintenance (another
+client sees it, its write is held and taken up after, a running job is queued again and runs
+again), stopping it, and, rendered, validating, a finding shown by layer, an identity in it
+looked up, asking before a full validation, and the notice on every page but the one that
+started it.
 
 ## Not done yet
 
 - Making an object of a class (only parts: `{ }` and `[ ]`), calling methods, the console, the
-  graph view of objects, the full validation with the server frozen, and standing alone.
+  graph view of objects, and standing alone.
 - Of validation: a choice on the page to read every blob's bytes (`bytes: true` of
   `fountain.validate`).
 - A live list of users, which needs an index of users that clients may read, in Fountain.

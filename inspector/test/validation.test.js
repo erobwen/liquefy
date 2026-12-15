@@ -1,7 +1,16 @@
 import assert from "assert";
 import { inspectionOf, isLoaded } from "../src/inspection.js";
 import { INSPECT } from "../src/names.js";
+import { Job } from "@liquefy/fountain";
 import { until, startServer, client } from "./support/server.js";
+
+/** Jobs that run until they are told to stop: a full validation waits for them, then queues them again. */
+function holdingJobs(server) {
+  const runs = { hold: 0 };
+  server.fountain.startJobs({ handlers: { hold: (job, { signal }) => { runs.hold++; return new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })); } } });
+  const job = server.well.atomic(() => server.fountain.enqueue(new Job("hold")));
+  return { job, runs };
+}
 
 /** Takes the tokens out of the index by expiry, and not out of the one by hash: rule A4. */
 function forgetTokens(server) {
@@ -68,6 +77,57 @@ describe("validation's server side", function () {
     assert.equal(first, again);
   });
 
+  it("validates in maintenance: other clients see it and wait, and are taken up after", async function () {
+    const { job, runs } = holdingJobs(server);
+    await until(() => job.state === "running", "the job to run");
+    const admin = await signIn("admin");
+    const ann = await signIn("ann");
+    const board = ann.session.home;
+    const subscription = ann.subscribe(board, "board");
+    await until(() => isLoaded(ann, board) && board.cards.every((card) => isLoaded(ann, card)), "ann's board");
+    const card = server.well.root.board.cards[0];
+
+    const report = await admin.session.inspectValidate(Object.freeze({ full: true, grace: 400 }));
+    const held = admin.subscribe(report, INSPECT);
+    await until(() => ann.maintenance !== null, "ann to see the maintenance");
+    assert.equal(ann.maintenance.reason, "validating");
+    assert.equal(ann.maintenance.by, "the super user");
+    assert.equal(ann.maintenance.mine, false);
+    assert.equal(admin.maintenance.mine, true);
+    ann.world.transaction(() => { board.cards[0].text = "written while it validated"; });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(card.text, "one", "held");
+    assert.equal(await admin.session.mayValidate(), true, "the admin is heard");
+
+    await until(() => isLoaded(admin, report) && report.state === "done", "the validation to finish");
+    assert.equal(report.full, true);
+    assert.equal(report.settled, true);
+    assert.equal(report.stopped, false);
+    assert.equal(report.ok, true, JSON.stringify(report.findings));
+    await until(() => card.text === "written while it validated", "ann's write to be taken up");
+    await until(() => ann.maintenance === null, "the maintenance to end for ann");
+    await until(() => runs.hold === 2, "the job, queued again, to run again");
+    server.fountain.cancelJob(job);
+    held.release();
+    subscription.release();
+  });
+
+  it("is stopped by whoever started it, and leaves maintenance", async function () {
+    const { job } = holdingJobs(server);
+    await until(() => job.state === "running", "the job to run");
+    const admin = await signIn("admin");
+    const report = await admin.session.inspectValidate(Object.freeze({ full: true, grace: 300 }));
+    const held = admin.subscribe(report, INSPECT);
+    await until(() => server.fountain.maintenance !== null, "maintenance");
+    await admin.session.inspectStopValidation();
+    await until(() => isLoaded(admin, report) && report.state === "done", "it to stop");
+    assert.equal(report.stopped, true);
+    assert.equal(report.ok, false);
+    assert.equal(server.fountain.maintenance, null);
+    server.fountain.cancelJob(job);
+    held.release();
+  });
+
   it("finds what is wrong, and is only for whoever may inspect", async function () {
     const store = await signIn("admin");
     forgetTokens(server); // tokens the expiry no longer knows of: A4
@@ -82,6 +142,7 @@ describe("validation's server side", function () {
     assert.equal(await ben.session.mayValidate(), false);
     await assert.rejects(() => ben.session.inspectValidate(Object.freeze({})), /may not validate/);
     await assert.rejects(() => ben.session.inspectLastValidation(), /may not validate/);
+    await assert.rejects(() => ben.session.inspectStopValidation(), /may not validate/);
   });
 });
 
@@ -157,5 +218,94 @@ describe("the validation page", function () {
     click(link);
     await until(() => element.querySelector("pre") !== null && !element.querySelector("pre").textContent.includes("asking"), "the lookup");
     assert.ok(element.querySelector("pre").textContent.includes("Fountain.Token") || element.querySelector("pre").textContent.includes("$class"), element.querySelector("pre").textContent);
+  });
+});
+
+describe("the full validation on the page, and the notice on every other", function () {
+  this.timeout(20000);
+  let server;
+  const signedIn = [];
+  let cascade;
+  let components;
+
+  before(async function () {
+    const { JSDOM } = await import("jsdom");
+    const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "http://127.0.0.1/" });
+    global.window = dom.window;
+    global.document = dom.window.document;
+    cascade = {
+      ...(await import("@liquefy/cascade.component")),
+      ...(await import("@liquefy/cascade.dom")),
+      ...(await import("@liquefy/cascade.ui")),
+    };
+    components = await import("../src/index.js");
+  });
+
+  beforeEach(async function () {
+    server = await startServer();
+  });
+
+  afterEach(async function () {
+    for (const { transport, store } of signedIn.splice(0)) {
+      transport.close();
+      store.close();
+    }
+    server.fountain.leaveMaintenance();
+    await server.close();
+  });
+
+  function render(show) {
+    const { Component, RenderContext, CompoundServiceLocator, DOMElementTarget, DOMServiceLocator, basicTheme } = cascade;
+    class Page extends Component {
+      build() {
+        return show();
+      }
+    }
+    const element = document.createElement("div");
+    document.body.appendChild(element);
+    const services = new CompoundServiceLocator(new DOMServiceLocator(), basicTheme);
+    new Page().establish().renderOnto(DOMElementTarget.forElement(element), new RenderContext({ serviceLocator: services }));
+    return element;
+  }
+
+  const click = (target) => target.dispatchEvent(new window.Event("click", { bubbles: true }));
+  const buttonOf = (element, label) => [...element.querySelectorAll("button")].find((each) => each.textContent === label);
+
+  it("covers every other client's page while it lasts, with what it is doing", async function () {
+    const ann = await client(server, "ann", { world: cascade.world });
+    const admin = await client(server, "admin", { world: cascade.world });
+    signedIn.push(ann, admin);
+    const element = render(() => components.maintenanceNotice(ann.store, { key: "notice" }));
+    const own = render(() => components.maintenanceNotice(admin.store, { key: "notice" }));
+    assert.equal(element.textContent, "");
+
+    // Started by the admin's session, as the validation page starts it.
+    const session = server.well.objects.get(admin.store.model.identityOf(admin.store.session)).deref();
+    await server.fountain.enterMaintenance({ reason: "validating", by: "the super user", session });
+    server.fountain.updateSystem({ phase: "store", progress: 0.5 });
+    await until(() => element.textContent.includes("The server is checking itself") && element.textContent.includes("store…"), "the notice");
+    assert.ok(element.textContent.includes("Started by the super user"));
+    assert.equal(element.querySelector("[role=alertdialog]").style.position, "fixed");
+    await until(() => admin.store.maintenance !== null, "the admin to see it");
+    assert.equal(admin.store.maintenance.mine, true);
+    assert.equal(own.textContent, "", "the page that started it is not covered");
+
+    server.fountain.leaveMaintenance();
+    await until(() => element.textContent === "", "the notice to go");
+  });
+
+  it("asks before a full validation, and runs it", async function () {
+    const admin = await client(server, "admin", { world: cascade.world });
+    signedIn.push(admin);
+    await until(() => inspectionOf(admin.store).state.start !== null, "the inspection to begin");
+    const element = render(() => [components.validationPage(admin.store, { key: "validation" }), components.maintenanceNotice(admin.store, { key: "notice" })]);
+    await until(() => buttonOf(element, "full validation…") !== undefined, "the page");
+
+    click(buttonOf(element, "full validation…"));
+    await until(() => buttonOf(element, "validate in maintenance") !== undefined, "the question");
+    assert.ok(element.textContent.includes("Every other client waits"));
+    click(buttonOf(element, "validate in maintenance"));
+    await until(() => element.textContent.includes("no errors") && element.textContent.includes("in maintenance"), "the report");
+    assert.equal(server.fountain.maintenance, null);
   });
 });

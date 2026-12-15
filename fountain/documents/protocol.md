@@ -618,7 +618,7 @@ Some synchronized objects are never stored: the session and the connection (whit
 
 `tx` and `created` are present on the client whose transaction made the change, and confirm it, as a commit does. A `volatile` message is ordered among the other messages on its connection, but not numbered.
 
-**VO4. Who holds which volatile objects.** A client holds its own session and connection (L2). A presence object is selected with the object it refers to: every client whose selections contain that object holds the presence object too, and receives it, its changes, and its leaving.
+**VO4. Who holds which volatile objects.** A client holds its own session and connection (L2), and the server's system object, which its connection refers to as `system` ([maintenance](maintenance.md) M4). A presence object is selected with the object it refers to: every client whose selections contain that object holds the presence object too, and receives it, its changes, and its leaving.
 
 **VO5. Presence ends with its session.** When a session ends, or a connection closes, the presence objects it made are removed, and every client that holds one is sent a `volatile` message with it under `left`.
 

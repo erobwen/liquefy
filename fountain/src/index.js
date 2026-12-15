@@ -375,10 +375,35 @@ export class Session extends Synchronized {
 export class Connection extends Synchronized {
   static volatile = true;
 
-  constructor(session) {
+  constructor(session, system = null) {
     super();
     this.session = session;
     this.presence = synchronized([]);
+    this.system = system; // the server's system object, which every connection holds (maintenance.md)
+  }
+}
+
+/**
+ * The server as its clients see it (maintenance.md): whether it is running or in maintenance,
+ * why, how far that has come, and who started it. One for each Fountain, volatile, held by every
+ * connection, and written by the server only.
+ */
+export class System extends Synchronized {
+  static volatile = true;
+
+  constructor() {
+    super();
+    this.state = "running"; // "running", or "maintenance"
+    this.reason = null; // why it is in maintenance, such as "validating"
+    this.phase = null; // what it is doing now
+    this.progress = null; // how far it has come, from 0 to 1, or null if that is not known
+    this.by = null; // the name of who started it
+    this.since = null; // when it began, in milliseconds
+    this.session = null; // the identity of the session that started it, whose messages are taken up
+  }
+
+  canWrite() {
+    return false;
   }
 }
 
@@ -524,7 +549,7 @@ export class Fountain {
     if (!registered) {
       registerClasses({ "Fountain.User": User, "Fountain.Account": Account, "Fountain.Identity": Identity, "Fountain.Token": Token,
         "Fountain.AccountsByName": AccountsByName, "Fountain.IdentitiesBySubject": IdentitiesBySubject, "Fountain.TokensByHash": TokensByHash, "Fountain.TokensByExpiry": TokensByExpiry,
-        "Fountain.State": FountainState, "Fountain.Session": Session, "Fountain.Connection": Connection, "Fountain.Presence": Presence,
+        "Fountain.State": FountainState, "Fountain.Session": Session, "Fountain.Connection": Connection, "Fountain.Presence": Presence, "Fountain.System": System,
         "Fountain.Query": Query, ...transactionClasses, ...jobClasses });
       registered = true;
     }
@@ -580,6 +605,11 @@ export class Fountain {
     this.passwordHashes = new Map(); // password → hashes made of it, not yet used
     this.unsentTimer = null;
     this.connections = new Set();
+    // Maintenance (maintenance.md): null while running, or what it is; the system object that
+    // every connection holds, made with the first; and the connections whose messages are held.
+    this.maintenance = null;
+    this.systemObject = null;
+    this.heldConnections = new Set();
     this.views = new Set(); // every view not yet closed: released when the Fountain is
     // Locked subscriptions (whitepaper 3.12): volatile, gone with their connections.
     this.locks = new Map(); // object → the subscription that has it locked
@@ -761,6 +791,12 @@ export class Fountain {
     const turn = () => {
       timer = null;
       if (stopped) return;
+      // In maintenance, no background work: whoever started it drives the collector (M3).
+      if (this.maintenance !== null) {
+        timer = setTimeout(turn, idle);
+        if (typeof(timer.unref) === "function") timer.unref();
+        return;
+      }
       // A cut is deferred for a few transactions, in case what was cut is attached again. When
       // no transaction has come since the last turn, there is nothing to wait for.
       const quiet = well.lastCommit === lastCommit;
@@ -879,6 +915,73 @@ export class Fountain {
   }
 
   /*------------------------------------------------------------------
+   *  Maintenance (maintenance.md)
+   *-----------------------------------------------------------------*/
+
+  /** The system object, which every connection holds: made the first time it is asked for. */
+  get system() {
+    if (this.systemObject === null) {
+      const actor = this.actor;
+      this.actor = null;
+      try {
+        this.systemObject = this.well.atomic(() => this.well.volatile(new System()));
+      } finally {
+        this.actor = actor;
+      }
+    }
+    return this.systemObject;
+  }
+
+  /** Writes fields of the system object, as the server (M4). */
+  updateSystem(fields) {
+    if (this.closed) return;
+    const system = this.system;
+    const actor = this.actor;
+    this.actor = null;
+    try {
+      this.well.atomic(() => Object.assign(system, fields));
+    } finally {
+      this.actor = actor;
+    }
+  }
+
+  /**
+   * Enters maintenance (maintenance.md): the server stops taking up clients' messages, but those
+   * of `session`'s connections and pings, which it holds in order (M1); starts no job, and gives
+   * those running `grace` milliseconds to finish before it stops them and queues them again (M2);
+   * and does no background work (M3). Every client sees it on the system object (M4). Returns a
+   * promise of the moment the jobs have wound down. Throws if it is in maintenance already.
+   */
+  async enterMaintenance({ reason = "maintenance", by = null, session = null, grace = 10000 } = {}) {
+    if (this.closed) throw new Error("The Fountain is closed.");
+    if (this.maintenance !== null) throw new Error("The server is in maintenance already (" + this.maintenance.reason + ").");
+    const since = this.now();
+    this.maintenance = { reason, by, session, since };
+    const sessionId = session === null ? null : model.identityOf(session) ?? null;
+    this.updateSystem({ state: "maintenance", reason, by, since, session: sessionId, phase: "winding down jobs", progress: null });
+    if (this.jobRunner !== null) await this.jobRunner.pause(grace);
+    if (this.maintenance !== null && this.maintenance.since === since) this.updateSystem({ phase: null });
+  }
+
+  /** Leaves maintenance: the messages held are taken up in order, and jobs and background work go on. */
+  leaveMaintenance() {
+    if (this.maintenance === null) return;
+    this.maintenance = null;
+    this.updateSystem({ state: "running", reason: null, by: null, since: null, session: null, phase: null, progress: null });
+    if (this.jobRunner !== null) this.jobRunner.resume();
+    const held = [...this.heldConnections];
+    this.heldConnections.clear();
+    for (const connection of held) connection.releaseHeld();
+  }
+
+  /** Whether a connection's messages are held now: in maintenance, unless it is of the session that started it (M1). */
+  holdsMessagesOf(connection) {
+    const maintenance = this.maintenance;
+    if (maintenance === null) return false;
+    return maintenance.session === null || connection.view === null || connection.view === undefined || connection.view.session !== maintenance.session;
+  }
+
+  /*------------------------------------------------------------------
    *  Validation (validate.js)
    *-----------------------------------------------------------------*/
 
@@ -887,8 +990,9 @@ export class Fountain {
    * against what is reached from the root, the records' classes, every index, each file root's
    * directories against its objects, accounts, tokens and jobs, and each subscription's selection.
    * With `{ settle: true }`, the collector is first run until it is idle, and the releases until
-   * none wait, which adds the check for leaks. Returns a promise of a report:
-   * `{ at, took, settled, ok, findings, counts }`. It changes nothing else.
+   * none wait, which adds the check for leaks. With `{ full: true }`, all of it in maintenance, so
+   * that nothing moves meanwhile (maintenance.md). Returns a promise of a report:
+   * `{ at, took, full, settled, stopped, ok, findings, counts }`. It changes nothing else.
    */
   validate(options = {}) {
     return validateFountain(this, options);
@@ -1183,11 +1287,12 @@ export class Fountain {
     this.connections.add(connection);
     const view = this.createView(session);
     // The connection's object, which its client holds, with its list of presence objects.
-    const object = new Connection(session);
+    const system = this.system;
+    const object = new Connection(session, system);
     this.well.volatile(object);
     view.connection = object;
     this.presenceLists.set(object.presence, view);
-    for (const held of [object, object.presence]) {
+    for (const held of [object, object.presence, system]) {
       view.volatileHeld.add(held);
       this.track(view, held);
       view.pendingJoined.add(held);
@@ -1199,6 +1304,7 @@ export class Fountain {
     this.connections.delete(connection);
     const session = connection.view.session;
     this.endPresence(connection.view); // VO5
+    if (this.systemObject !== null) this.untrack(connection.view, this.systemObject); // it outlives the connection
     this.closeView(connection.view);
     // A session that no connection uses any more is made anew from its token, if one comes back.
     const state = stateOf(session);

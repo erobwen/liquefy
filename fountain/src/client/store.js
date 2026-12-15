@@ -180,6 +180,8 @@ export class ClientStore {
     class User extends this.model.Synchronized {}
     class ClientSession extends this.model.Synchronized {}
     class ClientConnection extends this.model.Synchronized {}
+    // The server as its clients see it: running, or in maintenance (maintenance.md M4).
+    class ClientSystem extends this.model.Synchronized {}
     // Presence objects (presence.md): an application's presence classes extend this one.
     class Presence extends this.model.Synchronized {
       constructor(at = null) {
@@ -190,6 +192,7 @@ export class ClientStore {
     this.model.registerClass(User, { name: "Fountain.User" });
     this.model.registerClass(ClientSession, { name: "Fountain.Session" });
     this.model.registerClass(ClientConnection, { name: "Fountain.Connection" });
+    this.model.registerClass(ClientSystem, { name: "Fountain.System" });
     this.model.registerClass(Presence, { name: "Fountain.Presence" });
     // A job on the server (jobs.md), as a client sees it: its kind, its state, how far it is.
     class Job extends this.model.Synchronized {}
@@ -369,6 +372,31 @@ export class ClientStore {
   get session() { return this.live.session; }
   set session(session) { if (this.live.session !== session) this.live.session = session; }
 
+  /**
+   * The server as it says it is, once the connection's object has arrived: `state` ("running" or
+   * "maintenance"), `reason`, `phase`, `progress`, `by` and `since` (maintenance.md M4).
+   * Observable. Null before, and from a server that has none.
+   */
+  get system() {
+    const connection = this.connection;
+    const system = connection === null || connection === undefined ? undefined : connection.system;
+    return system === undefined || system === null ? null : system;
+  }
+
+  /**
+   * The server's maintenance, as this client is concerned: null while it runs, or
+   * `{ reason, phase, progress, by, since, mine }`, where `mine` says this client's session
+   * started it, and its messages are taken up; others' wait until it ends (maintenance.md).
+   * Observable: what an application shows over everything while it lasts.
+   */
+  get maintenance() {
+    const system = this.system;
+    if (system === null || system.state !== "maintenance") return null;
+    const session = this.session;
+    const mine = session !== null && system.session !== null && system.session !== undefined && this.model.identityOf(session) === system.session;
+    return { reason: system.reason ?? null, phase: system.phase ?? null, progress: system.progress ?? null, by: system.by ?? null, since: system.since ?? null, mine };
+  }
+
   /** This connection's object, with its list of presence objects, once it has arrived: observable. */
   get connection() { return this.live.connection; }
   set connection(connection) { if (this.live.connection !== connection) this.live.connection = connection; }
@@ -410,7 +438,7 @@ export class ClientStore {
 
   /** The classes this client has, for `hello`: every registered class, but its session's and its connection's. */
   signature() {
-    return this.model.classesSignature().split(",").filter((entry) => entry !== "" && !entry.startsWith("Fountain.Session:") && !entry.startsWith("Fountain.Connection:")).join(",");
+    return this.model.classesSignature().split(",").filter((entry) => entry !== "" && !entry.startsWith("Fountain.Session:") && !entry.startsWith("Fountain.Connection:") && !entry.startsWith("Fountain.System:")).join(",");
   }
 
   /*------------------------------------------------------------------

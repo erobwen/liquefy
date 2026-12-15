@@ -2,14 +2,18 @@
  * Validation of a Fountain (the inspector's plan, page 4): what the layers under it find, with
  * Deepwell's `validateWell`, and what Fountain keeps that must agree with itself: accounts and
  * users, the indexes of tokens, the queue of jobs, the tables of applied transactions, and each
- * subscription's selection against the one computed from nothing. Findings are `{ layer, rule, severity, message, ids }`.
+ * subscription's selection against the one computed from nothing. Findings are
+ * `{ layer, rule, severity, message, ids }`.
  *
  *   const report = await fountain.validate();                   // as the server is, while it runs
  *   const report = await fountain.validate({ settle: true });   // the collector brought to idle first
+ *   const report = await fountain.validate({ full: true });     // in maintenance: nothing moves
  *
  * It changes nothing but what the collector and the releases would have done anyway. Each
- * layer's checks run in one go, with a turn of the event loop between them: for a quiet server,
- * a tool, or a test. Validating a busy one without freezing it is for later (bounded steps).
+ * layer's checks run in one go, with a turn of the event loop between them. A full validation
+ * puts the server in maintenance first (maintenance.md): clients' messages are held, jobs wound
+ * down and background work stopped, so that nothing moves while it settles and checks; it
+ * leaves maintenance when it is done, fails, or is stopped.
  */
 
 import { model, validateWell } from "@liquefy/deepwell";
@@ -27,44 +31,80 @@ const turn = () => new Promise((resolve) => setImmediate(resolve));
  *   memory      compare the objects in memory with their records (true)
  *   bytes       read every blob's content, and check its size and hash (false)
  *   onProgress  called with the name of each phase as it begins
+ *   full        in maintenance, settling first (false); with
+ *     by        the name of who started it, which every client is shown (null)
+ *     session   the session that started it, whose messages are not held (null)
+ *     grace     milliseconds that running jobs are given to finish (10000)
+ *   signal      an AbortSignal: when it aborts, the validation stops at its next phase or
+ *               round, and the report says `stopped`
  *
- * Returns `{ at, took, settled, ok, findings, counts }`: `ok` when no finding is an error.
+ * Returns `{ at, took, full, settled, stopped, ok, findings, counts }`: `ok` when no finding is
+ * an error, and it was not stopped.
  */
-export async function validateFountain(fountain, { settle = false, rounds = 20, trace = true, memory = true, bytes = false, onProgress = () => {} } = {}) {
+export async function validateFountain(fountain, { settle = false, rounds = 20, trace = true, memory = true, bytes = false, onProgress = () => {}, full = false, by = null, session = null, grace = 10000, signal = null } = {}) {
   const began = Date.now();
   const well = fountain.well;
   const findings = [];
   let settled = false;
+  let counts = {};
+  let stopped = false;
+  let complete = false;
+  const phases = [...(full || settle ? ["settling"] : []), "store", "fountain", "selections"];
+  const aborted = () => signal !== null && signal.aborted;
+  // Each phase is told, and in maintenance shown to every client with how far it has come.
+  const begin = (phase) => {
+    onProgress(phase);
+    if (full) fountain.updateSystem({ phase, progress: phases.indexOf(phase) / phases.length });
+  };
 
-  if (settle) {
-    onProgress("settling");
-    for (let round = 0; round < rounds && !settled; round++) {
-      well.workUntilIdle();
-      await well.releaseAll();
-      settled = !well.work(1).remaining && !well.hasReleases();
-      await turn();
-    }
-    if (!settled) findings.push(finding("deepwell", "settle", "The collector did not become idle, with nothing left to release, in " + rounds + " rounds."));
+  if (full) {
+    onProgress("winding down jobs");
+    await fountain.enterMaintenance({ reason: "validating", by, session, grace });
   }
+  try {
+    run: {
+      if (full || settle) {
+        begin("settling");
+        for (let round = 0; round < rounds && !settled; round++) {
+          if (aborted()) break run;
+          well.workUntilIdle();
+          await well.releaseAll();
+          settled = !well.work(1).remaining && !well.hasReleases();
+          await turn();
+        }
+        if (!settled) findings.push(finding("deepwell", "settle", "The collector did not become idle, with nothing left to release, in " + rounds + " rounds."));
+      }
 
-  onProgress("store");
-  await turn();
-  const { findings: below, counts } = validateWell(well, { quiescent: settled, trace, memory, bytes });
-  findings.push(...below);
+      if (aborted()) break run;
+      begin("store");
+      await turn();
+      const below = validateWell(well, { quiescent: settled, trace, memory, bytes });
+      counts = below.counts;
+      findings.push(...below.findings);
 
-  onProgress("fountain");
-  await turn();
-  findings.push(...fountainFindings(fountain, counts));
+      if (aborted()) break run;
+      begin("fountain");
+      await turn();
+      findings.push(...fountainFindings(fountain, counts));
 
-  onProgress("selections");
-  await turn();
-  findings.push(...selectionFindings(fountain, counts));
+      if (aborted()) break run;
+      begin("selections");
+      await turn();
+      findings.push(...selectionFindings(fountain, counts));
+      complete = true;
+    }
+    stopped = !complete;
+  } finally {
+    if (full) fountain.leaveMaintenance();
+  }
 
   return {
     at: began,
     took: Date.now() - began,
+    full,
     settled,
-    ok: !findings.some((each) => each.severity === "error"),
+    stopped,
+    ok: !stopped && !findings.some((each) => each.severity === "error"),
     findings,
     counts,
   };

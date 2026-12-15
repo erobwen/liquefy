@@ -1,8 +1,11 @@
 # Plan: the inspector
 
-Status: **steps 1 to 5 built** (2026-12-15), in [inspector/](../inspector/README.md), mounted in
+Status: **steps 1 to 6 built** (2026-12-15), in [inspector/](../inspector/README.md), mounted in
 the picture library: the explorer; the explorer and the editor as components for applications;
-the system page and the class inspector; the users page; and validation without freezing. Of
+the system page and the class inspector; the users page; validation; and maintenance with the
+full validation (Fountain's [maintenance.md](../fountain/documents/maintenance.md)). Of
+maintenance, not built: validation in bounded steps (each phase runs in one go), and a ready-made
+blocking dialog in cascade.ui (the inspector's `maintenanceNotice` stands in). Of
 page 2, the files' measures, the store's size and regions, "as another user", and following a
 path of `whyAlive` in the explorer are not built yet. Of "What is checked", built are items 1 to 4
 (`fountain.validate({ settle })`: the trace runs always, the check for leaks when settled), and
@@ -449,7 +452,7 @@ Found while planning; each is work in a layer, not in the inspector.
 | An index of users a client may read (`removeUser` is built: U7) | Fountain | a live list on page 3 |
 | Measures of background work, memory and the collector | Fountain, Deepwell, Aquifer | page 2 |
 | A description of a class: its fields, its methods | Deepwell's data model | creating objects, calling methods |
-| Maintenance: holding clients' messages; `store.system` | Fountain, protocol, client store | page 4 |
+| ~~Maintenance: holding clients' messages; `store.system`~~ built: maintenance.md | Fountain, protocol, client store | page 4 |
 | `checkIntegrity` and the trace in bounded steps, and without every identity in memory | Aquifer | page 4 on a large database |
 | The checks of the simulation as functions of the layers | all three | page 4 |
 | A loading wrapper and a blocking dialog ready made | cascade.ui | all pages |

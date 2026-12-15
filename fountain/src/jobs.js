@@ -194,8 +194,11 @@ export class JobRunner {
     this.requeues = (job) => (requeue !== null && typeof(requeue) === "object" ? requeue[job.kind] ?? true : requeue !== false);
     this.workers = new Set(); // the worker clients that handlers started, until they exit
     this.stopped = false;
+    this.paused = false; // in maintenance: no job is started (maintenance.md M2)
+    this.interrupted = new Set(); // running jobs that maintenance stopped, to be queued again
     this.scheduled = false;
     this.waiting = []; // resolvers of settled()
+    this.idleWaiters = new Set(); // called when a job stops running: pause() waits for none to run
     // Jobs that were running when the server stopped are queued again (J4), as many times as
     // bootRestarts allows (J10). A server that closes queues its running jobs itself (stop), so
     // these are jobs of a server that stopped without closing.
@@ -237,7 +240,7 @@ export class JobRunner {
   }
 
   pump() {
-    if (this.stopped) return;
+    if (this.stopped || this.paused) return;
     // The queue holds queued and running jobs, in order: each queued one that is not waiting to be
     // tried again, and whose kind is not at its limit, is started, until `concurrency` are running.
     // A page at a time: a queue of thousands costs no more for each job than one of ten, unless
@@ -314,6 +317,7 @@ export class JobRunner {
       .finally(() => {
         if (timer !== null) clearTimeout(timer);
         this.timedOut.delete(job);
+        this.notifyIdle();
       });
   }
 
@@ -387,6 +391,8 @@ export class JobRunner {
     this.running.delete(job);
     // Stopped with the server: the job was queued again by stop() (J4), or failed (J14).
     if (this.stopped) return;
+    // Stopped by maintenance: queued again, as when the server stops (maintenance.md M2).
+    if (this.interrupted.delete(job) && state !== "done") return this.requeueInterrupted(job);
     try {
       this.well.atomic(() => {
         const from = job.state;
@@ -432,6 +438,67 @@ export class JobRunner {
       if (this.fountain.state.jobs.has(job)) this.fountain.state.jobs.delete(job);
     });
     this.schedule();
+  }
+
+  /** A job that maintenance stopped: queued again, or failed if its kind is not (J14). In a transaction of its own. */
+  requeueInterrupted(job) {
+    try {
+      this.well.atomic(() => {
+        if (job.state !== "running") return;
+        if (!this.requeues(job)) {
+          this.failStopped(job, "Stopped for maintenance.");
+          return;
+        }
+        job.state = "queued";
+        job.worker = null;
+        this.onChange(job, "running", "queued");
+      });
+    } catch (failure) {
+      this.onError(failure, job);
+    }
+    this.notifyIdle();
+  }
+
+  /**
+   * Starts no job, for maintenance (maintenance.md M2). Those running are given `grace`
+   * milliseconds to finish; then they are told to stop, through their signals, and queued
+   * again when they have. Returns a promise of the moment none is running, or of twice the
+   * grace, if a handler does not stop when told.
+   */
+  pause(grace = 10000) {
+    this.paused = true;
+    return new Promise((resolve) => {
+      if (this.running.size === 0) return resolve();
+      const done = () => {
+        clearTimeout(first);
+        clearTimeout(last);
+        this.idleWaiters.delete(check);
+        resolve();
+      };
+      const check = () => { if (this.running.size === 0) done(); };
+      this.idleWaiters.add(check);
+      const first = setTimeout(() => {
+        if (!this.paused) return done();
+        for (const [job, controller] of this.running) {
+          this.interrupted.add(job);
+          controller.abort(new Error("Stopped for maintenance."));
+        }
+      }, grace);
+      const last = setTimeout(done, 2 * grace);
+      for (const timer of [first, last]) if (typeof(timer.unref) === "function") timer.unref();
+    });
+  }
+
+  /** Starts jobs again, after maintenance. */
+  resume() {
+    if (!this.paused) return;
+    this.paused = false;
+    this.schedule();
+  }
+
+  /** Tells whoever waits for no job to be running, after one has finished. */
+  notifyIdle() {
+    for (const check of [...this.idleWaiters]) check();
   }
 
   /** A promise of the moment no job is queued or running. */

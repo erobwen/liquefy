@@ -48,9 +48,11 @@ export function defineInspectorClasses({ Synchronized }) {
     constructor() {
       super();
       this.state = "running"; // "running", "done" or "failed"
-      this.phase = null; // what it is doing now: "settling", "store", "fountain", "selections"
+      this.phase = null; // what it is doing now: "winding down jobs", "settling", "store", "fountain", "selections"
       this.by = null; // the name of who started it
       this.settle = false; // whether the collector was brought to idle first
+      this.full = false; // whether it ran in maintenance, with clients' messages held
+      this.stopped = false; // whether whoever started it stopped it before its end
       this.at = null; // when it started, in milliseconds since 1970
       this.took = null; // how many milliseconds it took
       this.settled = false; // whether the collector became idle

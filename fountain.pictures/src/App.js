@@ -11,7 +11,7 @@
 import { Component } from "@liquefy/cascade.component";
 import { div, span, h1, select, option, text } from "@liquefy/cascade.dom";
 import { button, tabBar } from "@liquefy/cascade.ui";
-import { objectExplorer, systemPage, classInspector, usersPage, validationPage } from "@liquefy/inspector";
+import { objectExplorer, systemPage, classInspector, usersPage, validationPage, maintenanceNotice } from "@liquefy/inspector";
 import { store, transport, ui, Picture, signIn, signOut, TABS, inTree, inspection } from "./state.js";
 import { loading, isLoaded, spinner, placeholder } from "./loading.js";
 import { idOf, colours, chip, jobBadge, pictureBox } from "./parts.js";
@@ -224,6 +224,8 @@ export class App extends Component {
         ui.tab === "explore" ? explore(library) : ui.tab === "batch" ? batch(library) : ui.tab === "inspect" && inspection.state.inspecting ? inspect() : convert(),
       ), { height: 200 });
     }
-    return div({ style: { height: "100%", display: "flex", flexDirection: "column" } }, header(), content);
+    // While the server is in maintenance, such as a full validation, every page but the one that
+    // started it is covered, and says why: what is done meanwhile is taken up after.
+    return div({ style: { height: "100%", display: "flex", flexDirection: "column" } }, header(), content, maintenanceNotice(store, { key: "maintenance" }));
   }
 }

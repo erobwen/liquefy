@@ -167,9 +167,18 @@ validation.
   against the jobs' states, the tables of applied transactions (protocol O1, O3), and for each subscription the selection computed from nothing
   against the one kept (selections R1), and what the session holds (S5). With `settle`, the
   collector is first brought to idle, in rounds, which adds the check for leaks; that it gets
-  there is itself a check. `bytes: true` reads every blob's bytes too. Gives `{ at, took, settled, ok, findings, counts }`, each finding
-  `{ layer, rule, severity, message, ids }`, and `ok` when none is an error. The simulation now
-  ends with it, and the inspector runs it from its validation page.
+  there is itself a check. `bytes: true` reads every blob's bytes too. With `full: true`, all of
+  it in maintenance; `signal` stops it. Gives `{ at, took, full, settled, stopped, ok, findings,
+  counts }`, each finding `{ layer, rule, severity, message, ids }`, and `ok` when none is an
+  error and it was not stopped. The simulation now ends with it, and the inspector runs it from
+  its validation page.
+- **Maintenance** ([maintenance.md](https://github.com/erobwen/liquefy/blob/main/fountain/documents/maintenance.md)):
+  `await fountain.enterMaintenance({ reason, by, session, grace })` and `leaveMaintenance()`.
+  Clients' messages are held in order and taken up after, but pings and those of the session
+  that started it; no job is started, and those running past the grace are queued again; no
+  background work. Every client is told through the system object, a volatile
+  `Fountain.System` that every connection holds: `store.system`, and `store.maintenance` on the
+  client. A client now also holds that object (protocol VO4).
 - `fountain.removeUser(user)` (user model U7), and `worker.stats()` of `startWork` (background
   work B7), for the inspector.
 
@@ -253,6 +262,7 @@ time before each is built, are in [documents](https://github.com/erobwen/liquefy
 [code versions](https://github.com/erobwen/liquefy/blob/main/fountain/documents/code-versions.md),
 [the WebSocket transport](https://github.com/erobwen/liquefy/blob/main/fountain/documents/websocket.md),
 [background work](https://github.com/erobwen/liquefy/blob/main/fountain/documents/background.md),
+[maintenance](https://github.com/erobwen/liquefy/blob/main/fountain/documents/maintenance.md),
 [jobs](https://github.com/erobwen/liquefy/blob/main/fountain/documents/jobs.md),
 [worker clients](https://github.com/erobwen/liquefy/blob/main/fountain/documents/workers.md),
 [scheduling](https://github.com/erobwen/liquefy/blob/main/fountain/documents/scheduling.md) and

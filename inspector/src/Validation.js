@@ -37,6 +37,7 @@ export class ValidationPage extends Component {
       error: null,
       looked: null, // { id, text }: an identity looked up from a finding
       warnings: true, // whether warnings are shown with the errors
+      asking: false, // whether the page asks before a full validation
     };
   }
 
@@ -73,10 +74,19 @@ export class ValidationPage extends Component {
     }
   }
 
-  async start(settle) {
+  async start(settle, full = false) {
     this.error = null;
+    this.asking = false;
     try {
-      this.show(await this.store.session.inspectValidate(Object.freeze({ settle })));
+      this.show(await this.store.session.inspectValidate(Object.freeze({ settle, full })));
+    } catch (error) {
+      if (!this.untracked.gone) this.error = error.message;
+    }
+  }
+
+  async stop() {
+    try {
+      await this.store.session.inspectStopValidation();
     } catch (error) {
       if (!this.untracked.gone) this.error = error.message;
     }
@@ -112,6 +122,8 @@ export class ValidationPage extends Component {
         span({ style: { fontWeight: 700, fontSize: "13px" } }, text("Validation")),
         running ? null : small("validate", () => this.start(false), "Check every layer as the server is now"),
         running ? null : small("settle first, then validate", () => this.start(true), "Bring the collector to idle first, which adds the check for leaks. It holds up the server while it works: for a quiet server."),
+        running || this.asking ? null : small("full validation…", () => { this.asking = true; }, "In maintenance: every client waits until it is done, jobs are wound down, and nothing moves while it checks"),
+        running ? small("stop", () => this.stop(), "Stop it at its next phase" + (report.full ? ", and leave maintenance" : "")) : null,
         loaded && report.state === "done" ? span(
           { style: { display: "flex", gap: "4px", alignItems: "center", color: colours.muted } },
           text("warnings"),
@@ -119,6 +131,12 @@ export class ValidationPage extends Component {
         ) : null,
       ),
       note("Each layer checks what it keeps against itself: the collector's metadata and a trace from the root (Aquifer), the records' classes and values, every index from both sides, the objects in memory, tombstones, blobs and each file root (Deepwell), accounts, tokens, jobs, applied transactions and every subscription (Fountain). Nothing is changed but what the collector would have done anyway."),
+      this.asking && !running ? div(
+        { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", ...mono } },
+        span({ style: { color: colours.saving } }, text("Every other client waits until it is done, and is shown why. Jobs running are given 10 seconds, then queued again.")),
+        small("validate in maintenance", () => this.start(true, true)),
+        small("cancel", () => { this.asking = false; }),
+      ) : null,
       this.error === null ? null : note(this.error, colours.error),
       report === null ? note("No validation since the server started.")
         : !loaded ? note("asking…")
@@ -140,7 +158,7 @@ function frame(...children) {
 }
 
 function summary(report) {
-  const when = "started " + new Date(report.at).toLocaleTimeString() + (report.by ? " by " + report.by : "") + (report.settle ? ", settling the collector first" : "");
+  const when = "started " + new Date(report.at).toLocaleTimeString() + (report.by ? " by " + report.by : "") + (report.full ? ", in maintenance" : report.settle ? ", settling the collector first" : "");
   if (report.state === "running") return note("Running: " + (report.phase || "starting") + "… (" + when + ")", colours.saving);
   if (report.state === "failed") return note("It failed: " + report.error + " (" + when + ")", colours.error);
   const all = report.findings || [];
@@ -159,7 +177,8 @@ function summary(report) {
     { style: { display: "flex", flexDirection: "column", gap: "2px", ...mono } },
     div(
       { style: { display: "flex", gap: "8px", alignItems: "center" } },
-      report.ok ? tag("no errors", colours.accent) : tag(errors + (errors === 1 ? " error" : " errors"), colours.error),
+      report.stopped ? tag("stopped", colours.saving, "Stopped before its end: what it found so far") : null,
+      errors === 0 ? (report.stopped ? null : tag("no errors", colours.accent)) : tag(errors + (errors === 1 ? " error" : " errors"), colours.error),
       warnings > 0 ? tag(warnings + (warnings === 1 ? " warning" : " warnings"), colours.saving) : null,
       span({ style: { color: colours.muted } }, text(when + ", took " + report.took + " ms" + (report.settle ? (report.settled ? ", the collector idle" : ", the collector did not become idle") : ""))),
     ),

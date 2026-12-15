@@ -152,6 +152,7 @@ export class ServerConnection {
     this.onClose = null; // called once when the connection closes, from either side: the transport closes
     this.preparing = false; // a call is being prepared: messages wait (receive)
     this.waiting = [];
+    this.held = []; // messages held while the server is in maintenance, in order (maintenance.md M1)
     this.phase = "hello"; // "hello", "open", "closed"
     this.view = null;
     this.client = null;
@@ -198,6 +199,14 @@ export class ServerConnection {
     scheduler.ready(this);
   }
 
+  /** After maintenance: the messages held are taken up first, in order, before those that came since (M1). */
+  releaseHeld() {
+    if (this.phase === "closed" || this.held.length === 0) return;
+    this.waiting = [...this.held, ...this.waiting];
+    this.held = [];
+    this.takeWaiting();
+  }
+
   /** Closes a connection that sends more than is waited for. */
   tooMany(told) {
     this.send({ type: "protocolError", message: told });
@@ -215,6 +224,14 @@ export class ServerConnection {
   }
 
   take(message) {
+    // In maintenance, held in order, where they would have been taken; a ping of an open
+    // connection is answered, so that its client does not take it as lost (maintenance.md M1).
+    if (this.fountain.holdsMessagesOf(this) && !(this.phase === "open" && message !== null && typeof(message) === "object" && message.type === "ping")) {
+      if (this.held.length >= MAX_QUEUED) return this.tooMany("Too many messages waiting while the server is in maintenance.");
+      this.held.push(message);
+      this.fountain.heldConnections.add(this);
+      return;
+    }
     if (this.view !== null && this.view !== undefined) this.fountain.usedSession(this.view.session);
     try {
       if (message === null || typeof(message) !== "object" || typeof(message.type) !== "string") throw new ProtocolError("A message is an object with a type.");
@@ -245,6 +262,8 @@ export class ServerConnection {
     if (this.phase === "closed") return;
     this.phase = "closed";
     this.waiting = []; // what the scheduler had not taken goes with it
+    this.held = [];
+    this.fountain.heldConnections.delete(this);
     if (this.removeDeliveryListener) this.removeDeliveryListener();
     if (this.view !== null) this.fountain.closeConnection(this);
     if (this.onClose !== null) this.onClose();

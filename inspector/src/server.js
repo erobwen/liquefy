@@ -161,12 +161,30 @@ export function inspectable(Base) {
      * once: the server writes its phase as it goes, and its findings when it is done. Only one
      * runs at a time: while one does, it is the one given. With `settle: true`, the collector is
      * first brought to idle, which adds the check for leaks, and which holds up the server while
-     * it works: for a quiet server.
+     * it works: for a quiet server. With `full: true`, it runs in maintenance (Fountain's
+     * maintenance.md): every client is told, their messages are held, jobs are wound down and
+     * background work stops, until it is done; only this session's messages are taken up.
+     * `grace` is the milliseconds running jobs are given to finish (10000, at most a minute).
      */
-    inspectValidate({ settle = false } = {}) {
+    inspectValidate({ settle = false, full = false, grace = 10000 } = {}) {
       if (!this.mayValidate()) throw new RemoteError("This session may not validate the server.");
       const validations = validationsOf(this.fountain);
-      const report = validations.start(this, settle === true);
+      const allowed = typeof(grace) === "number" && grace >= 0 ? Math.min(grace, 60000) : 10000;
+      const report = validations.start(this, settle === true, full === true, allowed);
+      this.fountain.give(this, report);
+      return report;
+    }
+
+    /**
+     * Stops the validation that runs, at its next phase; one in maintenance then leaves it. In
+     * maintenance, only the session that started it is heard, so only it can. Gives the report.
+     */
+    inspectStopValidation() {
+      if (!this.mayValidate()) throw new RemoteError("This session may not validate the server.");
+      const validations = validationsOf(this.fountain);
+      const report = validations.last;
+      if (report === null || report.state !== "running") return report;
+      validations.stop(report);
       this.fountain.give(this, report);
       return report;
     }
@@ -374,11 +392,13 @@ class Validations {
   constructor(fountain) {
     this.fountain = fountain;
     this.last = null;
+    this.controllers = new WeakMap(); // report → the AbortController that stops it
   }
 
   /** The report of the validation running, or of one started now. */
-  start(session, settle) {
+  start(session, settle, full = false, grace = 10000) {
     if (this.last !== null && this.last.state === "running") return this.last;
+    if (full && this.fountain.maintenance !== null) throw new RemoteError("The server is in maintenance already.");
     const fountain = this.fountain;
     const well = fountain.well;
     const user = session.user;
@@ -387,16 +407,25 @@ class Validations {
       report = new InspectorValidation();
       well.volatile(report);
       report.by = user === null || user === undefined ? null : fountain.isSuperUser(user) ? "the super user" : String(user.name);
-      report.settle = settle;
+      report.settle = settle || full;
+      report.full = full;
       report.at = Date.now();
     });
     this.last = report;
+    const controller = new AbortController();
+    this.controllers.set(report, controller);
     // After the session's method has returned and its transaction is stored: a method does not wait.
-    setImmediate(() => this.run(report, settle));
+    setImmediate(() => this.run(report, settle, full ? { full, by: report.by, session, grace } : {}, controller.signal));
     return report;
   }
 
-  async run(report, settle) {
+  /** Stops a validation at its next phase. */
+  stop(report) {
+    const controller = this.controllers.get(report);
+    if (controller !== undefined) controller.abort();
+  }
+
+  async run(report, settle, maintenance, signal) {
     const fountain = this.fountain;
     const write = (fields) => {
       if (fountain.closed) return;
@@ -409,11 +438,11 @@ class Validations {
       }
     };
     try {
-      const result = await fountain.validate({ settle, onProgress: (phase) => write({ phase }) });
+      const result = await fountain.validate({ settle, ...maintenance, signal, onProgress: (phase) => write({ phase }) });
       if (fountain.closed) return;
       const shown = result.findings.slice(0, MAX_FINDINGS).map((each) => ({ layer: each.layer, rule: each.rule, severity: each.severity, message: each.message, ids: each.ids.slice(0, 20) }));
       write({
-        state: "done", phase: null, took: result.took, settled: result.settled, ok: result.ok,
+        state: "done", phase: null, took: result.took, settled: result.settled, ok: result.ok, stopped: result.stopped,
         counts: freeze(result.counts), findings: freeze(shown), more: Math.max(0, result.findings.length - MAX_FINDINGS),
       });
     } catch (error) {

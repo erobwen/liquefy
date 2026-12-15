@@ -11,7 +11,7 @@
 import { Component } from "@liquefy/cascade.component";
 import { div, span, h1, select, option, text } from "@liquefy/cascade.dom";
 import { button, tabBar } from "@liquefy/cascade.ui";
-import { objectExplorer, systemPage, classInspector, usersPage } from "@liquefy/inspector";
+import { objectExplorer, systemPage, classInspector, usersPage, validationPage } from "@liquefy/inspector";
 import { store, transport, ui, Picture, signIn, signOut, TABS, inTree, inspection } from "./state.js";
 import { loading, isLoaded, spinner, placeholder } from "./loading.js";
 import { idOf, colours, chip, jobBadge, pictureBox } from "./parts.js";
@@ -185,12 +185,12 @@ function tabs() {
   );
 }
 
-const inspectLabels = { objects: "Objects", system: "System", classes: "Classes", users: "Users" };
+const inspectLabels = { objects: "Objects", system: "System", classes: "Classes", users: "Users", validation: "Validation" };
 
 /**
  * The Inspect tab, on this page's store: the inspector's explorer, from the persistent root; the
  * system, as the server's layers measure it; the classes, as the server has registered them; and
- * the users, for who may create them.
+ * the users, for who may create them; and validation, every layer checked against itself.
  */
 function inspect() {
   const page = ui.inspect;
@@ -203,6 +203,7 @@ function inspect() {
     page === "system" ? systemPage(store, { key: "system" })
       : page === "classes" ? classInspector(store, { key: "classes" })
       : page === "users" ? usersPage(store, { key: "users" })
+      : page === "validation" ? validationPage(store, { key: "validation" })
       : objectExplorer(store, { key: "explorer" }),
   );
 }

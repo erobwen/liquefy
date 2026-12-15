@@ -1,8 +1,8 @@
 # Inspector
 
-*Steps 1 to 4 of [the plan](../documents/plan-inspector.md): the explorer; the explorer and the
-editor as components for applications; the system page and the class inspector; and the users
-page. Not published yet.*
+*Steps 1 to 5 of [the plan](../documents/plan-inspector.md): the explorer; the explorer and the
+editor as components for applications; the system page and the class inspector; the users
+page; and validation without freezing. Not published yet.*
 
 The inspector of a Liquefy stack: browse and edit the shared objects of a running application,
 from the persistent root, in the application's own page. It is an ordinary Fountain client. It
@@ -26,7 +26,7 @@ mountInspector(fountain);
 In the browser, on the application's client store:
 
 ```javascript
-import { objectExplorer, systemPage, classInspector, usersPage, inspectionOf, registerInspector } from "@liquefy/inspector";
+import { objectExplorer, systemPage, classInspector, usersPage, validationPage, inspectionOf, registerInspector } from "@liquefy/inspector";
 
 registerInspector(store);                         // the inspector's classes: before the store connects
 export const inspection = inspectionOf(store);   // once, at the top of a module
@@ -35,6 +35,7 @@ objectExplorer(store)                             // the explorer, as a componen
 systemPage(store)                                 // the system, as the server's layers measure it
 classInspector(store)                             // the server's classes, as a tree
 usersPage(store)                                  // the users, for who may create them
+validationPage(store)                             // every layer checked against itself
 ```
 
 The inspection is the inspector's state for a store, one for each store. It follows the
@@ -160,6 +161,33 @@ Not oneself, and not the super user or the local user. The list is a snapshot, a
 each change: the only index of users is of their accounts, which no client reads, so it is read
 by a session method and given as plain rows, each naming its user by identity.
 
+## The validation page
+
+For whoever the session's `mayValidate()` allows, whoever may inspect by default. It runs
+`fountain.validate()` on the server as it is: every layer checks what it keeps against itself,
+and nothing is changed but what the collector would have done anyway.
+
+- **Aquifer**: `checkIntegrity`, and a trace from the root over strong references, for
+  references to what is not stored (a **lost** object).
+- **Deepwell**: every record's class is registered, at a version the class knows; every index
+  checks itself; and each file root, its directories against the Directory objects, a sweep, and
+  what is left in `.unowned/` and `.removing-*`.
+- **Fountain**: accounts and users (U5), the two indexes of tokens (A4), the queue of jobs
+  against the jobs' states, and, for each subscription, the selection computed from nothing
+  against the one kept (R1), and what the session holds (S5).
+
+**Validate** checks the server as it is now. **Settle first, then validate** brings the collector
+to idle before the checks, which adds the check for **leaks**: objects stored and not reached. It
+holds up the server while the collector works, so it is for a quiet server. The full validation,
+with the server frozen, is step 6 of the plan.
+
+The server makes a report, a volatile object, and returns it at once. The validation runs after
+the method has returned, writes its phase into the report, and then its findings by layer, each
+an error or a warning with the identities it names (at most 500). The page subscribes to the
+report while it is shown, and shows the last one again when it comes back. Asking for a
+validation while one runs gives the one running. An identity in a finding is a link: its stored
+record, and what keeps it alive.
+
 ## The remote methods
 
 `inspectable` adds these to the session class. Each but `mayInspect` refuses a session that may
@@ -181,6 +209,9 @@ not inspect.
 | `inspectUser(id)` | one user's row |
 | `inspectUserObject(id)` | the user, as a reference |
 | `inspectDisableUser(id)`, `inspectEnableUser(id)`, `inspectSetPassword(id, password)`, `inspectRemoveUser(id)` | Fountain's operations; each gives the user's row after it |
+| `mayValidate()` | whether this session may validate the server: what `mayInspect()` says |
+| `inspectValidate({ settle })` | the report of a validation started now, or of the one running |
+| `inspectLastValidation()` | the report of the last validation, or null |
 
 The user methods ask `mayManageUsers()` rather than `mayInspect()`. `inspectWhyAlive`,
 `inspectRecord` and the user methods take an identity, not a reference: a reference to an
@@ -205,11 +236,17 @@ without the password, the class graph with the fields, members and source of a c
 rendered, the system page's measures and tools and the class inspector's drawing and source.
 `users.test.js` covers paging through the users, disabling, enabling, setting a password and
 removing, who may, and, rendered, adding, disabling, editing the fields of and removing users.
+`validation.test.js` covers a validation into a report, settling first with no leaks, the one
+running given again, a planted fault found, who may, and, rendered, validating, a finding shown
+by layer, and an identity in it looked up.
 
 ## Not done yet
 
 - Making an object of a class (only parts: `{ }` and `[ ]`), calling methods, the console, the
-  graph view of objects, validation, and standing alone.
+  graph view of objects, the full validation with the server frozen, and standing alone.
+- Of validation: whether every value of a record is one the data model allows, each member's own
+  note of its indexes, loaded objects against their records, blobs' content, and Fountain's
+  tables of applied transactions (the plan's list, items 6 to 11).
 - A live list of users, which needs an index of users that clients may read, in Fountain.
 - Of the system page: the files (roots, chosen paths, a sweep), the store's size and regions,
   exploring "as another user", and following a `whyAlive` path in the explorer.

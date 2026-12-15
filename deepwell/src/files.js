@@ -647,5 +647,72 @@ export function fileRoot(well, directory, { name: rootName = "", remove = (path)
       return path;
     },
   };
+
+  // Validation (validateWell): the directories on disk against the Directory objects stored.
+  const removeValidator = well.addValidator(rootName === "" ? "files" : "files:" + rootName, (context) => validateRoot(context));
+  well.whenClosed(removeValidator);
+
+  /**
+   * The directories of this root against the objects that stand for them (design section 9.5):
+   *
+   * - a directory with a fresh name, at the top or inside a directory an object stands for,
+   *   that no object stands for: left on disk, which nothing will ever delete (an error);
+   * - a Directory object whose directory is not there: `ensure()` makes one when asked, so this
+   *   is a warning, and an error for a chosen path (sweep's `missing`);
+   * - what `sweep()` finds unowned at chosen names (a warning: copied in, or another program's);
+   * - what waits in `.unowned/`, and directories being deleted when the store was stopped.
+   *
+   * Directories being released, whose objects are reclaimed and whose tombstones wait, are not
+   * findings. Since every record is read anyway, the fresh names that `sweep()` leaves as
+   * `unchecked` are checked here.
+   */
+  function validateRoot({ records }) {
+    const findings = [];
+    const finding = (rule, message, severity, ids = []) => findings.push({ layer: "deepwell", rule, severity, message: "File root " + JSON.stringify(rootName === "" ? root : rootName) + ": " + message, ids });
+    const owned = new Map(); // path → identity
+    for (const id of records.get("Deepwell.Directory") || []) {
+      const record = well.db.get(id);
+      if (!record || typeof(record.path) !== "string" || (record.root ?? "") !== rootName) continue;
+      owned.set(record.path, id);
+    }
+    const releasing = new Set();
+    for (const { value } of well.db.tombstones()) {
+      const record = value && value.record;
+      if (record && record.$class === "Deepwell.Directory" && (record.root ?? "") === rootName && typeof(record.path) === "string") releasing.add(record.path);
+    }
+    const directoriesIn = (absolute) => {
+      try {
+        return readdirSync(absolute, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+      } catch (error) {
+        return [];
+      }
+    };
+    // Fresh names, at the top and inside what objects stand for, down the tree of owned paths.
+    const visit = (relative) => {
+      for (const name of directoriesIn(relative === "" ? root : join(root, relative))) {
+        if (relative === "" && name.startsWith(".")) continue;
+        const path = relative === "" ? name : relative + "/" + name;
+        if (owned.has(path)) {
+          visit(path);
+          continue;
+        }
+        if (FRESH.test(name) && !releasing.has(path)) finding("unowned", "the directory " + path + " has a fresh name, and no object stands for it: nothing will delete it.", "error");
+      }
+    };
+    visit("");
+    for (const [path, id] of owned) {
+      if (statSync(join(root, path), { throwIfNoEntry: false })?.isDirectory()) continue;
+      const claimedPath = !FRESH.test(path.split("/").pop());
+      if (!claimedPath) finding("absent", "the Directory " + id + " has no directory at " + path + " (ensure() makes it when asked).", "warning", [id]);
+    }
+    const swept = files.sweep();
+    for (const path of swept.unowned) finding("unowned", "the directory " + path + " has a name that can be claimed, and no claim names it: copied in, or another program's.", "warning");
+    for (const path of swept.missing) finding("missing", "the chosen path " + path + " has an object that stands for it, and no directory.", "error", owned.has(path) ? [owned.get(path)] : []);
+    for (const name of directoriesIn(join(root, UNOWNED))) finding("abandoned", "a directory whose release was given up waits in .unowned/: " + name + ".", "warning");
+    for (const name of readdirSync(root)) {
+      if (name.startsWith(ASIDE)) finding("aside", "a directory moved aside to be deleted is still there: " + name + ".", "warning");
+    }
+    return findings;
+  }
   return files;
 }

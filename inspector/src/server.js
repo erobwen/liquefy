@@ -11,7 +11,7 @@
 import { model, Index, Synchronized, registerClasses } from "@liquefy/deepwell";
 import { RemoteError, User, AuthenticationError, AuthorizationError } from "@liquefy/fountain";
 import { INSPECT } from "./names.js";
-import { defineInspectorClasses, STATUS } from "./status.js";
+import { defineInspectorClasses, STATUS, VALIDATION } from "./status.js";
 import { measure, freeze } from "./measures.js";
 import { classGraph, classSource } from "./classGraph.js";
 
@@ -21,6 +21,7 @@ export { INSPECT, STATUS, classGraph, classSource, measure };
 export const inspectorClasses = defineInspectorClasses({ Synchronized });
 registerClasses(inspectorClasses);
 const InspectorStatus = inspectorClasses[STATUS];
+const InspectorValidation = inspectorClasses[VALIDATION];
 
 /** The most members of an index a page of its list shows. */
 const MAX_LIMIT = 200;
@@ -144,6 +145,38 @@ export function inspectable(Base) {
       if (typeof(id) !== "string") throw new RemoteError("A class is named by its id in the graph.");
       if (member !== null && typeof(member) !== "string") throw new RemoteError("A member is named by a string.");
       return classSource(id, member, isStatic === true);
+    }
+
+    /*------------------------------------------------------------------
+     *  Validation: for whoever `mayValidate()` allows, who may inspect by default
+     *-----------------------------------------------------------------*/
+
+    /** Whether this session may validate the server: by default, whoever may inspect. */
+    mayValidate() {
+      return this.mayInspect();
+    }
+
+    /**
+     * Starts a validation of the server (`fountain.validate()`), and returns its report object at
+     * once: the server writes its phase as it goes, and its findings when it is done. Only one
+     * runs at a time: while one does, it is the one given. With `settle: true`, the collector is
+     * first brought to idle, which adds the check for leaks, and which holds up the server while
+     * it works: for a quiet server.
+     */
+    inspectValidate({ settle = false } = {}) {
+      if (!this.mayValidate()) throw new RemoteError("This session may not validate the server.");
+      const validations = validationsOf(this.fountain);
+      const report = validations.start(this, settle === true);
+      this.fountain.give(this, report);
+      return report;
+    }
+
+    /** The report of the last validation since the server started, or null. */
+    inspectLastValidation() {
+      if (!this.mayValidate()) throw new RemoteError("This session may not validate the server.");
+      const report = validationsOf(this.fountain).last;
+      if (report !== null) this.fountain.give(this, report);
+      return report;
     }
 
     /*------------------------------------------------------------------
@@ -320,6 +353,74 @@ function hideSecrets(record) {
     copy[key] = hidden.includes(key) || (SECRET.test(key) && value !== null) ? "(hidden)" : value;
   }
   return copy;
+}
+
+/*------------------------------------------------------------------
+ *  Validations: one at a time, reported in a volatile object
+ *-----------------------------------------------------------------*/
+
+/** The most findings a report holds: the rest are counted in `more`. */
+const MAX_FINDINGS = 500;
+
+const validations = new WeakMap(); // fountain → Validations
+
+function validationsOf(fountain) {
+  let found = validations.get(fountain);
+  if (found === undefined) validations.set(fountain, found = new Validations(fountain));
+  return found;
+}
+
+class Validations {
+  constructor(fountain) {
+    this.fountain = fountain;
+    this.last = null;
+  }
+
+  /** The report of the validation running, or of one started now. */
+  start(session, settle) {
+    if (this.last !== null && this.last.state === "running") return this.last;
+    const fountain = this.fountain;
+    const well = fountain.well;
+    const user = session.user;
+    let report;
+    well.atomic(() => {
+      report = new InspectorValidation();
+      well.volatile(report);
+      report.by = user === null || user === undefined ? null : fountain.isSuperUser(user) ? "the super user" : String(user.name);
+      report.settle = settle;
+      report.at = Date.now();
+    });
+    this.last = report;
+    // After the session's method has returned and its transaction is stored: a method does not wait.
+    setImmediate(() => this.run(report, settle));
+    return report;
+  }
+
+  async run(report, settle) {
+    const fountain = this.fountain;
+    const write = (fields) => {
+      if (fountain.closed) return;
+      const actor = fountain.actor;
+      fountain.actor = null; // the server's own writes
+      try {
+        fountain.well.atomic(() => Object.assign(report, fields));
+      } finally {
+        fountain.actor = actor;
+      }
+    };
+    try {
+      const result = await fountain.validate({ settle, onProgress: (phase) => write({ phase }) });
+      if (fountain.closed) return;
+      const shown = result.findings.slice(0, MAX_FINDINGS).map((each) => ({ layer: each.layer, rule: each.rule, severity: each.severity, message: each.message, ids: each.ids.slice(0, 20) }));
+      write({
+        state: "done", phase: null, took: result.took, settled: result.settled, ok: result.ok,
+        counts: freeze(result.counts), findings: freeze(shown), more: Math.max(0, result.findings.length - MAX_FINDINGS),
+      });
+    } catch (error) {
+      fountain.onError(error, { what: "a validation failed" });
+      write({ state: "failed", phase: null, took: Date.now() - report.at, error: String(error && error.message) });
+    }
+  }
 }
 
 /*------------------------------------------------------------------

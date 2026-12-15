@@ -1,12 +1,14 @@
 /**
  * The inspector's own classes, which the server and its clients both have: the status object
- * the system page subscribes to. Defined from the side's own `Synchronized`:
+ * the system page subscribes to, and the report of a validation. Defined from the side's own
+ * `Synchronized`:
  *
  *   server:  registered by importing "@liquefy/inspector/server"
  *   browser: registerInspector(store), before the store connects
  */
 
 export const STATUS = "Inspector.Status";
+export const VALIDATION = "Inspector.Validation";
 
 export function defineInspectorClasses({ Synchronized }) {
   /**
@@ -34,5 +36,35 @@ export function defineInspectorClasses({ Synchronized }) {
     }
   }
 
-  return { [STATUS]: InspectorStatus };
+  /**
+   * A validation of the server (`fountain.validate()`), as it runs and when it is done: written
+   * by the server only. Volatile: the last one is kept in the server's memory, and given to the
+   * sessions that ask.
+   */
+  class InspectorValidation extends Synchronized {
+    static volatile = true;
+    static clients = true;
+
+    constructor() {
+      super();
+      this.state = "running"; // "running", "done" or "failed"
+      this.phase = null; // what it is doing now: "settling", "store", "fountain", "selections"
+      this.by = null; // the name of who started it
+      this.settle = false; // whether the collector was brought to idle first
+      this.at = null; // when it started, in milliseconds since 1970
+      this.took = null; // how many milliseconds it took
+      this.settled = false; // whether the collector became idle
+      this.ok = null; // whether no finding is an error
+      this.counts = null; // how much it looked at, frozen
+      this.findings = null; // the findings, frozen: { layer, rule, severity, message, ids }
+      this.more = 0; // findings left out of `findings`, past the most it holds
+      this.error = null; // what stopped it, if it failed
+    }
+
+    canWrite() {
+      return false;
+    }
+  }
+
+  return { [STATUS]: InspectorStatus, [VALIDATION]: InspectorValidation };
 }

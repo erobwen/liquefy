@@ -31,6 +31,7 @@ import { ServerConnection, PROTOCOL, classesDigest } from "./protocol.js";
 import { Scheduler, DEFAULT_WEIGHTS } from "./scheduler.js";
 import { transactionClasses, AppliedTransaction, TempIdentity, AppliedByTx, AppliedByClient, AppliedByTime, AppliedClient, AppliedClientsById, AppliedClientsByTime, TempsByClient, SpliceHistory, isMemberKey, counterOf } from "./transactions.js";
 import { Job, JobsBySequence, JobRunner, jobClasses, runProcess } from "./jobs.js";
+import { validateFountain } from "./validate.js";
 import { killProcess, detachForTree, crashIn, tail } from "./processes.js";
 import { AnsweringThread, ThreadError, ThreadEndedError } from "./threads.js";
 
@@ -875,6 +876,22 @@ export class Fountain {
       this.jobChange(job, "queued", "cancelled");
       if (this.state.jobs.has(job)) this.state.jobs.delete(job);
     });
+  }
+
+  /*------------------------------------------------------------------
+   *  Validation (validate.js)
+   *-----------------------------------------------------------------*/
+
+  /**
+   * Checks that what should agree does, in every layer: the collector's metadata, what is stored
+   * against what is reached from the root, the records' classes, every index, each file root's
+   * directories against its objects, accounts, tokens and jobs, and each subscription's selection.
+   * With `{ settle: true }`, the collector is first run until it is idle, and the releases until
+   * none wait, which adds the check for leaks. Returns a promise of a report:
+   * `{ at, took, settled, ok, findings, counts }`. It changes nothing else.
+   */
+  validate(options = {}) {
+    return validateFountain(this, options);
   }
 
   close() {

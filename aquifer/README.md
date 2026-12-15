@@ -108,6 +108,18 @@ needs from it:
   No read of the record brings it, the collector's included, and it is
   deleted in the transaction that deletes the record. Deepwell's blobs
   are kept this way.
+- **`validateStore(store, { quiescent, trace })`:** `checkIntegrity` given as
+  findings, `{ layer, rule, severity, message, ids }`, and a trace from the
+  root over strong references: a reference to what is not stored is a lost
+  object; with `quiescent`, the collector idle, what is stored and not
+  reached is a leak. `finding(layer, rule, message, { severity, ids })` makes
+  a finding, for the layers above, whose own validations add theirs.
+
+## Not released yet
+
+Nothing an application has must change.
+
+- `validateStore` and `finding`, for Deepwell's and Fountain's validation.
 
 ## New in 0.2.2
 

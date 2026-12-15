@@ -194,6 +194,8 @@ export class Well {
     // folders". Counted again when a collector step leaves tombstones, and when one is cleared.
     this.releaseStatus = this.world.observable({ pending: 0 });
     this.tombstonesWritten = false;
+    // What else validates this store, by name (validate.js): a file root adds its own.
+    this.validators = new Map();
 
     this.db = new Database({
       store,
@@ -227,6 +229,19 @@ export class Well {
     const listeners = [...this.closeListeners];
     this.closeListeners.clear();
     for (const listener of listeners) listener();
+  }
+
+  /**
+   * Adds a check to what `validateWell` does, by a name: `check(context)` returns findings, and is
+   * given `{ quiescent, records }`, where `records` maps each class name to the identities of
+   * its stored records. A check of the same name replaces the one before. Returns a function that
+   * takes it back.
+   */
+  addValidator(name, check) {
+    this.validators.set(name, check);
+    return () => {
+      if (this.validators.get(name) === check) this.validators.delete(name);
+    };
   }
 
   /**

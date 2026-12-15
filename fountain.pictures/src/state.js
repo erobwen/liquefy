@@ -64,7 +64,7 @@ export const inspection = inspectionOf(store);
 export const TABS = ["explore", "batch", "convert"];
 export const ui = observable({
   tab: "explore",
-  inspect: "objects", // the page of the Inspect tab: "objects", "system", "classes" or "users"
+  inspect: "objects", // the page of the Inspect tab: "objects", "system", "classes", "users" or "validation"
 
   selected: observable({}), // a picture's local id → the picture
   root: null, // the original whose conversions the Convert tab shows

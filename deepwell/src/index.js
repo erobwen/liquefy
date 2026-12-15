@@ -6,6 +6,7 @@ export { createDataModel } from "./dataModel.js";
 export { DataModelError, sameValue, ARRAY_CLASS, OBJECT_CLASS } from "./values.js";
 export { Selection } from "./ruleLoad.js";
 export { Well } from "./well.js";
+export { validateWell } from "./validate.js";
 
 /**
  * Deepwell's default world, and its data model. The world is made with an event hook that

@@ -131,6 +131,20 @@ the encoding of values and records.
 npm test -w @liquefy/deepwell
 ```
 
+## Not released yet
+
+Nothing an application has must change. It will take the next Aquifer, for `validateStore`.
+
+- **`validateWell(well, { quiescent, trace })`**: Aquifer's `validateStore`, and then what
+  Deepwell keeps: each record's class is registered, at a version the class knows (an older one
+  with no migration under way is a warning); every index checks itself (`index.check()`); and
+  each validator added. Gives `{ findings, counts }`, each finding
+  `{ layer, rule, severity, message, ids }`. Fountain's `fountain.validate()` is built on it.
+- `well.addValidator(name, check)`: a check of a part of the well's, run by `validateWell`; it
+  gives a function that removes it. Each file root adds one: its directories against the
+  Directory objects (a directory of a fresh name that no object owns is an error), a sweep, and
+  what is left in `.unowned/` and in `.removing-*`.
+
 ## New in 0.2.3
 
 Nothing an application has must change. It takes Aquifer 0.2.2.

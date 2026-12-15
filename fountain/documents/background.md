@@ -62,4 +62,4 @@ What the turns take is measured (B7), and the collector's backlog can be read (A
 # 4. Not done
 
 - **A ratio to the messages handled.** The whitepaper has the loop do background work in a configured ratio to the messages it handles, and hold new messages back when Deepwell reports pressure. Here a turn follows the messages that are waiting, whatever their number, and nothing is held back.
-- **Measures.** How long turns take, how far behind the collector is, how many releases wait: nothing reports them yet.
+- **Judging the measures.** How long turns take and how far behind the collector is are measured (B7), but nothing yet acts on them.

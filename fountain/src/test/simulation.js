@@ -447,18 +447,18 @@ export async function simulate({ seed, steps = 200, lmdb = false, gradual = fals
     where = "the end";
     settle();
     checkQuiet();
-    for (let round = 0; round < 20; round++) {
-      world.well.workUntilIdle();
-      done.releases += await world.well.releaseAll();
-      if (!world.well.work(1).remaining && !world.well.hasReleases()) break;
-    }
-    const problems = checkIntegrity(world.store, { quiescent: true });
-    check(problems.length === 0, () => "the idle collector's metadata: " + problems.slice(0, 5).join("; "));
+    // What the inspector's validation does: the collector brought to idle, the releases done, and
+    // then every layer's checks, among them that nothing leaked and nothing is lost, and that no
+    // directory on disk is left without an object.
+    const releasing = world.well.pendingReleases;
+    const report = await world.fountain.validate({ settle: true });
+    done.releases += releasing;
+    const errors = report.findings.filter((each) => each.severity === "error");
+    check(report.settled, () => "the collector did not become idle");
+    check(errors.length === 0, () => "validation: " + errors.slice(0, 5).map((each) => each.layer + " " + each.rule + ": " + each.message).join("; "));
     const stored = new Set(world.store.keys("o/").map((key) => key.slice(2)));
-    const reachable = reachableFromRoot(world.store);
-    const leaked = [...stored].filter((id) => !reachable.has(id));
-    check(leaked.length === 0, () => `${leaked.length} objects are stored and unreachable: ${leaked.slice(0, 10).join(", ")}`);
-    // The directories on disk, and the Directory objects stored.
+    // The directories on disk, and the Directory objects stored: here every one is made on disk,
+    // which validation, where ensure() may not have been asked yet, only warns of.
     const expected = new Set();
     for (const id of stored) {
       const object = world.well.objectFor(id);

@@ -1,0 +1,171 @@
+/**
+ * Validation of a Fountain (the inspector's plan, page 4): what the layers under it find, with
+ * Deepwell's `validateWell`, and what Fountain keeps that must agree with itself: accounts and
+ * users, the indexes of tokens, the queue of jobs, and each subscription's selection against the
+ * one computed from nothing. Findings are `{ layer, rule, severity, message, ids }`.
+ *
+ *   const report = await fountain.validate();                   // as the server is, while it runs
+ *   const report = await fountain.validate({ settle: true });   // the collector brought to idle first
+ *
+ * It changes nothing but what the collector and the releases would have done anyway. Each
+ * layer's checks run in one go, with a turn of the event loop between them: for a quiet server,
+ * a tool, or a test. Validating a busy one without freezing it is for later (bounded steps).
+ */
+
+import { model, validateWell } from "@liquefy/deepwell";
+import { finding } from "@liquefy/aquifer";
+
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+/**
+ * Validates a Fountain and the store under it. Options:
+ *
+ *   settle      first run the collector until it is idle, and the releases until none wait,
+ *               in rounds; then the checks that hold only when it is idle (false)
+ *   rounds      how many rounds settling may take before that is a finding (20)
+ *   trace       trace from the root over strong references (true)
+ *   onProgress  called with the name of each phase as it begins
+ *
+ * Returns `{ at, took, settled, ok, findings, counts }`: `ok` when no finding is an error.
+ */
+export async function validateFountain(fountain, { settle = false, rounds = 20, trace = true, onProgress = () => {} } = {}) {
+  const began = Date.now();
+  const well = fountain.well;
+  const findings = [];
+  let settled = false;
+
+  if (settle) {
+    onProgress("settling");
+    for (let round = 0; round < rounds && !settled; round++) {
+      well.workUntilIdle();
+      await well.releaseAll();
+      settled = !well.work(1).remaining && !well.hasReleases();
+      await turn();
+    }
+    if (!settled) findings.push(finding("deepwell", "settle", "The collector did not become idle, with nothing left to release, in " + rounds + " rounds."));
+  }
+
+  onProgress("store");
+  await turn();
+  const { findings: below, counts } = validateWell(well, { quiescent: settled, trace });
+  findings.push(...below);
+
+  onProgress("fountain");
+  await turn();
+  findings.push(...fountainFindings(fountain, counts));
+
+  onProgress("selections");
+  await turn();
+  findings.push(...selectionFindings(fountain, counts));
+
+  return {
+    at: began,
+    took: Date.now() - began,
+    settled,
+    ok: !findings.some((each) => each.severity === "error"),
+    findings,
+    counts,
+  };
+}
+
+const idOf = (object) => (object === null || object === undefined ? undefined : model.identityOf(object));
+
+/** Accounts and users, tokens, and jobs (the user model, section 2 and A4; jobs.md). */
+function fountainFindings(fountain, counts) {
+  const findings = [];
+  const add = (rule, message, ids = [], severity = "error") => findings.push(finding("fountain", rule, message, { severity, ids: ids.filter((id) => id !== undefined) }));
+  const state = fountain.state;
+
+  // U5: a user has one account, which names them; a name to sign in by is one account's.
+  const names = new Map();
+  let accounts = 0;
+  for (const entry of state.accounts.entries()) {
+    accounts++;
+    const account = entry.member;
+    const user = account.user;
+    if (!user || user.account !== account) add("U5", "The account " + idOf(account) + " (" + JSON.stringify(account.name) + ") names a user whose account is another.", [idOf(account), idOf(user)]);
+    if (account.name !== null && account.name !== undefined) {
+      if (names.has(account.name)) add("U5", "Two accounts sign in as " + JSON.stringify(account.name) + ".", [names.get(account.name), idOf(account)]);
+      else names.set(account.name, idOf(account));
+    }
+    if (entry.key !== account.name) add("U5", "The account " + idOf(account) + " is filed under " + JSON.stringify(entry.key) + ", and is named " + JSON.stringify(account.name) + ".", [idOf(account)]);
+  }
+  counts.accounts = accounts;
+
+  // A4: the tokens by hash and by expiry are the same tokens, each in its account's list.
+  const byHash = new Set(state.tokens.members());
+  const byExpiry = new Set(state.tokensByExpiry.members());
+  for (const token of byHash) {
+    if (!byExpiry.has(token)) add("A4", "The token " + idOf(token) + " is filed by its hash and not by when it expires: it is never swept.", [idOf(token)]);
+    if (!token.account || !token.account.tokens.includes(token)) add("A4", "The token " + idOf(token) + " is not in its account's list.", [idOf(token), idOf(token.account)]);
+  }
+  for (const token of byExpiry) if (!byHash.has(token)) add("A4", "The token " + idOf(token) + " is filed by when it expires and not by its hash.", [idOf(token)]);
+  counts.tokens = byHash.size;
+
+  // Jobs: what is queued is queued or running; a queued or running job is in the queue.
+  const queued = new Set(state.jobs.members());
+  for (const job of queued) {
+    if (job.state !== "queued" && job.state !== "running") add("jobs", "The job " + idOf(job) + " (" + job.kind + ") is in the queue, and " + job.state + ".", [idOf(job)]);
+  }
+  const well = fountain.well;
+  let jobs = 0;
+  well.direct++;
+  try {
+    for (const [key] of well.db.store.range("o/")) {
+      const id = key.slice(2);
+      const record = well.db.get(id);
+      if (!record || record.$class !== "Fountain.Job") continue;
+      jobs++;
+      if (record.state !== "queued" && record.state !== "running") continue;
+      const job = well.objectFor(id);
+      if (job !== null && !queued.has(job)) add("jobs", "The job " + id + " (" + job.kind + ") is " + job.state + ", and not in the queue: it will never run.", [id]);
+    }
+  } finally {
+    well.direct--;
+  }
+  counts.jobs = jobs;
+  return findings;
+}
+
+/**
+ * Each subscription that has its whole selection, against the selection computed from nothing
+ * with the rights as they are now (selections.md R1); and what the view keeps of who holds what
+ * (user model S5) against the selections.
+ */
+function selectionFindings(fountain, counts) {
+  const findings = [];
+  const add = (rule, message, ids = []) => findings.push(finding("fountain", rule, message, { ids }));
+  let subscriptions = 0;
+  for (const view of fountain.views) {
+    if (view.closed) continue;
+    for (const subscription of view.subscriptions) {
+      subscriptions++;
+      if (!subscription.selected || subscription.handle === null) continue;
+      const kept = subscription.selection;
+      let computed;
+      try {
+        computed = fountain.recomputeSelection(view, subscription);
+      } catch (error) {
+        add("R1", "The selection of subscription " + subscription.sub + " could not be computed again: " + error.message);
+        continue;
+      }
+      const extra = [...kept].filter((object) => !computed.has(object));
+      const missing = [...computed].filter((object) => !kept.has(object));
+      if (extra.length > 0 || missing.length > 0) {
+        const root = idOf(subscription.root);
+        add("R1", "The selection of subscription " + subscription.sub + " from " + root + " (" + subscription.selector + ") has " + extra.length + " objects it should not, and lacks " + missing.length + ".", [root, ...[...extra, ...missing].map(idOf)].filter(Boolean).slice(0, 20));
+      }
+      for (const object of kept) {
+        const holders = view.holders.get(object);
+        if (holders === undefined || !holders.has(subscription)) add("S5", "An object of subscription " + subscription.sub + " is not counted as held by it.", [idOf(object)].filter(Boolean));
+      }
+    }
+    for (const [object, holders] of view.holders) {
+      for (const subscription of holders) {
+        if (!view.subscriptions.has(subscription) || !subscription.selection.has(object)) add("S5", "An object is counted as held by subscription " + subscription.sub + ", whose selection does not have it.", [idOf(object)].filter(Boolean));
+      }
+    }
+  }
+  counts.subscriptions = subscriptions;
+  return findings;
+}

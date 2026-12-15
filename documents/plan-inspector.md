@@ -1,10 +1,10 @@
 # Plan: the inspector
 
-Status: **steps 1 to 3 built** (2026-12-15), in [inspector/](../inspector/README.md), mounted in
+Status: **steps 1 to 4 built** (2026-12-15), in [inspector/](../inspector/README.md), mounted in
 the picture library: the explorer; the explorer and the editor as components for applications;
-and the system page and the class inspector. Of page 2, the files' measures, the store's size
-and regions, "as another user", and following a path of `whyAlive` in the explorer are not
-built yet. The rest is an idea. This document says what the inspector is, how it
+the system page and the class inspector; and the users page. Of page 2, the files' measures,
+the store's size and regions, "as another user", and following a path of `whyAlive` in the
+explorer are not built yet. The rest is an idea. This document says what the inspector is, how it
 fits the stack as it is today, what the stack lacks for it, and in what order to build it.
 
 ## What it is
@@ -301,13 +301,14 @@ as session methods, and one thing more:
 - **Add**: `session.createUser`, which exists and is remote.
 - **Disable and enable, and set a password**: `fountain.disable`, `enable` and `setPassword`
   exist for server code. The mixin adds session methods that call them.
-- **List**: *missing.* Users are ordinary objects, but the only index of them is of accounts,
-  which is server only. Fountain needs an index of users that a client may page through by a
-  live query, or the inspector keeps one.
-- **Remove**: *missing, and not a deletion.* A user is referred to by what they own. Removing a
-  user is: disable them, and forget their account, which frees the name. The user object stays
-  for as long as anything refers to it, and the page shows what does. This is a
-  `fountain.removeUser`, to be specified in the user model.
+- **List**: users are ordinary objects, but the only index of them is of accounts, which is
+  server only. Built: a session method pages through that index and gives plain rows, each
+  naming its user by identity (a frozen value holds no reference). A snapshot, refreshed after
+  each change; a live list needs an index of users in Fountain that a client may read.
+- **Remove**: *not a deletion.* A user is referred to by what they own. Removing a user is:
+  disable them, and forget their account, which frees the name. The user object stays for as
+  long as anything refers to it, and the page shows what does. Built as
+  `fountain.removeUser`, rule U7 of the user model.
 
 Also shown for each user: their sessions and tokens (counts and times, never the hashes), and
 their identities at login services.
@@ -441,7 +442,7 @@ Found while planning; each is work in a layer, not in the inspector.
 |---|---|---|
 | A client holding objects of classes it has no code for (or `PlainClient` under the components) | client store | standing alone on data of unknown classes |
 | Asking whether a write would be allowed | Fountain, client store | read-only fields shown as such |
-| An index of users a client may read; `removeUser` | Fountain | page 3 |
+| An index of users a client may read (`removeUser` is built: U7) | Fountain | a live list on page 3 |
 | Measures of background work, memory and the collector | Fountain, Deepwell, Aquifer | page 2 |
 | A description of a class: its fields, its methods | Deepwell's data model | creating objects, calling methods |
 | Maintenance: holding clients' messages; `store.system` | Fountain, protocol, client store | page 4 |

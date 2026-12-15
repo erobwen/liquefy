@@ -7,6 +7,7 @@ export { objectExplorer, ObjectExplorer } from "./Explorer.js";
 export { objectEditor, ObjectEditor } from "./Editor.js";
 export { systemPage, SystemPage } from "./System.js";
 export { classInspector, ClassInspector } from "./ClassInspector.js";
+export { usersPage, UsersPage } from "./Users.js";
 export { inspectionOf, registerInspector, Inspection, ExplorerTree, isLoaded, describeWhy } from "./inspection.js";
 export { loading, placeholder, labelOf } from "./parts.js";
 export { display, literal, deepFreeze } from "./values.js";

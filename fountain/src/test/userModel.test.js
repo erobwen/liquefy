@@ -183,6 +183,37 @@ describe("signing in", function () {
     fountain.enable(alice);
     assert.notEqual(fountain.call(fountain.createSession(), "signIn", ["alice", "alice-pw"]), null);
   });
+
+  it("removes a user without deleting them: the name is free, and what refers to them still does (U7)", function () {
+    const { fountain, well } = setUp();
+    const { alice, aliceSession } = withUsers(fountain);
+    const session = fountain.createSession();
+    const token = fountain.call(session, "signIn", ["alice", "alice-pw"]);
+    fountain.addIdentity(alice, "https://login.example", "alice-at-service");
+    well.atomic(() => { well.root.owner = alice; });
+    const account = alice.account;
+
+    fountain.removeUser(alice);
+    assert.equal(alice.disabled, true);
+    assert.equal(alice.account, null);
+    assert.equal(aliceSession.user, null);
+    assert.equal(session.user, null);
+    assert.equal(fountain.call(fountain.createSession(), "resume", [token]), false);
+    assert.equal(fountain.accountNamed("alice"), null);
+    assert.equal(fountain.state.identities.get(["https://login.example", "alice-at-service"]).length, 0);
+    assert.equal(fountain.state.accounts.has(account), false);
+    assert.equal(well.root.owner, alice, "still referred to, and so kept");
+
+    // The name is free for another user.
+    const other = fountain.call(signedIn(fountain, "admin", "secret"), "createUser", [{ name: "alice", password: "new-pw" }]);
+    assert.notEqual(other, alice);
+    assert.equal(fountain.call(fountain.createSession(), "signIn", ["alice", "new-pw"]) !== null, true);
+
+    assert.throws(() => fountain.removeUser(alice), AuthenticationError);
+    assert.throws(() => fountain.enable(alice), AuthenticationError);
+    assert.throws(() => fountain.disable(alice), AuthenticationError);
+    assert.throws(() => fountain.removeUser(fountain.superUser), AuthenticationError);
+  });
 });
 
 describe("signing in from server code, and a local user", function () {

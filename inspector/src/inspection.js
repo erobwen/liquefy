@@ -77,6 +77,7 @@ export class Inspection {
       session: null, // the session the start was asked of: a new one asks again
       start: null, // where the inspector's explorer starts: the root, for who may inspect; otherwise the session
       inspecting: false, // whether the session may inspect
+      managing: false, // whether the session may manage users (mayCreateUsers)
       classesKnown: 0, // counts up when `classes` changes, for views to observe it
       held: null, // a reference in the hand, to put somewhere else
       message: null, // what the last action found, such as what keeps a removed object alive
@@ -102,12 +103,18 @@ export class Inspection {
 
   async begin(session) {
     let inspecting = false;
+    let managing = false;
     try {
-      inspecting = typeof(session.mayInspect) === "function" && await session.mayInspect();
+      [inspecting, managing] = await Promise.all([
+        typeof(session.mayInspect) === "function" ? session.mayInspect() : false,
+        typeof(session.mayManageUsers) === "function" ? session.mayManageUsers() : false,
+      ]);
     } catch (error) {
       inspecting = false; // a session class that is not inspectable
+      managing = false;
     }
     if (session !== this.store.session) return;
+    this.state.managing = managing === true;
     if (inspecting) {
       const [root, classes] = await Promise.all([session.inspectRoot(), session.inspectClasses()]);
       if (session !== this.store.session) return;
@@ -128,6 +135,7 @@ export class Inspection {
     this.store.world.transaction(() => {
       this.state.start = null;
       this.state.inspecting = false;
+      this.state.managing = false;
       this.state.classesKnown++;
       this.state.held = null;
       this.state.message = null;

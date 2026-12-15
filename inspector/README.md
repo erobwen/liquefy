@@ -1,8 +1,8 @@
 # Inspector
 
-*Steps 1 to 3 of [the plan](../documents/plan-inspector.md): the explorer; the explorer and the
-editor as components for applications; and the system page and the class inspector. Not
-published yet.*
+*Steps 1 to 4 of [the plan](../documents/plan-inspector.md): the explorer; the explorer and the
+editor as components for applications; the system page and the class inspector; and the users
+page. Not published yet.*
 
 The inspector of a Liquefy stack: browse and edit the shared objects of a running application,
 from the persistent root, in the application's own page. It is an ordinary Fountain client. It
@@ -26,7 +26,7 @@ mountInspector(fountain);
 In the browser, on the application's client store:
 
 ```javascript
-import { objectExplorer, systemPage, classInspector, inspectionOf, registerInspector } from "@liquefy/inspector";
+import { objectExplorer, systemPage, classInspector, usersPage, inspectionOf, registerInspector } from "@liquefy/inspector";
 
 registerInspector(store);                         // the inspector's classes: before the store connects
 export const inspection = inspectionOf(store);   // once, at the top of a module
@@ -34,6 +34,7 @@ inspection.state.inspecting;                      // whether to show the inspect
 objectExplorer(store)                             // the explorer, as a component
 systemPage(store)                                 // the system, as the server's layers measure it
 classInspector(store)                             // the server's classes, as a tree
+usersPage(store)                                  // the users, for who may create them
 ```
 
 The inspection is the inspector's state for a store, one for each store. It follows the
@@ -139,6 +140,26 @@ the class itself defines. A member clicked shows its source, as the server's eng
 "source" shows the whole class. The source is the server's: a client may not have the class, or
 have another version of it.
 
+## The users page
+
+For whoever the session's `mayCreateUsers()` allows, the super user by default
+(`inspection.state.managing`): the users, 25 at a time by the name they sign in by, or those
+whose name begins with what is typed. For each: the name they are shown as, whether they have a
+password, their identities at login services, their tokens (how many, and when the last ends;
+never the hashes), and their sessions now, with how many are connected.
+
+- **Add** a user who signs in by a name and a password (`session.createUser`).
+- **Disable** and **enable**: disabling ends their sessions and tokens.
+- **Set a password**, as an administrator's reset: their sessions are kept.
+- **Edit their fields**, in an editor of the user object.
+- **Remove**, after asking: Fountain's `removeUser` (user model, U7). They are disabled, their
+  account and identities are forgotten, and their name is free. Nothing is deleted: the page then
+  says what still keeps the user object, typically what they own.
+
+Not oneself, and not the super user or the local user. The list is a snapshot, asked again after
+each change: the only index of users is of their accounts, which no client reads, so it is read
+by a session method and given as plain rows, each naming its user by identity.
+
 ## The remote methods
 
 `inspectable` adds these to the session class. Each but `mayInspect` refuses a session that may
@@ -155,8 +176,14 @@ not inspect.
 | `inspectRecord(id)` | `{ id, class, record, tombstone }`: a stored record as JSON text, secrets left out, or null |
 | `inspectClassGraph()` | the registered classes and what they extend: `[{ id, name, registered, version, parent, flags…, members, statics, fields }]` |
 | `inspectSource(id, member, isStatic)` | the source of a class of the graph, or of a member of it, or null |
+| `mayManageUsers()` | whether this session may manage users: what `mayCreateUsers()` says |
+| `inspectUsers({ prefix, after, limit })` | `{ users, next }`: a page of rows of users, and the cursor of the next |
+| `inspectUser(id)` | one user's row |
+| `inspectUserObject(id)` | the user, as a reference |
+| `inspectDisableUser(id)`, `inspectEnableUser(id)`, `inspectSetPassword(id, password)`, `inspectRemoveUser(id)` | Fountain's operations; each gives the user's row after it |
 
-`inspectWhyAlive` and `inspectRecord` take an identity, not a reference: a reference to an
+The user methods ask `mayManageUsers()` rather than `mayInspect()`. `inspectWhyAlive`,
+`inspectRecord` and the user methods take an identity, not a reference: a reference to an
 object that was just taken out of what the session holds would be refused as an argument, and
 the record of an object no client may read is still shown. The source of the server's classes
 is shown to whoever may inspect: the super user, unless `mayInspect` says otherwise.
@@ -176,11 +203,14 @@ editing a part, a link, a refusal shown on a field, and a subscription the serve
 `system.test.js` covers the status object, measured while held and not after, the stored record
 without the password, the class graph with the fields, members and source of a class, and,
 rendered, the system page's measures and tools and the class inspector's drawing and source.
+`users.test.js` covers paging through the users, disabling, enabling, setting a password and
+removing, who may, and, rendered, adding, disabling, editing the fields of and removing users.
 
 ## Not done yet
 
 - Making an object of a class (only parts: `{ }` and `[ ]`), calling methods, the console, the
-  graph view of objects, users, validation, and standing alone.
+  graph view of objects, validation, and standing alone.
+- A live list of users, which needs an index of users that clients may read, in Fountain.
 - Of the system page: the files (roots, chosen paths, a sweep), the store's size and regions,
   exploring "as another user", and following a `whyAlive` path in the explorer.
 - Whether a field may be written is not known beforehand: every field can be edited, and a

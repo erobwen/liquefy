@@ -45,6 +45,9 @@ const fountain = createFountain({ well, Session: AppSession, superUser: { name: 
 
 **U6. A user decides over their own fields, and not over Fountain's.** `User.canWrite` allows a user to write their own fields, except `disabled` and `account`. An application that extends `User` may decide otherwise.
 
+**U7. Removing a user deletes nothing.** `fountain.removeUser(user)` disables the user, which ends their sessions and tokens (N4), and forgets their account and its identities at login services: the name they signed in by is free for another, and no one signs in as them again. The user object stays, disabled and with `account` null, for as long as anything refers to it, such as what they own, as every object does; when nothing does, the collector reclaims it. A removed user cannot be enabled or disabled. The super user and the local user are not removed.
+*Verified by:* a test in `userModel.test.js`.
+
 ---
 
 # 3. Sessions
@@ -111,7 +114,7 @@ Fetching an issuer's keys is the application's.
 
 `session.changePassword(present, next)` changes the password of the user that is signed in, who gives the present one.
 
-`fountain.makeUser`, `fountain.addIdentity`, `fountain.disable` and `fountain.enable` are the same operations for the application's server code, which runs as the system. Each is one transaction, or part of the one it is called in.
+`fountain.makeUser`, `fountain.addIdentity`, `fountain.disable`, `fountain.enable` and `fountain.removeUser` (U7) are the same operations for the application's server code, which runs as the system. Each is one transaction, or part of the one it is called in.
 
 `fountain.setPassword(user, password)` is an administrator's reset: the user signs in by their name with the new password. Their sessions and tokens are kept; to end them too, disable the user and enable them again.
 

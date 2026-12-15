@@ -9,7 +9,7 @@
  */
 
 import { model, Index, Synchronized, registerClasses } from "@liquefy/deepwell";
-import { RemoteError } from "@liquefy/fountain";
+import { RemoteError, User, AuthenticationError, AuthorizationError } from "@liquefy/fountain";
 import { INSPECT } from "./names.js";
 import { defineInspectorClasses, STATUS } from "./status.js";
 import { measure, freeze } from "./measures.js";
@@ -88,13 +88,7 @@ export function inspectable(Base) {
       const well = this.fountain.well;
       const object = well.objectFor(id);
       if (object === null || object === undefined) return null;
-      const path = well.whyAlive(object);
-      if (path === null) return null;
-      return Object.freeze(path.map((step) => {
-        const copy = { id: step.id, class: step.class };
-        if (step.field !== undefined) copy.field = step.field;
-        return Object.freeze(copy);
-      }));
+      return whyAliveOf(well, object);
     }
 
     /**
@@ -151,8 +145,171 @@ export function inspectable(Base) {
       if (member !== null && typeof(member) !== "string") throw new RemoteError("A member is named by a string.");
       return classSource(id, member, isStatic === true);
     }
+
+    /*------------------------------------------------------------------
+     *  Users: for whoever `mayCreateUsers()` allows, the super user by default
+     *-----------------------------------------------------------------*/
+
+    /** Whether this session may manage users: what `mayCreateUsers()` says, which is not remote itself. */
+    mayManageUsers() {
+      return this.user !== null && this.user !== undefined && this.mayCreateUsers() === true;
+    }
+
+    /**
+     * A page of the users, by the name they sign in by: `{ users, next }`, where each of `users`
+     * is a row of plain data with the user's identity (see `userRow`), and `next` the cursor
+     * to give as `after` for the next page, or null at the end. With `prefix`, the users whose
+     * name to sign in by begins so. A snapshot, not a live query: Fountain's only index of users
+     * is of their accounts, which no client reads.
+     */
+    inspectUsers({ prefix = "", after = null, limit = 25 } = {}) {
+      managing(this);
+      if (typeof(prefix) !== "string") throw new RemoteError("A prefix is a string.");
+      const size = Number.isInteger(limit) ? Math.max(1, Math.min(MAX_LIMIT, limit)) : 25;
+      const range = { limit: size + 1 };
+      if (prefix !== "") {
+        range.from = prefix;
+        range.before = prefix + "￿";
+      }
+      if (after !== null) {
+        if (typeof(after) !== "object" || !Number.isInteger(after.sequence)) throw new RemoteError("A cursor is what the last page gave as next.");
+        delete range.from;
+        range.after = { key: after.key, sequence: after.sequence };
+      }
+      const entries = this.fountain.state.accounts.entries(range);
+      const more = entries.length > size;
+      const page = more ? entries.slice(0, size) : entries;
+      const last = page[page.length - 1];
+      return Object.freeze({
+        users: Object.freeze(page.map((entry) => userRow(this.fountain, entry.member.user))),
+        next: more ? Object.freeze({ key: last.key, sequence: last.sequence }) : null,
+      });
+    }
+
+    /** One user's row, as `inspectUsers` gives it, by the user's identity: again after a change. */
+    inspectUser(id) {
+      managing(this);
+      return userRow(this.fountain, userOf(this, id));
+    }
+
+    /**
+     * The user of an identity, as a reference: given to the session, which may then subscribe to
+     * it, to edit its fields. A row names its user by identity, as a frozen value holds no reference.
+     */
+    inspectUserObject(id) {
+      managing(this);
+      return userOf(this, id);
+    }
+
+    /** Disables a user: they cannot sign in, and their sessions and tokens end. Not oneself. */
+    inspectDisableUser(id) {
+      managing(this);
+      const user = userOf(this, id);
+      if (user === this.user) throw new RemoteError("You cannot disable yourself.");
+      if (this.fountain.isSuperUser(user)) throw new RemoteError("The super user is not disabled.");
+      publicly(() => this.fountain.disable(user));
+      return userRow(this.fountain, user);
+    }
+
+    /** Enables a user who was disabled. */
+    inspectEnableUser(id) {
+      managing(this);
+      const user = userOf(this, id);
+      publicly(() => this.fountain.enable(user));
+      return userRow(this.fountain, user);
+    }
+
+    /** Sets a user's password, as an administrator's reset: their sessions and tokens are kept. */
+    inspectSetPassword(id, password) {
+      managing(this);
+      const user = userOf(this, id);
+      publicly(() => this.fountain.setPassword(user, password));
+      return userRow(this.fountain, user);
+    }
+
+    /**
+     * Removes a user (Fountain's user model, U7): disabled, their account forgotten, their name
+     * free. Nothing is deleted. Returns the user's row. What still keeps the user object is asked
+     * afterwards (`inspectWhyAlive`), of what is stored once this has been.
+     */
+    inspectRemoveUser(id) {
+      managing(this);
+      const user = userOf(this, id);
+      if (user === this.user) throw new RemoteError("You cannot remove yourself.");
+      publicly(() => this.fountain.removeUser(user));
+      return userRow(this.fountain, user);
+    }
   }
   return InspectableSession;
+}
+
+/** Throws unless the session may manage users. */
+function managing(session) {
+  if (!session.mayManageUsers()) throw new RemoteError("This session may not manage users.");
+}
+
+/** The user of an identity, or a refusal if it names no user. */
+function userOf(session, id) {
+  if (typeof(id) !== "string") throw new RemoteError("A user is named by their identity.");
+  const user = session.fountain.well.objectFor(id);
+  if (!(user instanceof User)) throw new RemoteError("That is not a user.");
+  return user;
+}
+/** Runs an operation of Fountain's, and says why it refused, if it did, to the client. */
+function publicly(operation) {
+  try {
+    return operation();
+  } catch (error) {
+    if (error instanceof AuthenticationError || error instanceof AuthorizationError) throw new RemoteError(error.message);
+    throw error;
+  }
+}
+
+/**
+ * What the users page shows of a user: their identity, the name they are shown as and the name they
+ * sign in by, whether they are disabled, the super user or the local user, whether they have a
+ * password, their identities at login services, their tokens (how many, and when the last one
+ * ends: never the hashes), and their sessions now, with how many connections those have.
+ */
+export function userRow(fountain, user) {
+  const account = user.account;
+  const sessions = fountain.sessionsOf(user);
+  let connections = 0;
+  for (const view of fountain.views) if (view.connection !== null && view.connection !== undefined && sessions.includes(view.session)) connections++;
+  let tokens = 0;
+  let lastExpiry = null;
+  if (account !== null) {
+    for (const token of account.tokens) {
+      tokens++;
+      if (lastExpiry === null || token.expires > lastExpiry) lastExpiry = token.expires;
+    }
+  }
+  return Object.freeze({
+    id: model.identityOf(user),
+    name: typeof(user.name) === "string" ? user.name : null,
+    signInName: account === null ? null : account.name,
+    removed: account === null,
+    disabled: user.disabled === true,
+    superUser: fountain.isSuperUser(user),
+    local: user === fountain.localUser,
+    password: account !== null && account.password !== null && account.password !== undefined,
+    identities: Object.freeze(account === null ? [] : [...account.identities].map((identity) => Object.freeze({ issuer: identity.issuer, subject: identity.subject }))),
+    tokens,
+    lastExpiry,
+    sessions: sessions.length,
+    connections,
+  });
+}
+
+/** The path that keeps an object alive, as frozen data, or null. */
+function whyAliveOf(well, object) {
+  const path = well.whyAlive(object);
+  if (path === null) return null;
+  return Object.freeze(path.map((step) => {
+    const copy = { id: step.id, class: step.class };
+    if (step.field !== undefined) copy.field = step.field;
+    return Object.freeze(copy);
+  }));
 }
 
 /** A stored record with what a password or a token is checked against left out. */

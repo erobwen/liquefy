@@ -1857,6 +1857,7 @@ export class Fountain {
 
   /** Disables a user: they cannot sign in, their sessions end, and their tokens are good no more. */
   disable(user) {
+    if (!user || !user.account) throw new AuthenticationError("Only a user with an account can be disabled: this one was removed.");
     this.well.atomic(() => {
       user.disabled = true;
       for (const token of [...user.account.tokens]) this.forgetToken(token);
@@ -1917,7 +1918,30 @@ export class Fountain {
 
   /** Enables a user who was disabled: they can sign in again. */
   enable(user) {
+    if (!user || !user.account) throw new AuthenticationError("Only a user with an account can be enabled: this one was removed.");
     this.well.atomic(() => { user.disabled = false; });
+  }
+
+  /**
+   * Removes a user (user-model.md U7): disables them, which ends their sessions and tokens, and
+   * forgets their account, with its identities at login services, so that the name they signed
+   * in by is free. Nothing is deleted: the user object stays, disabled and without an account,
+   * for as long as anything refers to it, such as what they own. The super user and the local
+   * user are not removed.
+   */
+  removeUser(user) {
+    if (!(user instanceof User) || user.account === null) throw new AuthenticationError("Only a user with an account can be removed.");
+    if (this.isSuperUser(user)) throw new AuthenticationError("The super user is not removed.");
+    if (user === this.localUser) throw new AuthenticationError("The local user is not removed.");
+    this.disable(user);
+    this.well.atomic(() => {
+      const account = user.account;
+      for (const identity of [...account.identities]) {
+        if (this.state.identities.has(identity)) this.state.identities.delete(identity);
+      }
+      if (this.state.accounts.has(account)) this.state.accounts.delete(account);
+      user.account = null;
+    });
   }
 
   /**

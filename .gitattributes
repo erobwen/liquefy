@@ -1,0 +1,3 @@
+# npm install rewrites a package's bin scripts with LF line endings on Windows: checked out
+# with LF too, they do not show as changed after every install.
+cascade.prerender/bin/*.js text eol=lf

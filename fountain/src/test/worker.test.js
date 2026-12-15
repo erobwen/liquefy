@@ -252,8 +252,10 @@ describe("how a worker ends (workers.md)", function () {
     const world = started(1);
     const seen = [];
     let handle = null;
+    // Pinged often, to see pongs soon. Missed: 50 gives a slow machine 2 s to start the worker,
+    // which is not what is tested: at 3, a busy machine had it ended as unresponsive first.
     const jobs = world.fountain.startJobs({
-      handlers: { hold: async (job, { fork }) => { handle = fork(ENDING, { user: world.worker, env: { WORKER_END: "hold" }, heartbeat: { every: 40, missed: 3 } }); await handle.exited; } },
+      handlers: { hold: async (job, { fork }) => { handle = fork(ENDING, { user: world.worker, env: { WORKER_END: "hold" }, heartbeat: { every: 40, missed: 50 } }); await handle.exited; } },
     });
     const job = world.well.atomic(() => world.fountain.enqueue(new Job("hold")));
     world.well.onCommit(() => { if (job.worker) seen.push(job.worker.lastSeen); });

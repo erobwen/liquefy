@@ -11,7 +11,8 @@
 import { Component } from "@liquefy/cascade.component";
 import { div, span, h1, select, option, text } from "@liquefy/cascade.dom";
 import { button, tabBar } from "@liquefy/cascade.ui";
-import { store, transport, ui, Picture, signIn, signOut, TABS, inTree } from "./state.js";
+import { objectExplorer } from "@liquefy/inspector";
+import { store, transport, ui, Picture, signIn, signOut, TABS, inTree, inspection } from "./state.js";
 import { loading, isLoaded, spinner, placeholder } from "./loading.js";
 import { idOf, colours, chip, jobBadge, pictureBox } from "./parts.js";
 import { explore } from "./Explore.js";
@@ -52,7 +53,8 @@ class SignIn extends Component {
     return div(
       { style: { padding: "48px", display: "flex", flexDirection: "column", alignItems: "center", gap: "14px" } },
       div({ style: { fontSize: "16px" } }, text("Sign in as one of the example users. Use another in another tab.")),
-      div({ style: { display: "flex", gap: "10px" } }, ...["ann", "ben", "cy"].map((name) => button({ key: name }, text(name), () => attempt(name)))),
+      div({ style: { display: "flex", gap: "10px" } }, ...["ann", "ben", "cy", "admin"].map((name) => button({ key: name }, text(name), () => attempt(name)))),
+      div({ style: { fontSize: "13px", color: "#868e96" } }, text("admin is the super user, who also has the Inspect tab: the library's raw data.")),
       this.failed ? div({ style: { color: "#c92a2a" } }, text("That did not work.")) : null,
     );
   }
@@ -172,13 +174,20 @@ function convert() {
   );
 }
 
-const tabLabels = { explore: "Explore", batch: "Batch convert", convert: "Convert" };
+const tabLabels = { explore: "Explore", batch: "Batch convert", convert: "Convert", inspect: "Inspect" };
 
+/** The tabs: the Inspect tab for who may inspect, the super user. */
 function tabs() {
+  const keys = inspection.state.inspecting ? [...TABS, "inspect"] : TABS;
   return div(
     { style: { padding: "0 20px", background: "#ffffff", borderBottom: "1px solid #dde1e6" } },
-    tabBar({ key: "tabs", tabs: TABS.map((key) => ({ key, title: tabLabels[key] })), selected: ui.tab, onSelect: (key) => { ui.tab = key; } }),
+    tabBar({ key: "tabs", tabs: keys.map((key) => ({ key, title: tabLabels[key] })), selected: ui.tab, onSelect: (key) => { ui.tab = key; } }),
   );
+}
+
+/** The Inspect tab: the inspector's explorer, from the persistent root, on this page's store. */
+function inspect() {
+  return div({ key: "inspect", style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0, background: "#ffffff" } }, objectExplorer(store, { key: "explorer" }));
 }
 
 export class App extends Component {
@@ -194,7 +203,7 @@ export class App extends Component {
       content = loading(library, () => div(
         { key: "library", style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0 } },
         tabs(),
-        ui.tab === "explore" ? explore(library) : ui.tab === "batch" ? batch(library) : convert(),
+        ui.tab === "explore" ? explore(library) : ui.tab === "batch" ? batch(library) : ui.tab === "inspect" && inspection.state.inspecting ? inspect() : convert(),
       ), { height: 200 });
     }
     return div({ style: { height: "100%", display: "flex", flexDirection: "column" } }, header(), content);

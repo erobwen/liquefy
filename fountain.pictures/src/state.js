@@ -10,6 +10,7 @@
 import { world, ensure, observable } from "@liquefy/cascade.component";
 import { createClientStore } from "@liquefy/fountain/client";
 import { connectWebSocket } from "@liquefy/fountain/client/websocket";
+import { inspectionOf } from "@liquefy/inspector";
 import { defineClasses, CODE } from "../shared/classes.js";
 
 function stored(key) {
@@ -48,6 +49,12 @@ export const { PicturesPicture: Picture, PicturesConversion: Conversion } = clas
 export const transport = connectWebSocket(store, (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/fountain");
 
 /**
+ * The inspector's view of this store: it asks the session whether it may inspect, and for the
+ * super user starts from the persistent root. `inspection.state.inspecting` gives the Inspect tab.
+ */
+export const inspection = inspectionOf(store);
+
+/**
  * What only this page knows: which tab is shown, which pictures are selected in the explorer,
  * which original the Convert tab shows and which node of its tree is picked, the format and
  * operation chosen for converting, and what is searched for. Never shared, never stored.
@@ -55,6 +62,7 @@ export const transport = connectWebSocket(store, (location.protocol === "https:"
 export const TABS = ["explore", "batch", "convert"];
 export const ui = observable({
   tab: "explore",
+
   selected: observable({}), // a picture's local id → the picture
   root: null, // the original whose conversions the Convert tab shows
   node: null, // the node picked in its tree: the original, or something converted from it

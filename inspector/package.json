@@ -1,0 +1,53 @@
+{
+  "name": "@liquefy/inspector",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The inspector of a Liquefy stack: browse and edit the shared objects of a running application, from the persistent root, as its users may.",
+  "keywords": [
+    "inspector",
+    "debugging",
+    "object database",
+    "fountain",
+    "cascade",
+    "liquefy"
+  ],
+  "author": "Robert Renbris",
+  "license": "ISC",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./server": "./src/server.js"
+  },
+  "files": [
+    "src",
+    "!src/test",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "mocha ./test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/erobwen/liquefy.git",
+    "directory": "inspector"
+  },
+  "bugs": {
+    "url": "https://github.com/erobwen/liquefy/issues"
+  },
+  "homepage": "https://github.com/erobwen/liquefy/tree/main/inspector#readme",
+  "dependencies": {
+    "@liquefy/deepwell": "^0.2.3",
+    "@liquefy/fountain": "^0.2.3"
+  },
+  "peerDependencies": {
+    "@liquefy/cascade.component": "^4.0.0",
+    "@liquefy/cascade.dom": "^4.0.0",
+    "@liquefy/cascade.ui": "^4.0.0"
+  },
+  "devDependencies": {
+    "@liquefy/aquifer": "^0.2.0",
+    "jsdom": "^24.1.1",
+    "mocha": "^12.0.3"
+  }
+}

@@ -215,6 +215,7 @@ export class ClientStore {
     this.objects = new Map(); // identity → object: held, or a stub (one instance per identity, O4)
     this.held = new Set(); // identities whose fields are present
     this.stubClasses = new Map(); // identity → class name, for stubs
+    this.unknownClasses = new WeakMap(); // object → the name of its class on the server, which this store does not have
     this.temps = new Map(); // temporary identity → object made here, not yet named by the server
     this.tempOf = new WeakMap(); // object → its temporary identity
     this.sharedTimes = new WeakMap(); // object → how many times it has been made shared
@@ -1496,6 +1497,7 @@ export class ClientStore {
     if (this.temps.has(id)) return this.temps.get(id);
     const name = className || this.stubClasses.get(id) || OBJECT_CLASS;
     let target;
+    let unknown = false;
     if (name === ARRAY_CLASS) target = [];
     else if (name === OBJECT_CLASS) target = {};
     else {
@@ -1506,8 +1508,10 @@ export class ClientStore {
       const entry = this.model.findClass(name) || null;
       if (entry === null && className !== null) this.errors.push("Unknown class \"" + name + "\" of " + id + " (data model C4).");
       target = Object.create(entry ? entry.Class.prototype : Object.prototype);
+      unknown = entry === null;
     }
     const object = this.model.adopt(target);
+    if (unknown) this.unknownClasses.set(object, name);
     this.model.setIdentity(object, id);
     this.objects.set(id, object);
     this.world.meta(object).sync = this.world.observable({ loaded: "unloaded", subscriptions: 0, gated: false, locked: false, left: false, outOfSync: false });
@@ -1516,6 +1520,16 @@ export class ClientStore {
 
   syncOf(object) {
     return this.world.meta(object).sync;
+  }
+
+  /**
+   * The name of an object's class as the server has it: "Object" or "Array" for a part, and the
+   * name of a class this store does not have for an object of one, which is made without a class
+   * (data model C4). For a generic client, such as the inspector, that shows what it does not know.
+   */
+  classNameOf(object) {
+    const unknown = this.unknownClasses.get(object);
+    return unknown !== undefined ? unknown : this.model.classNameOf(object);
   }
 
   markLoading(object) {
@@ -1793,7 +1807,7 @@ export class ClientStore {
   /** An object that left every selection becomes a stub: its fields are removed (data model S5). */
   leaveHeld(id, object) {
     this.held.delete(id);
-    this.stubClasses.set(id, this.model.classNameOf(object));
+    this.stubClasses.set(id, this.classNameOf(object));
     if (Array.isArray(object)) object.splice(0, object.length);
     else for (const key of Object.keys(object)) delete object[key];
     this.lockStates.delete(id);

@@ -26,6 +26,7 @@ import { open, registerClasses, Synchronized, synchronized, Index } from "@lique
 import { fileRoot } from "@liquefy/deepwell/files";
 import { createFountain, Session, Job, runProcess, RemoteError } from "@liquefy/fountain";
 import { serveWebSockets } from "@liquefy/fountain/websocket";
+import { inspectable, mountInspector } from "@liquefy/inspector/server";
 import { defineClasses, selectors, tagsOf, CODE, FORMATS, OPERATIONS, PAGE_SIZE, TAG_LIMIT } from "./shared/classes.js";
 import { infoOf } from "./converter/images.js";
 import { generateOriginals } from "./converter/generate.js";
@@ -256,8 +257,11 @@ const contexts = new WeakMap(); // fountain → { files, originals, delay, verif
 /**
  * The session: every method here is a remote method. Each is answered at once: it changes the
  * shared objects and queues jobs, and the work is done afterwards (guide, section 2.2).
+ *
+ * It is inspectable: the super user can browse and repair the library's raw data in the
+ * inspector (@liquefy/inspector), whose remote methods are added here.
  */
-class PicturesSession extends Session {
+class PicturesSession extends inspectable(Session) {
   signedIn() {
     this.home = this.fountain.well.root.library;
     // The user's name, on the session that every client of it holds: the user object itself is
@@ -819,6 +823,7 @@ export async function startServer({ port = 5191, vite = true, data = null, origi
   const fountain = createFountain({ well, Session: PicturesSession, superUser: { name: "admin", password: PASSWORD }, code: CODE });
   contexts.set(fountain, { files, originals, delay, verifyDelay, thumbnailDelay });
   for (const [name, rules] of Object.entries(selectors)) fountain.registerSelector(name, rules);
+  mountInspector(fountain);
 
   if (well.root.library === undefined) {
     const admin = fountain.sessionFor(fountain.superUser);

@@ -1,6 +1,7 @@
 # Plan: the inspector
 
-Status: **idea** (2026-12-14). Nothing is built. This document says what the inspector is, how it
+Status: **step 1 built** (2026-12-15): the explorer, in [inspector/](../inspector/README.md),
+mounted in the picture library. The rest is an idea. This document says what the inspector is, how it
 fits the stack as it is today, what the stack lacks for it, and in what order to build it.
 
 ## What it is

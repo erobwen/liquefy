@@ -29,7 +29,8 @@
     "deepwell",
     "fountain",
     "fountain.demo",
-    "fountain.pictures"
+    "fountain.pictures",
+    "inspector"
   ],
   "scripts": {
     "start": "node scripts/serve-site.mjs",

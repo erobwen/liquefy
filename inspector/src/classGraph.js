@@ -18,14 +18,15 @@ let cached = null; // { signature, graph, classes: Map(id → Class) }
  * Every registered class, and every class it extends, as nodes of a tree:
  *
  *   { id, name, registered, version, parent, index, weak, serverOnly, volatile, clients,
- *     presence, statics, members, fields }
+ *     presence, standIn, statics, members, fields }
  *
  * `id` names the node in this server's run; `registered` is the name records give it, or null
  * for a class only extended; `parent` is the id of the class it extends, or null. `members` are
  * the methods and accessors its prototype defines itself, `statics` what the class does, each
  * `{ name, kind }` with kind "method", "get", "set", "get set", "class" or "value" (a static
  * value's `value` is given if it is a number, a string or a boolean). `fields` are the fields
- * its own constructor assigns, read from its source: a good guess, not a declaration.
+ * its own constructor assigns, read from its source: a good guess, not a declaration. `standIn`
+ * is true for a class the standalone inspector registered in place of one it was not given.
  */
 export function classGraph() {
   const signature = model.classesSignature();
@@ -60,6 +61,7 @@ export function classGraph() {
       volatile: Class.volatile === true,
       clients: Class.clients === true,
       presence: Class.presence === true,
+      standIn: Class.standIn === true,
       statics: membersOf(Class, ["length", "name", "prototype"]),
       members: membersOf(Class.prototype, ["constructor"]),
       fields: constructorFields(Class),
@@ -205,3 +207,167 @@ function blank(source) {
   }
   return out;
 }
+
+/*------------------------------------------------------------------
+ *  References between classes: what the stored records refer to
+ *-----------------------------------------------------------------*/
+
+/** What is read for the references at most: records of one class, and records in all. */
+const PER_CLASS = 200;
+const TOTAL = 10000;
+/** The most elements of one array, and items of one map or set, looked at. */
+const PER_COLLECTION = 100;
+/** The most nodes of one index read, to find what its members are. */
+const PER_INDEX = 20;
+/** How deep into classless parts a path is followed. */
+const PART_DEPTH = 3;
+
+const ROOT_ID = "root";
+const INDEX_NODE = "Deepwell.IndexNode";
+const RECORD_FIELDS = new Set(["$class", "$version", "$elements", "$indexes", "$dependents", "$pins"]);
+
+/**
+ * The references between classes, found by reading a sample of the stored records from the
+ * root on: at most PER_CLASS records of each class are read for what they refer to, and TOTAL in
+ * all. Each kind of reference is one edge:
+ *
+ *   { from, to, field, via, weak, count }
+ *
+ * `from` and `to` are the names records give the classes (`from` is "(root)" for the
+ * persistent root); `field` is the field, a path "a.b" through classless parts; `via` is
+ * "field" for a reference in a field, "list" for one in an array, "set" or "map" for one in a
+ * set or the values of a map, and "entries" for the members of an index; `weak` is whether the
+ * reference is weak; `count` how many such references the sample found. What is not in the
+ * sample is not found: an edge is evidence, and its absence is not.
+ *
+ * Returns `{ edges, read, complete }`, `complete` false when a limit stopped the reading.
+ */
+export function classReferences(well) {
+  const db = well.db;
+  const edges = new Map(); // key → edge
+  const classOf = new Map(); // id → $class of a record read
+  const waiting = new Map(); // id → [context] of records still to be read
+  const expanded = new Map(); // class name → records of it read for their references
+  const indexNodes = new Map(); // an index's context key → its nodes read
+  let queue = [ROOT_ID];
+  let read = 0;
+  let complete = true;
+  waiting.set(ROOT_ID, []);
+
+  const addEdge = (context, to) => {
+    const key = context.from + "\u0000" + context.field + "\u0000" + context.via + "\u0000" + context.weak + "\u0000" + to;
+    const edge = edges.get(key);
+    if (edge !== undefined) edge.count++;
+    else edges.set(key, { from: context.from, to, field: context.field, via: context.via, weak: context.weak, count: 1 });
+  };
+
+  // A reference, met in a context: resolved now if its record was read, or when it is.
+  const reach = (id, context) => {
+    if (classOf.has(id)) {
+      const name = classOf.get(id);
+      if (name !== null && name !== OBJECT_CLASS_NAME && name !== ARRAY_CLASS_NAME && name !== INDEX_NODE) addEdge(context, name);
+      return; // a part shared between two holders is followed from the first only
+    }
+    if (waiting.has(id)) {
+      waiting.get(id).push(context);
+      return;
+    }
+    waiting.set(id, [context]);
+    queue.push(id);
+  };
+
+  // The references in a field's value, encoded as records hold them.
+  const valueRefs = (value, context, depth = 0) => {
+    if (value === null || typeof(value) !== "object" || depth > 4) return;
+    if (typeof(value.$ref) === "string") reach(value.$ref, context);
+    else if (typeof(value.$weak) === "string") reach(value.$weak, { ...context, weak: true });
+    else if (Array.isArray(value.$map)) {
+      for (const pair of value.$map.slice(0, PER_COLLECTION)) {
+        if (Array.isArray(pair)) valueRefs(pair[1], { ...context, via: "map" }, depth + 1);
+      }
+    } else if (Array.isArray(value.$set)) {
+      for (const item of value.$set.slice(0, PER_COLLECTION)) valueRefs(item, { ...context, via: "set" }, depth + 1);
+    } else if (Array.isArray(value)) {
+      for (const item of value.slice(0, PER_COLLECTION)) valueRefs(item, context, depth + 1);
+    }
+  };
+
+  const fieldsOf = (record, context, prefix, depth) => {
+    for (const [key, value] of Object.entries(record)) {
+      if (RECORD_FIELDS.has(key)) continue;
+      const name = key.startsWith("$$") ? key.slice(1) : key;
+      valueRefs(value, { from: context.from, field: prefix + name, via: "field", weak: false, depth, index: null }, 0);
+    }
+  };
+
+  while (queue.length > 0) {
+    const round = queue;
+    queue = [];
+    const records = db.getMany(round);
+    for (const id of round) {
+      const contexts = waiting.get(id) || [];
+      waiting.delete(id);
+      const record = records.get(id);
+      const name = record === undefined ? null : (typeof(record.$class) === "string" ? record.$class : OBJECT_CLASS_NAME);
+      classOf.set(id, name);
+      if (record === undefined) continue;
+      if (name === OBJECT_CLASS_NAME && id !== ROOT_ID) {
+        // A classless part: its fields belong to its holder, as a path.
+        const context = contexts[0];
+        if (context !== undefined && context.depth < PART_DEPTH && read < TOTAL) {
+          read++;
+          fieldsOf(record, context, context.field + ".", context.depth + 1);
+        }
+      } else if (name === ARRAY_CLASS_NAME) {
+        const context = contexts[0];
+        if (context !== undefined && read < TOTAL) {
+          read++;
+          const list = { ...context, via: context.via === "field" ? "list" : context.via };
+          for (const item of (record.$elements || []).slice(0, PER_COLLECTION)) valueRefs(item, list, 0);
+          if ((record.$elements || []).length > PER_COLLECTION) complete = false;
+        }
+      } else if (name === INDEX_NODE) {
+        const context = contexts[0];
+        if (context === undefined || context.index === null) continue;
+        const count = indexNodes.get(context.index) || 0;
+        if (count >= PER_INDEX || read >= TOTAL) {
+          complete = false;
+          continue;
+        }
+        indexNodes.set(context.index, count + 1);
+        read++;
+        // An inner node refers to nodes, a leaf to members: both are followed in the same context.
+        for (const [key, value] of Object.entries(record)) {
+          if (/^r\d+$/.test(key)) valueRefs(value, context, 0);
+        }
+      } else {
+        for (const context of contexts) addEdge(context, id === ROOT_ID ? "(root)" : name);
+        const from = id === ROOT_ID ? "(root)" : name;
+        const count = expanded.get(from) || 0;
+        if (count >= PER_CLASS || read >= TOTAL) {
+          complete = false;
+          continue;
+        }
+        expanded.set(from, count + 1);
+        read++;
+        let Class = null;
+        try {
+          Class = id === ROOT_ID ? null : model.findClass(name).Class;
+        } catch (error) {
+          Class = null; // a class this server does not have: its fields are read all the same
+        }
+        if (Class !== null && Class !== undefined && (Class === Index || Class.prototype instanceof Index)) {
+          // An index: its tree is followed to its members, which are its entries. The tree of
+          // what keys read (`dependencies`) is not.
+          if (record.root !== undefined) valueRefs(record.root, { from, field: "entries", via: "entries", weak: Class.weak === true, depth: 0, index: id }, 0);
+          continue;
+        }
+        fieldsOf(record, { from }, "", 0);
+      }
+    }
+  }
+  return freeze({ edges: [...edges.values()], read, complete });
+}
+
+const OBJECT_CLASS_NAME = "Object";
+const ARRAY_CLASS_NAME = "Array";

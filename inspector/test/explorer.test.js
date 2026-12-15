@@ -102,6 +102,35 @@ describe("the inspection", function () {
     tree.dispose();
   });
 
+  it("makes objects of the classes the client has", async function () {
+    const { store, transport } = await client(server, "admin", { inspector: true });
+    transports.push(transport);
+    const inspection = inspectionOf(store);
+    await until(() => inspection.state.start !== null && inspection.classes.size > 0, "the root and the classes");
+    assert.deepEqual(inspection.creatableClasses(), ["InspectedBoard", "InspectedCard"]); // not the stack's, not the inspector's
+    const tree = new ExplorerTree(inspection, inspection.state.start);
+    tree.attach(keyOf([]), inspection.state.start);
+    await until(() => inspection.isLoaded(inspection.state.start), "the root's fields");
+    const board = inspection.state.start.board;
+    tree.attach(keyOf([fieldStep("board")]), board);
+    await until(() => inspection.isLoaded(board), "the board");
+
+    const card = inspection.create(board.cards, null, "InspectedCard");
+    assert.equal(store.classNameOf(card), "InspectedCard");
+    inspection.create(board, "another", "InspectedBoard");
+    await until(() => store.pending.length === 0, "the new objects to be stored");
+    const stored = server.well.root.board;
+    assert.equal(stored.cards.length, 4);
+    assert.equal(stored.cards[3].done, false);
+    assert.equal(stored.another.constructor.name, "Board");
+    assert.equal(stored.another.settings.colour, "yellow");
+
+    // A class that is not there makes nothing, and says so.
+    assert.equal(inspection.create(board, "nothing", "NoSuchClass"), null);
+    assert.match(inspection.state.message, /Could not make NoSuchClass/);
+    tree.dispose();
+  });
+
   it("lists an index's members, which the client has no class for", async function () {
     const { store, transport } = await client(server, "admin");
     transports.push(transport);

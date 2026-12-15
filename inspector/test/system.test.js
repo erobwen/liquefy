@@ -1,5 +1,5 @@
 import assert from "assert";
-import { model } from "@liquefy/deepwell";
+import { model, synchronized } from "@liquefy/deepwell";
 import { measuring } from "../src/server.js";
 import { inspectionOf } from "../src/inspection.js";
 import { until, startServer, client } from "./support/server.js";
@@ -119,6 +119,40 @@ describe("the system page's server side", function () {
     assert.equal(await store.session.inspectSource(card.id, "nothing"), null);
     assert.equal(await store.session.inspectSource("c0"), null);
   });
+
+  it("finds the references between classes in the stored records", async function () {
+    const store = await admin();
+    const { well } = server;
+    well.atomic(() => {
+      const cards = well.root.board.cards;
+      well.root.extra = synchronized({
+        part: synchronized({ first: cards[0] }),
+        byText: new Map([["two", cards[1]]]),
+        done: new Set([cards[2]]),
+      });
+    });
+    try {
+      const { edges, read, complete } = await store.session.inspectClassReferences();
+      const find = (from, field, to) => edges.find((edge) => edge.from === from && edge.field === field && edge.to === to);
+      assert.ok(read > 0);
+      assert.equal(complete, true);
+      assert.equal(find("(root)", "board", "InspectedBoard").via, "field");
+      const cards = find("InspectedBoard", "cards", "InspectedCard");
+      assert.equal(cards.via, "list");
+      assert.equal(cards.count, 3);
+      const entries = find("InspectedCardsByText", "entries", "InspectedCard");
+      assert.equal(entries.via, "entries");
+      assert.equal(entries.weak, false);
+      assert.equal(entries.count, 3);
+      assert.equal(find("(root)", "extra.part.first", "InspectedCard").via, "field");
+      assert.equal(find("(root)", "extra.byText", "InspectedCard").via, "map");
+      assert.equal(find("(root)", "extra.done", "InspectedCard").via, "set");
+      // Classless parts and index nodes are not classes of their own here.
+      assert.ok(!edges.some((edge) => ["Object", "Array", "Deepwell.IndexNode"].includes(edge.to)));
+    } finally {
+      well.atomic(() => { delete well.root.extra; });
+    }
+  });
 });
 
 describe("the system page and the class inspector", function () {
@@ -222,5 +256,51 @@ describe("the system page and the class inspector", function () {
     await until(() => elementWithText(element, "div", "Fountain.Account") === undefined, "the stack's classes to go");
     assert.ok(elementWithText(element, "div", "Synchronized") !== undefined);
     assert.ok(elementWithText(element, "div", "InspectableSession") !== undefined); // extended by the application's session class
+  });
+
+  it("draws the references between classes, with inheritance or without", async function () {
+    const store = await signIn("admin");
+    const { element } = render(() => components.classInspector(store, { key: "classes" }));
+    await until(() => elementWithText(element, "div", "InspectedBoard") !== undefined, "the drawing");
+    const box = (words) => [...element.querySelectorAll("label")].find((each) => each.textContent === words).querySelector("input");
+    const toggle = (words, checked) => {
+      const input = box(words);
+      input.checked = checked;
+      input.dispatchEvent(new window.Event("change", { bubbles: true }));
+    };
+    const drawn = () => {
+      const image = element.querySelector("img");
+      return image === null ? "" : decodeURIComponent(image.getAttribute("src"));
+    };
+
+    // References only: an entity diagram, of the classes the references join.
+    toggle("the stack's own classes", false);
+    toggle("inheritance", false);
+    toggle("references", true);
+    await until(() => element.textContent.includes("records read"), "the references");
+    assert.ok(elementWithText(element, "div", "(root)") !== undefined);
+    assert.ok(elementWithText(element, "div", "InspectedCard") !== undefined);
+    assert.ok(elementWithText(element, "div", "InspectedCardsByText") !== undefined);
+    assert.equal(elementWithText(element, "div", "Synchronized"), undefined); // only extended: no references
+    assert.ok(drawn().includes(">cards[]<"));
+    assert.ok(drawn().includes(">entries[…]<"));
+    assert.ok(drawn().includes(">board<"));
+    assert.ok(!drawn().includes("url(#extends)"));
+
+    // A class shows what it refers to, and what refers to it.
+    click(elementWithText(element, "div", "InspectedCard"));
+    await until(() => element.textContent.includes("referred to by"), "the card's references");
+    assert.ok(element.textContent.includes("InspectedBoardcards[]×3"));
+
+    // Both: what extends what, dashed, among the references.
+    toggle("inheritance", true);
+    await until(() => drawn().includes("url(#extends)"), "the inheritance edges");
+    assert.ok(elementWithText(element, "div", "Synchronized") !== undefined);
+    assert.ok(drawn().includes(">cards[]<"));
+
+    // Inheritance only: the tree, as before.
+    toggle("references", false);
+    await until(() => !drawn().includes("cards[]"), "the references to go");
+    assert.ok(elementWithText(element, "div", "InspectedBoard") !== undefined);
   });
 });

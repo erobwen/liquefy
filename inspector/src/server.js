@@ -13,13 +13,30 @@ import { RemoteError, User, AuthenticationError, AuthorizationError } from "@liq
 import { INSPECT } from "./names.js";
 import { defineInspectorClasses, STATUS, VALIDATION } from "./status.js";
 import { measure, freeze } from "./measures.js";
-import { classGraph, classSource } from "./classGraph.js";
+import { classGraph, classSource, classReferences } from "./classGraph.js";
 
-export { INSPECT, STATUS, classGraph, classSource, measure };
+export { INSPECT, STATUS, classGraph, classSource, classReferences, measure };
 
-/** The inspector's classes, as the server has them: registered once this module is imported. */
-export const inspectorClasses = defineInspectorClasses({ Synchronized });
-registerClasses(inspectorClasses);
+/**
+ * The inspector's classes, as the server has them: registered once this module is imported. A
+ * second copy of this module, as Node loads on Windows when one file is reached under two
+ * spellings of its drive, takes those the first registered.
+ */
+export const inspectorClasses = (() => {
+  const defined = defineInspectorClasses({ Synchronized });
+  const classes = {};
+  for (const [name, Class] of Object.entries(defined)) {
+    let registered = null;
+    try {
+      registered = model.findClass(name).Class;
+    } catch (error) {
+      registered = null;
+    }
+    classes[name] = registered || Class;
+    if (registered === null) registerClasses({ [name]: Class });
+  }
+  return classes;
+})();
 const InspectorStatus = inspectorClasses[STATUS];
 const InspectorValidation = inspectorClasses[VALIDATION];
 
@@ -134,6 +151,16 @@ export function inspectable(Base) {
     inspectClassGraph() {
       allowed(this);
       return classGraph();
+    }
+
+    /**
+     * The references between the classes, found in a sample of the stored records: see
+     * `classReferences` in classGraph.js. For the class inspector to draw a diagram of what
+     * refers to what. It reads some thousands of records, so it is asked for when it is shown.
+     */
+    inspectClassReferences() {
+      allowed(this);
+      return classReferences(this.fountain.well);
     }
 
     /**

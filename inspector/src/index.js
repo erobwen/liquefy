@@ -10,6 +10,7 @@ export { classInspector, ClassInspector } from "./ClassInspector.js";
 export { usersPage, UsersPage } from "./Users.js";
 export { validationPage, ValidationPage } from "./Validation.js";
 export { maintenanceNotice, MaintenanceNotice } from "./MaintenanceNotice.js";
+export { inspector, Inspector, PAGES } from "./Inspector.js";
 export { inspectionOf, registerInspector, Inspection, ExplorerTree, isLoaded, describeWhy } from "./inspection.js";
 export { loading, placeholder, labelOf } from "./parts.js";
 export { display, literal, deepFreeze } from "./values.js";

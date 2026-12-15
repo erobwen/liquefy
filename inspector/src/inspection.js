@@ -179,6 +179,44 @@ export class Inspection {
     });
   }
 
+  /**
+   * The classes an object may be made of here: those this client has registered, but the
+   * stack's own, and those the server says are indexes, server only or volatile, which are made
+   * by the server. By name, sorted.
+   */
+  creatableClasses() {
+    const model = this.store.model;
+    this.state.classesKnown; // observed: what the server says of the classes
+    const names = model.classesSignature().split(",").filter((entry) => entry !== "").map((entry) => entry.slice(0, entry.lastIndexOf(":")));
+    return names.filter((name) => {
+      if (/^(Fountain|Deepwell|Inspector)\./.test(name)) return false;
+      const known = this.classes.get(name);
+      if (known !== undefined && (known.index || known.serverOnly || known.volatile)) return false;
+      const { Class } = model.findClass(name);
+      return Class.presence !== true && Class.volatile !== true && Class.serverOnly !== true;
+    }).sort();
+  }
+
+  /**
+   * Makes an object of a class, by its constructor with no arguments, and adds it to a field
+   * or an array: stored with the write, if the server lets the session create it (`canCreate`);
+   * if not, the write is refused and the field says why. A constructor that throws without its
+   * arguments makes nothing, and the message says so.
+   */
+  create(holder, field, name) {
+    let object;
+    try {
+      const { Class } = this.store.model.findClass(name);
+      this.store.world.transaction(() => { object = new Class(); });
+    } catch (error) {
+      this.state.message = "Could not make " + name + " without arguments: " + error.message;
+      return null;
+    }
+    this.state.message = null;
+    this.add(holder, field, object);
+    return object;
+  }
+
   /** Adds a field to an object, or an element at the end of an array. */
   add(holder, field, value) {
     this.store.world.transaction(() => {
@@ -231,6 +269,11 @@ export class Inspection {
       this.graphAsked.graph.catch(() => { this.graphAsked = undefined; });
     }
     return this.graphAsked.graph;
+  }
+
+  /** The references between classes, in a sample of the stored records (inspectClassReferences): asked each time. */
+  classReferences() {
+    return this.store.session.inspectClassReferences();
   }
 
   /** The source of a class of the graph, or of one of its members: asked each time. */

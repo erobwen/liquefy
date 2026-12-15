@@ -11,7 +11,7 @@
 import { Component } from "@liquefy/cascade.component";
 import { div, span, h1, select, option, text } from "@liquefy/cascade.dom";
 import { button, tabBar } from "@liquefy/cascade.ui";
-import { objectExplorer, systemPage, classInspector, usersPage, validationPage, maintenanceNotice } from "@liquefy/inspector";
+import { inspector, maintenanceNotice } from "@liquefy/inspector";
 import { store, transport, ui, Picture, signIn, signOut, TABS, inTree, inspection } from "./state.js";
 import { loading, isLoaded, spinner, placeholder } from "./loading.js";
 import { idOf, colours, chip, jobBadge, pictureBox } from "./parts.js";
@@ -185,27 +185,14 @@ function tabs() {
   );
 }
 
-const inspectLabels = { objects: "Objects", system: "System", classes: "Classes", users: "Users", validation: "Validation" };
-
 /**
- * The Inspect tab, on this page's store: the inspector's explorer, from the persistent root; the
- * system, as the server's layers measure it; the classes, as the server has registered them; and
- * the users, for who may create them; and validation, every layer checked against itself.
+ * The Inspect tab, on this page's store: the inspector's pages, the explorer from the persistent
+ * root, the system, the classes, the users and validation. Which is shown is kept in `ui`, so
+ * that it is still shown when the tab is left and come back to. The page shows the maintenance
+ * notice itself, over every tab.
  */
 function inspect() {
-  const page = ui.inspect;
-  return div(
-    { key: "inspect", style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0, background: "#ffffff", overflow: "auto" } },
-    div(
-      { style: { padding: "0 12px", borderBottom: "1px solid #e9ecef" } },
-      tabBar({ key: "inspect-tabs", tabs: Object.keys(inspectLabels).map((key) => ({ key, title: inspectLabels[key] })), selected: page, onSelect: (key) => { ui.inspect = key; } }),
-    ),
-    page === "system" ? systemPage(store, { key: "system" })
-      : page === "classes" ? classInspector(store, { key: "classes" })
-      : page === "users" ? usersPage(store, { key: "users" })
-      : page === "validation" ? validationPage(store, { key: "validation" })
-      : objectExplorer(store, { key: "explorer" }),
-  );
+  return inspector(store, { key: "inspect", page: ui.inspect, onPage: (key) => { ui.inspect = key; }, notice: false });
 }
 
 export class App extends Component {

@@ -17,15 +17,22 @@
   "main": "./src/index.js",
   "exports": {
     ".": "./src/index.js",
-    "./server": "./src/server.js"
+    "./server": "./src/server.js",
+    "./standalone": "./standalone/server.js"
   },
   "files": [
     "src",
     "!src/test",
+    "standalone/*.js",
+    "standalone/index.html",
+    "standalone/dist",
+    "bin",
     "README.md"
   ],
   "scripts": {
-    "test": "mocha ./test"
+    "test": "mocha ./test",
+    "build": "vite build standalone --emptyOutDir",
+    "start": "node bin/liquefy-inspector.js"
   },
   "repository": {
     "type": "git",
@@ -37,6 +44,7 @@
   },
   "homepage": "https://github.com/erobwen/liquefy/tree/main/inspector#readme",
   "dependencies": {
+    "@liquefy/aquifer": "^0.2.0",
     "@liquefy/deepwell": "^0.2.3",
     "@liquefy/fountain": "^0.2.3"
   },
@@ -46,8 +54,11 @@
     "@liquefy/cascade.ui": "^4.0.0"
   },
   "devDependencies": {
-    "@liquefy/aquifer": "^0.2.0",
     "jsdom": "^24.1.1",
-    "mocha": "^12.0.3"
+    "mocha": "^12.0.3",
+    "vite": "^5.3.1"
+  },
+  "bin": {
+    "liquefy-inspector": "bin/liquefy-inspector.js"
   }
 }

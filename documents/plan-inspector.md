@@ -1,9 +1,11 @@
 # Plan: the inspector
 
-Status: **steps 1 to 6 built** (2026-12-15), in [inspector/](../inspector/README.md), mounted in
+Status: **steps 1 to 7 built** (2026-12-15), in [inspector/](../inspector/README.md), mounted in
 the picture library: the explorer; the explorer and the editor as components for applications;
-the system page and the class inspector; the users page; validation; and maintenance with the
-full validation (Fountain's [maintenance.md](../fountain/documents/maintenance.md)). Of
+the system page and the class inspector, with references between classes as a second kind of
+edge; the users page; validation; maintenance with the full validation (Fountain's
+[maintenance.md](../fountain/documents/maintenance.md)); and standing alone, with making objects
+of a class. Of
 maintenance, not built: validation in bounded steps (each phase runs in one go), and a ready-made
 blocking dialog in cascade.ui (the inspector's `maintenanceNotice` stands in). Of
 page 2, the files' measures, the store's size and regions, "as another user", and following a
@@ -99,7 +101,7 @@ application's.
 ### Standing alone
 
 ```console
-npx @liquefy/inspector --data ./data --port 5200
+npx liquefy-inspector --db ./data/db --classes ./server.js --port 5200
 ```
 
 opens a store, makes a Fountain whose session class is the inspector's own, and serves the page.
@@ -108,10 +110,15 @@ On a new directory this is the makeshift application.
 It cannot be pointed at the database of a running application: a database is opened by one
 process at a time (Aquifer's lock). **Against a live application, the inspector is mounted in
 that application's server.** Standing alone on an application's data is for when its server is
-stopped, and then it needs the application's classes (`--classes ./shared/classes.js`):
-without them the collector cannot leave tombstones for classes that own directories, and would
-leak what they own. Without the classes it must open read-only, with no collector. *To check:
-what Deepwell does today with a record of a class that is not registered.*
+stopped, and then it needs the application's classes (`--classes ./server.js`): without them
+the collector cannot leave tombstones for classes that own directories, and would leak what they
+own.
+
+*Built* (`npm run inspector -- --db …`, the inspector's README): Deepwell cannot make even a stub
+of an object whose class is not registered (C4), so a class it is not given gets a **stand-in**,
+registered at the start under its name and stored version, after every record is read once. Its
+objects load and edit field by field. There is no background work unless `--work` is given, and
+not then while any class has a stand-in.
 
 ## Page 1: objects
 
@@ -292,10 +299,14 @@ constructor sets, read from its source. A member clicked shows its source, as th
 it (`Function.prototype.toString`); so does the whole class. The source is the server's, asked
 for when shown: a client may not have the class at all, or have another version of it.
 
+*Built*: references between classes as a second kind of edge, from a sample of the stored
+records (`inspectClassReferences`): by a field, a list, a set, a map's values, a path through
+parts, and an index's entries, weak or strong. Inheritance and references are each shown or
+not; references alone are a diagram of the database's entities, laid out in layers.
+
 Later: the fields as a description of the class rather than a reading of its source (what the
-stack lacks, below); which classes have records, and how many; references between classes as
-a second kind of edge, from the fields' values seen; and calling a method from the class's page
-(step 9).
+stack lacks, below); which classes have records, and how many; and calling a method from the
+class's page (step 9).
 
 Later: the collector drawn live, as `aquifer.visualizer` draws a recording, for a chosen part of
 the database (its README, "Where it can go").

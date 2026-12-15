@@ -4,7 +4,7 @@
  */
 
 import { Component } from "@liquefy/cascade.component";
-import { div, span, input, text } from "@liquefy/cascade.dom";
+import { div, span, input, text, select, option } from "@liquefy/cascade.dom";
 import { button } from "@liquefy/cascade.ui";
 import { isLoaded } from "./inspection.js";
 import { display, typeOf, isEditable, parseEdit, literal } from "./values.js";
@@ -119,7 +119,8 @@ export class ValueRow extends Component {
 
 /**
  * Adds a field to an object, or an element to an array: a literal (JSON, or else a string), an
- * empty object or array, or the reference held in the hand.
+ * empty object or array, a new object of a class this client has, or the reference held in the
+ * hand.
  */
 export class AddRow extends Component {
   setProperties({ inspection, holder, indent = 20 }) {
@@ -129,7 +130,7 @@ export class AddRow extends Component {
   }
 
   initialState() {
-    return { name: "", value: "", adding: false };
+    return { name: "", value: "", adding: false, className: "" };
   }
 
   build() {
@@ -140,14 +141,27 @@ export class AddRow extends Component {
     if (!this.adding) {
       return div({ style: { padding } }, small(isArray ? "+ element" : "+ field", () => { this.adding = true; }));
     }
-    const add = (value) => {
+    const named = () => {
       const name = this.name.trim();
-      if (!isArray && name === "") return;
-      inspection.add(holder, name, value);
+      return isArray || name !== "" ? name : null;
+    };
+    const done = () => {
       this.name = "";
       this.value = "";
       this.adding = false;
     };
+    const add = (value) => {
+      const name = named();
+      if (name === null) return;
+      inspection.add(holder, name, value);
+      done();
+    };
+    const create = () => {
+      const name = named();
+      if (name === null || this.className === "") return;
+      if (inspection.create(holder, name, this.className) !== null) done();
+    };
+    const classes = inspection.creatableClasses();
     const held = inspection.state.held;
     const box = { ...mono, border: "1px solid " + colours.line, borderRadius: "3px", padding: "1px 4px" };
     return div(
@@ -158,6 +172,12 @@ export class AddRow extends Component {
       small("{ }", () => add(store.synchronized({})), "An empty object, without a class"),
       small("[ ]", () => add(store.synchronized([])), "An empty array"),
       held === null ? null : small("the held reference", () => add(held)),
+      classes.length === 0 ? null : select(
+        { title: "A class to make an object of", value: this.className, onchange: (event) => { this.className = event.target.value; }, style: { ...box, padding: "0 2px" } },
+        option({ value: "" }, text("class…")),
+        ...classes.map((name) => option({ key: name, value: name, selected: name === this.className }, text(name))),
+      ),
+      classes.length === 0 ? null : small("new", create, "A new object of the class chosen, made by its constructor without arguments"),
       small("cancel", () => { this.adding = false; }),
     );
   }

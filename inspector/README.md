@@ -1,8 +1,9 @@
 # Inspector
 
-*Steps 1 to 6 of [the plan](../documents/plan-inspector.md): the explorer; the explorer and the
+*Steps 1 to 7 of [the plan](../documents/plan-inspector.md): the explorer; the explorer and the
 editor as components for applications; the system page and the class inspector; the users
-page; validation; and the full validation, in maintenance. Not published yet.*
+page; validation; the full validation, in maintenance; and standing alone, with making objects
+of a class. Not published yet.*
 
 The inspector of a Liquefy stack: browse and edit the shared objects of a running application,
 from the persistent root, in the application's own page. It is an ordinary Fountain client. It
@@ -26,14 +27,16 @@ mountInspector(fountain);
 In the browser, on the application's client store:
 
 ```javascript
-import { objectExplorer, systemPage, classInspector, usersPage, validationPage, inspectionOf, registerInspector } from "@liquefy/inspector";
+import { inspector, objectExplorer, systemPage, classInspector, usersPage, validationPage, inspectionOf, registerInspector } from "@liquefy/inspector";
 
 registerInspector(store);                         // the inspector's classes: before the store connects
 export const inspection = inspectionOf(store);   // once, at the top of a module
 inspection.state.inspecting;                      // whether to show the inspector: observable
+inspector(store)                                  // all of it: the pages below under a tab bar, and the notice
+inspector(store, { page, onPage })                // the same, the page shown kept by the application
 objectExplorer(store)                             // the explorer, as a component
 systemPage(store)                                 // the system, as the server's layers measure it
-classInspector(store)                             // the server's classes, as a tree
+classInspector(store)                             // the server's classes: what extends and refers to what
 usersPage(store)                                  // the users, for who may create them
 validationPage(store)                             // every layer checked against itself
 maintenanceNotice(store)                          // over the page while the server is in maintenance
@@ -89,7 +92,8 @@ loading(store, object, () => view(object), { height: 40 })     // the loading wr
   it releases that subscription, and those of the nodes opened under it. The same object open at
   two places costs one copy: overlapping subscriptions share their objects.
 - **Editing** a field in place, **adding** a field or an element (a JSON literal, or else text;
-  an empty object or array; the reference held in the hand), and **removing** one. Each is a
+  an empty object or array; a new object of a class the page has, made by its constructor
+  without arguments; the reference held in the hand), and **removing** one. Each is a
   plain write, which the server checks as any client's. A refusal shows on the field.
 - **Nothing is deleted.** Removing takes a reference out. After removing a reference, the
   explorer asks the server what still keeps the object (`well.whyAlive`): another field, an index,
@@ -130,17 +134,66 @@ hashes left out.
 
 ## The class inspector
 
-The classes registered with Deepwell's model, which records are read into and written from, and
-the classes they extend, drawn as a tree from left to right: a class's parent is to its left.
-Coloured by kind: stored, index, server only, volatile, and dashed for a class that is only
-extended (`Synchronized`, `Index`, the `inspectable` mixin). The stack's own classes can be left
-out, but for those the application's extend.
+The classes registered with Deepwell's model, which records are read into and written from,
+drawn as a graph with two kinds of edges, each shown or not:
 
-A class clicked shows what it extends and what extends it, its flags and version, the fields its
-own constructor sets (read from its source: a good guess), its methods and accessors, and what
-the class itself defines. A member clicked shows its source, as the server's engine gives it;
+- **Inheritance**: what extends what, with the classes they extend that are not registered
+  themselves, dashed (`Synchronized`, `Index`, the `inspectable` mixin). Alone, it is a tree
+  from left to right: a class's parent is to its left.
+- **References**: which class's records refer to which, found in a sample of the stored records
+  (`inspectClassReferences`), read from the root on when the edges are first shown, and again
+  when asked. An edge is labelled with the field: `name` for a field, `name[]` for a list,
+  `name{}` for a set, `name{:}` for the values of a map, `entries[…]` for an index's members,
+  `a.b` for a path through parts without a class, and `~` before a weak reference, drawn
+  dashed. `(root)` is the persistent root. Alone, it is a diagram of the database's entities
+  and their relations; the classes are laid out in layers, what refers to the left of what it
+  refers to, as far as cycles let it, and an edge that crosses layers passes between the classes
+  of the layers it crosses. Classes no reference was found for are left out, and counted.
+
+With both, the classes are laid out by both kinds of edge. Coloured by kind: stored, index,
+server only, volatile. The stack's own classes can be left out, but for those the application's
+extend. A class clicked dims the edges that do not touch it.
+
+The references are what the sample found: at most 200 records of each class and 10000 in all
+are read, with at most 100 elements of a collection and 20 nodes of an index. An edge is
+evidence; its absence is not, unless the note says that all there are from the root were read.
+
+A class clicked shows what it extends and what extends it, its flags and version, what it refers
+to and what refers to it in the sample (with how many of each were found), the fields its own
+constructor sets (read from its source: a good guess), its methods and accessors, and what the
+class itself defines. A member clicked shows its source, as the server's engine gives it;
 "source" shows the whole class. The source is the server's: a client may not have the class, or
 have another version of it.
+
+## Standing alone
+
+A server and a page of its own, on the database of an application that is stopped:
+
+```console
+npm run build -w @liquefy/inspector          # the page, once: or --dev, which serves it with Vite
+npm run inspector -- --db fountain.pictures/data/db --files fountain.pictures/data/work --classes fountain.pictures/server.js
+```
+
+`liquefy-inspector` (the package's bin, and `startInspector` in `@liquefy/inspector/standalone`)
+opens the database, makes a Fountain whose sessions are `inspectable`, mounts the inspector, and
+serves its page at http://127.0.0.1:5200, where the database's super user signs in. On a new
+directory it is the makeshift application: its super user is "admin", with `--password`, or a
+password it makes and prints.
+
+- **`--classes`** names modules of the application's classes: each is imported, which registers
+  what it registers when imported, as an application's server module does; one that exports
+  `defineClasses({ Synchronized, synchronized, Index })` has what it returns registered too.
+- **A class it is still not given gets a stand-in**: every stored record is read once at the
+  start, and each class of them not registered is registered as a class of that name and its
+  stored version, with none of its methods. Its objects load, show and edit field by field; what
+  the class would do is not done. The class inspector marks it "stand-in".
+- **No background work by default.** `--work` collects and releases as the application does, and
+  is refused while any class has a stand-in: an object of a class that owns something outside the
+  database would be collected without being released.
+- **One process at a time.** A database a running application has open cannot be opened (Aquifer's
+  lock). Against a running application, the inspector is mounted in its server.
+- **The page has none of the application's classes**: an object arrives as a plain object, which
+  the inspector shows and edits all the same, and no object of a class can be made from it.
 
 ## The users page
 
@@ -216,6 +269,7 @@ not inspect.
 | `inspectStatus()` | the status object, measured while held |
 | `inspectRecord(id)` | `{ id, class, record, tombstone }`: a stored record as JSON text, secrets left out, or null |
 | `inspectClassGraph()` | the registered classes and what they extend: `[{ id, name, registered, version, parent, flags…, members, statics, fields }]` |
+| `inspectClassReferences()` | `{ edges, read, complete }`: the references between classes in a sample of the stored records, each `{ from, to, field, via, weak, count }` |
 | `inspectSource(id, member, isStatic)` | the source of a class of the graph, or of a member of it, or null |
 | `mayManageUsers()` | whether this session may manage users: what `mayCreateUsers()` says |
 | `inspectUsers({ prefix, after, limit })` | `{ users, next }`: a page of rows of users, and the cursor of the next |
@@ -247,8 +301,13 @@ the server refuses; and, rendered in jsdom, the explorer from the root and from 
 node let go when someone else removes the reference to it, and the editor: holding its object,
 editing a part, a link, a refusal shown on a field, and a subscription the server refused.
 `system.test.js` covers the status object, measured while held and not after, the stored record
-without the password, the class graph with the fields, members and source of a class, and,
-rendered, the system page's measures and tools and the class inspector's drawing and source.
+without the password, the class graph with the fields, members and source of a class, the
+references between classes by a field, a list, a set, a map, a path through parts and an index's
+entries, and, rendered, the system page's measures and tools and the class inspector's drawing,
+source, and its edges of inheritance and references turned on and off. `explorer.test.js` also
+covers making objects of a class. `standalone.test.js` covers standing alone on a database of a
+class it was not given, through a stand-in, edited and stored under its version, with no
+collecting meanwhile; and with the classes of a module.
 `users.test.js` covers paging through the users, disabling, enabling, setting a password and
 removing, who may, and, rendered, adding, disabling, editing the fields of and removing users.
 `validation.test.js` covers a validation into a report, settling first with no leaks, the one
@@ -260,8 +319,10 @@ started it.
 
 ## Not done yet
 
-- Making an object of a class (only parts: `{ }` and `[ ]`), calling methods, the console, the
-  graph view of objects, and standing alone.
+- Calling methods, the console, and the graph view of objects.
+- Making an object whose constructor needs arguments: the constructor is called without them.
+- Of standing alone: an index of a stand-in class is not one, so its members are not listed
+  through a query and a write to one of them that changes its key fails.
 - Of validation: a choice on the page to read every blob's bytes (`bytes: true` of
   `fountain.validate`).
 - A live list of users, which needs an index of users that clients may read, in Fountain.

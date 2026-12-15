@@ -164,10 +164,10 @@ validation.
   itself, on the server as it is, in phases ("store", "fountain", "selections") with a turn of
   the event loop between them. Aquifer's `validateStore` and Deepwell's `validateWell` first;
   then accounts and users (user model U5), the two indexes of tokens (A4), the queue of jobs
-  against the jobs' states, and for each subscription the selection computed from nothing
+  against the jobs' states, the tables of applied transactions (protocol O1, O3), and for each subscription the selection computed from nothing
   against the one kept (selections R1), and what the session holds (S5). With `settle`, the
   collector is first brought to idle, in rounds, which adds the check for leaks; that it gets
-  there is itself a check. Gives `{ at, took, settled, ok, findings, counts }`, each finding
+  there is itself a check. `bytes: true` reads every blob's bytes too. Gives `{ at, took, settled, ok, findings, counts }`, each finding
   `{ layer, rule, severity, message, ids }`, and `ok` when none is an error. The simulation now
   ends with it, and the inspector runs it from its validation page.
 - `fountain.removeUser(user)` (user model U7), and `worker.stats()` of `startWork` (background

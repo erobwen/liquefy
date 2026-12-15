@@ -169,11 +169,14 @@ and nothing is changed but what the collector would have done anyway.
 
 - **Aquifer**: `checkIntegrity`, and a trace from the root over strong references, for
   references to what is not stored (a **lost** object).
-- **Deepwell**: every record's class is registered, at a version the class knows; every index
-  checks itself; and each file root, its directories against the Directory objects, a sweep, and
-  what is left in `.unowned/` and `.removing-*`.
+- **Deepwell**: every record's class is registered, at a version the class knows, and its
+  values are ones the data model allows; every index checks itself, and each member's note of
+  its indexes is checked against them; the objects in memory are what their records say; each
+  tombstone waits for a release that some class gives; each blob has its content; and each file
+  root, its directories against the Directory objects, a sweep, moves left undone, and what is
+  left in `.unowned/`, `.removed/` past its grace and `.removing-*`.
 - **Fountain**: accounts and users (U5), the two indexes of tokens (A4), the queue of jobs
-  against the jobs' states, and, for each subscription, the selection computed from nothing
+  against the jobs' states, the tables of applied transactions (protocol O1, O3), and, for each subscription, the selection computed from nothing
   against the one kept (R1), and what the session holds (S5).
 
 **Validate** checks the server as it is now. **Settle first, then validate** brings the collector
@@ -244,9 +247,8 @@ by layer, and an identity in it looked up.
 
 - Making an object of a class (only parts: `{ }` and `[ ]`), calling methods, the console, the
   graph view of objects, the full validation with the server frozen, and standing alone.
-- Of validation: whether every value of a record is one the data model allows, each member's own
-  note of its indexes, loaded objects against their records, blobs' content, and Fountain's
-  tables of applied transactions (the plan's list, items 6 to 11).
+- Of validation: a choice on the page to read every blob's bytes (`bytes: true` of
+  `fountain.validate`).
 - A live list of users, which needs an index of users that clients may read, in Fountain.
 - Of the system page: the files (roots, chosen paths, a sweep), the store's size and regions,
   exploring "as another user", and following a `whyAlive` path in the explorer.

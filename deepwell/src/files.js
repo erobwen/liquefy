@@ -705,7 +705,27 @@ export function fileRoot(well, directory, { name: rootName = "", remove = (path)
       const claimedPath = !FRESH.test(path.split("/").pop());
       if (!claimedPath) finding("absent", "the Directory " + id + " has no directory at " + path + " (ensure() makes it when asked).", "warning", [id]);
     }
-    const swept = files.sweep();
+    const swept = files.sweep(); // which completes the moves a crash cut off
+    const moves = well.root[MOVES_FIELD];
+    if (moves instanceof DirectoryMoves) {
+      for (const move of moves.pending) {
+        if (model.identityOf(move) === undefined) continue; // its transaction is not stored yet
+        finding("moves", "the move of " + move.from + " to " + move.to + " is not done, and could not be completed: is something at " + move.to + " already?", "error");
+      }
+    }
+    // What waits in .removed/ is deleted when its grace period is over, at most an interval later.
+    let removed = [];
+    try {
+      removed = readdirSync(join(root, REMOVED));
+    } catch (error) {
+      // none
+    }
+    const interval = grace === null ? 0 : Math.max(1000, Math.min(grace, 60 * 60 * 1000));
+    for (const name of removed) {
+      const at = timeOf(name.split("+")[0]);
+      if (grace === null) finding("removed", "a released directory waits in .removed/, and this root has no grace period to delete it after: " + name + ".", "warning");
+      else if (!(now() - at < grace + 2 * interval)) finding("removed", "a released directory has waited in .removed/ past its grace period: " + name + ".", "warning");
+    }
     for (const path of swept.unowned) finding("unowned", "the directory " + path + " has a name that can be claimed, and no claim names it: copied in, or another program's.", "warning");
     for (const path of swept.missing) finding("missing", "the chosen path " + path + " has an object that stands for it, and no directory.", "error", owned.has(path) ? [owned.get(path)] : []);
     for (const name of directoriesIn(join(root, UNOWNED))) finding("abandoned", "a directory whose release was given up waits in .unowned/: " + name + ".", "warning");

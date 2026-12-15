@@ -5,11 +5,10 @@ the picture library: the explorer; the explorer and the editor as components for
 the system page and the class inspector; the users page; and validation without freezing. Of
 page 2, the files' measures, the store's size and regions, "as another user", and following a
 path of `whyAlive` in the explorer are not built yet. Of "What is checked", built are items 1 to 4
-(`fountain.validate({ settle })`: the trace runs always, the check for leaks when settled), the
-class and version of each record (6), `index.check()` (7), the file roots (9, without moves half
-done and `.removed/`), U5, the tokens and the jobs (11), and 12. Not built: the rest of 5, values
-against the data model, members' notes of their indexes, loaded objects against records (8),
-blobs (10), and the tables of applied transactions. The rest is an idea. This document says what the inspector is, how it
+(`fountain.validate({ settle })`: the trace runs always, the check for leaks when settled), and
+6 to 12: of 5, what `checkIntegrity` already checked (Y1, R7, R6); weak references may dangle
+(R2), and a tombstone that nothing waits for is Deepwell's check of releases. Blobs' bytes are
+read only with `bytes: true`. The rest is an idea. This document says what the inspector is, how it
 fits the stack as it is today, what the stack lacks for it, and in what order to build it.
 
 ## What it is

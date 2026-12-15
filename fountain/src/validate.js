@@ -1,8 +1,8 @@
 /**
  * Validation of a Fountain (the inspector's plan, page 4): what the layers under it find, with
  * Deepwell's `validateWell`, and what Fountain keeps that must agree with itself: accounts and
- * users, the indexes of tokens, the queue of jobs, and each subscription's selection against the
- * one computed from nothing. Findings are `{ layer, rule, severity, message, ids }`.
+ * users, the indexes of tokens, the queue of jobs, the tables of applied transactions, and each
+ * subscription's selection against the one computed from nothing. Findings are `{ layer, rule, severity, message, ids }`.
  *
  *   const report = await fountain.validate();                   // as the server is, while it runs
  *   const report = await fountain.validate({ settle: true });   // the collector brought to idle first
@@ -24,11 +24,13 @@ const turn = () => new Promise((resolve) => setImmediate(resolve));
  *               in rounds; then the checks that hold only when it is idle (false)
  *   rounds      how many rounds settling may take before that is a finding (20)
  *   trace       trace from the root over strong references (true)
+ *   memory      compare the objects in memory with their records (true)
+ *   bytes       read every blob's content, and check its size and hash (false)
  *   onProgress  called with the name of each phase as it begins
  *
  * Returns `{ at, took, settled, ok, findings, counts }`: `ok` when no finding is an error.
  */
-export async function validateFountain(fountain, { settle = false, rounds = 20, trace = true, onProgress = () => {} } = {}) {
+export async function validateFountain(fountain, { settle = false, rounds = 20, trace = true, memory = true, bytes = false, onProgress = () => {} } = {}) {
   const began = Date.now();
   const well = fountain.well;
   const findings = [];
@@ -47,7 +49,7 @@ export async function validateFountain(fountain, { settle = false, rounds = 20, 
 
   onProgress("store");
   await turn();
-  const { findings: below, counts } = validateWell(well, { quiescent: settled, trace });
+  const { findings: below, counts } = validateWell(well, { quiescent: settled, trace, memory, bytes });
   findings.push(...below);
 
   onProgress("fountain");
@@ -124,6 +126,37 @@ function fountainFindings(fountain, counts) {
     well.direct--;
   }
   counts.jobs = jobs;
+
+  // The tables of applied transactions (protocol section 10): the three indexes of the records
+  // hold the same records, each of its client's, with the temporary identities it named; the
+  // two of what is remembered of clients hold the same, one for each client.
+  const byTx = new Set(state.applied.members());
+  const byClient = new Set(state.appliedByClient.members());
+  const byTime = new Set(state.appliedByTime.members());
+  const temps = new Set();
+  for (const entry of state.temps.members()) temps.add(entry.client + "\u0000" + entry.temp);
+  for (const applied of byTx) {
+    const id = idOf(applied);
+    if (!byClient.has(applied)) add("O1", "The applied transaction " + applied.tx + " is not in the table by client.", [id]);
+    if (!byTime.has(applied)) add("O1", "The applied transaction " + applied.tx + " is not in the table by time: it is never forgotten.", [id]);
+    if (typeof(applied.tx) !== "string" || !applied.tx.startsWith(applied.client + ".")) add("O1", "The applied transaction " + applied.tx + " is not of its client " + applied.client + ".", [id]);
+    const named = Array.isArray(applied.temps) ? applied.temps : Object.keys(applied.created || {});
+    for (const temp of named) {
+      if (!temps.has(applied.client + "\u0000" + temp)) add("O1", "The applied transaction " + applied.tx + " named " + temp + ", which the table of temporary identities does not hold: it would be answered differently again.", [id]);
+    }
+  }
+  for (const applied of byClient) if (!byTx.has(applied)) add("O1", "The table by client holds " + applied.tx + ", which the table of applied transactions does not.", [idOf(applied)]);
+  for (const applied of byTime) if (!byTx.has(applied)) add("O1", "The table by time holds " + applied.tx + ", which the table of applied transactions does not.", [idOf(applied)]);
+  const clientsById = new Set(state.appliedClients.members());
+  const clientsByTime = new Set(state.appliedClientsByTime.members());
+  const seenClients = new Set();
+  for (const entry of clientsById) {
+    if (!clientsByTime.has(entry)) add("O3", "What is remembered of the client " + entry.client + " is not in the table by time: it is never forgotten.", [idOf(entry)]);
+    if (seenClients.has(entry.client)) add("O3", "The client " + entry.client + " is remembered twice.", [idOf(entry)]);
+    seenClients.add(entry.client);
+  }
+  for (const entry of clientsByTime) if (!clientsById.has(entry)) add("O3", "The table of clients by time holds " + entry.client + ", which the table by client does not.", [idOf(entry)]);
+  counts.applied = byTx.size;
   return findings;
 }
 

@@ -118,7 +118,7 @@ export class ValidationPage extends Component {
           small(this.warnings ? "hide" : "show", () => { this.warnings = !this.warnings; }),
         ) : null,
       ),
-      note("Each layer checks what it keeps against itself: the collector's metadata and a trace from the root (Aquifer), the records' classes, every index and each file root (Deepwell), accounts, tokens, jobs and every subscription (Fountain). Nothing is changed but what the collector would have done anyway."),
+      note("Each layer checks what it keeps against itself: the collector's metadata and a trace from the root (Aquifer), the records' classes and values, every index from both sides, the objects in memory, tombstones, blobs and each file root (Deepwell), accounts, tokens, jobs, applied transactions and every subscription (Fountain). Nothing is changed but what the collector would have done anyway."),
       this.error === null ? null : note(this.error, colours.error),
       report === null ? note("No validation since the server started.")
         : !loaded ? note("asking…")
@@ -147,9 +147,13 @@ function summary(report) {
   const errors = all.filter((each) => each.severity === "error").length;
   const warnings = all.length - errors;
   const counts = report.counts || {};
-  const looked = ["objects", "indexes", "accounts", "tokens", "jobs", "subscriptions"]
+  const names = {
+    objects: "objects", inMemory: "in memory", indexes: "indexes", tombstones: "tombstones", accounts: "accounts",
+    tokens: "tokens", jobs: "jobs", applied: "applied transactions", subscriptions: "subscriptions",
+  };
+  const looked = Object.keys(names)
     .filter((name) => counts[name] !== undefined)
-    .map((name) => counts[name] + " " + name);
+    .map((name) => counts[name] + " " + names[name]);
   if (report.settled) looked.push((counts.leaked || 0) + " leaked");
   return div(
     { style: { display: "flex", flexDirection: "column", gap: "2px", ...mono } },

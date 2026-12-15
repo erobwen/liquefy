@@ -120,6 +120,8 @@ needs from it:
 Nothing an application has must change.
 
 - `validateStore` and `finding`, for Deepwell's and Fountain's validation.
+- Every problem `checkIntegrity` reports begins with the rule it breaks: R1, T1, T2, T3, C1 and S2
+  are named now too.
 
 ## New in 0.2.2
 

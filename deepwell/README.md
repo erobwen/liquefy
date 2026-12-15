@@ -138,12 +138,20 @@ Nothing an application has must change. It will take the next Aquifer, for `vali
 - **`validateWell(well, { quiescent, trace })`**: Aquifer's `validateStore`, and then what
   Deepwell keeps: each record's class is registered, at a version the class knows (an older one
   with no migration under way is a warning); every index checks itself (`index.check()`); and
-  each validator added. Gives `{ findings, counts }`, each finding
-  `{ layer, rule, severity, message, ids }`. Fountain's `fountain.validate()` is built on it.
+  each record's values are ones the data model allows; each member's note of its indexes
+  against what they hold (M1, from the member's side); the objects in memory against their
+  records (`memory: false` leaves it out); each tombstone waits for a release that a registered
+  class gives, and releases that keep failing; migrations that failed; and each validator added.
+  Gives `{ findings, counts }`, each finding `{ layer, rule, severity, message, ids }`.
+  Fountain's `fountain.validate()` is built on it.
+- `addWellValidator(name, check)`: a check that `validateWell` runs for every well,
+  `check(well, { quiescent, records, bytes })`. Blobs add one: each has its content beside its
+  record, and with `bytes: true`, of the size and hash the record says.
 - `well.addValidator(name, check)`: a check of a part of the well's, run by `validateWell`; it
   gives a function that removes it. Each file root adds one: its directories against the
-  Directory objects (a directory of a fresh name that no object owns is an error), a sweep, and
-  what is left in `.unowned/` and in `.removing-*`.
+  Directory objects (a directory of a fresh name that no object owns is an error), a sweep,
+  moves that could not be completed, and what is left in `.unowned/`, in `.removed/` past its
+  grace period, and in `.removing-*`.
 
 ## New in 0.2.3
 

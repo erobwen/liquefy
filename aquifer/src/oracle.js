@@ -84,10 +84,10 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
 
   // Every object has metadata, and every metadata entry has an object.
   for (const id of objectIds) {
-    if (!store.has(keys.metaKey(id))) problems.push(`${id} has no g/ record`);
+    if (!store.has(keys.metaKey(id))) problems.push(`R1: ${id} has no g/ record`);
   }
   for (const key of store.keys("g/")) {
-    if (!objectIds.has(key.slice(2))) problems.push(`g/ record for missing object ${key.slice(2)}`);
+    if (!objectIds.has(key.slice(2))) problems.push(`R1: g/ record for missing object ${key.slice(2)}`);
   }
   // R6: a tombstone is of an object that is gone.
   for (const key of store.keys("b/")) {
@@ -110,11 +110,11 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
     const meta = store.get(keys.metaKey(id));
     if (!meta || dead.has(id)) continue;
     if (meta.treeParent !== null) {
-      if (meta.cohort !== null) problems.push(`${id} is unstable but has tree parent ${meta.treeParent}`);
-      if (!treeEdges.has(`${meta.treeParent}/${id}`)) problems.push(`${id}: no t/ key for tree parent ${meta.treeParent}`);
+      if (meta.cohort !== null) problems.push(`T3: ${id} is unstable but has tree parent ${meta.treeParent}`);
+      if (!treeEdges.has(`${meta.treeParent}/${id}`)) problems.push(`T1: ${id}: no t/ key for tree parent ${meta.treeParent}`);
       const parentRecord = store.get(keys.objectKey(meta.treeParent));
-      if (!parentRecord) problems.push(`${id}: tree parent ${meta.treeParent} does not exist`);
-      else if (!strongReferences(parentRecord).has(id)) problems.push(`${id}: tree parent ${meta.treeParent} does not reference it`);
+      if (!parentRecord) problems.push(`T2: ${id}: tree parent ${meta.treeParent} does not exist`);
+      else if (!strongReferences(parentRecord).has(id)) problems.push(`T2: ${id}: tree parent ${meta.treeParent} does not reference it`);
     } else if (meta.cohort === null && id !== ROOT && !meta.deferred) {
       problems.push(`T3: ${id} is stable, not deferred, but has no tree parent`);
     }
@@ -125,14 +125,14 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
     }
     if (meta.cohort !== null) {
       const root = findCohort(meta.cohort);
-      if (root === null) problems.push(`${id} is in missing cohort ${meta.cohort}`);
-      if (!store.has(keys.memberKey(meta.cohort, id))) problems.push(`${id}: no membership key in ${meta.cohort}`);
+      if (root === null) problems.push(`C1: ${id} is in missing cohort ${meta.cohort}`);
+      if (!store.has(keys.memberKey(meta.cohort, id))) problems.push(`C1: ${id}: no membership key in ${meta.cohort}`);
     }
   }
   for (const edge of treeEdges) {
     const [parent, child] = edge.split("/");
     const meta = store.get(keys.metaKey(child));
-    if (!meta || meta.treeParent !== parent) problems.push(`stale t/ key ${edge}`);
+    if (!meta || meta.treeParent !== parent) problems.push(`T1: stale t/ key ${edge}`);
   }
 
   // F1: every deadline key (d/ or h/) belongs to a deferred object with that deadline.
@@ -334,7 +334,7 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
   for (const key of store.keys("C/")) {
     const [, cohortId, id] = key.split("/");
     const meta = store.get(keys.metaKey(id));
-    if (!meta || meta.cohort !== cohortId) problems.push(`stale membership key ${key}`);
+    if (!meta || meta.cohort !== cohortId) problems.push(`C1: stale membership key ${key}`);
   }
 
   // Suspension (§8, invariants U1–U3, U5), at every level.
@@ -387,7 +387,7 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
     if (!root || !root.mark.includes(`~${id}`)) problems.push(`U6: settling cluster ${id} has no settle item in ${record.settling}`);
   }
 
-  if (quiescent && suspendedIn.size > 0) problems.push(`${suspendedIn.size} clusters are still suspended`);
+  if (quiescent && suspendedIn.size > 0) problems.push(`S2: ${suspendedIn.size} clusters are still suspended`);
 
   // Invariant M1: every unmarked unstable object (one that still has tree children) is on its
   // root cohort's mark list, unless it is an anchor of a region suspended in that cohort: the
@@ -472,7 +472,7 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
     }
   }
 
-  if (quiescent && cohorts.size > 0) problems.push(`${cohorts.size} cohort records remain`);
+  if (quiescent && cohorts.size > 0) problems.push(`S2: ${cohorts.size} cohort records remain`);
 
   return problems;
 }

@@ -35,6 +35,7 @@ import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { Synchronized, registerClasses, model } from "./index.js";
 import { giveContent, contentBeforeStored } from "./well.js";
+import { addWellValidator } from "./validate.js";
 
 /** The bytes of what a blob is made from, as a Uint8Array of the blob's own: bytes, or a string, as UTF-8. */
 function bytesOf(content) {
@@ -99,3 +100,29 @@ export class Blob extends Synchronized {
 }
 
 registerClasses({ "Deepwell.Blob": Blob });
+
+/**
+ * Validation (validate.js): every blob's record has its content beside it; with `bytes`, of the
+ * size and hash the record says. A blob of an application's own class is a blob too.
+ */
+addWellValidator("blobs", (well, { records, bytes }) => {
+  const findings = [];
+  const add = (message, id) => findings.push({ layer: "deepwell", rule: "blobs", severity: "error", message, ids: [id] });
+  for (const [name, ids] of records) {
+    const registered = model.findClass(name);
+    if (registered === undefined || !(registered.Class === Blob || registered.Class.prototype instanceof Blob)) continue;
+    for (const id of ids) {
+      if (!well.db.store.has("a/" + id)) {
+        add("The blob " + id + " (" + name + ") has no content.", id);
+        continue;
+      }
+      if (!bytes) continue;
+      const record = well.db.get(id);
+      const content = well.db.content(id);
+      if (content === undefined || content === null) continue; // dead: on its way out
+      if (content.length !== record.size) add("The blob " + id + " holds " + content.length + " bytes, and its record says " + record.size + ".", id);
+      else if (createHash("sha256").update(content).digest("hex") !== record.hash) add("The blob " + id + "'s bytes do not have the hash its record says.", id);
+    }
+  }
+  return findings;
+});

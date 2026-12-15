@@ -1,13 +1,19 @@
 /**
- * What an explorer is looking at, for one client store: where it starts, which nodes are open,
- * the subscription of each, the lists of indexes, and the reference held in the hand. It is the
- * view's state, never shared: it lives in observable objects of the store's world, and in
- * subscriptions.
+ * The inspector's state in the browser, never shared: it lives in observable objects of the
+ * store's world, and in subscriptions.
  *
- * A node is a place in the tree, named by its path from the start: the same object can be at
- * several places, each open or closed of its own. Each open node of an object of a class holds
- * one subscription, with the selector "inspect", which selects the object and its parts; closing
- * it releases that. Overlapping subscriptions share their objects (Fountain's selections, M2).
+ * - An **inspection** is one for each client store. It follows the store's session: whether it
+ *   may inspect, where the inspector's explorer starts, what the server says of its classes. It
+ *   holds the reference in the hand, which can be put anywhere in any explorer of the store, and
+ *   the message of the last action. It makes the writes the components make.
+ * - A **tree** is one for each explorer: which of its nodes are open, the subscription of each,
+ *   and the index lists. A node is a place in the tree, named by its path from the start: the
+ *   same object can be at several places, each open or closed of its own.
+ *
+ * A subscription is held by the component that shows the open node, and let go when it goes:
+ * when the node is closed, when what is above it is closed, when the field that referred to it
+ * is removed, by anyone, or when the explorer leaves the page. Overlapping subscriptions share
+ * their objects (Fountain's selections, M2).
  */
 
 import { INSPECT } from "./names.js";
@@ -40,29 +46,34 @@ export function keyOf(steps) {
   return JSON.stringify(steps);
 }
 
+/** Whether a node's key is that of a node under another's, or the other's own. */
+function isUnder(key, steps) {
+  if (steps.length === 0) return true;
+  const own = keyOf(steps);
+  return key === own || key.startsWith(own.slice(0, -1) + ",");
+}
+
 export class Inspection {
   constructor(store) {
     this.store = store;
     const world = store.world;
-    this.subscriptions = new Map(); // node key → its subscription
-    this.lists = new Map(); // node key → { query, subscription }: an index's members, listed
+    this.user = undefined;
     this.classes = new Map(); // class name → what the server says of it (inspectClasses)
     this.state = world.observable({
       session: null, // the session the start was asked of: a new one asks again
-      start: null, // the object the tree starts from: the root, for who may inspect; otherwise the session
+      start: null, // where the inspector's explorer starts: the root, for who may inspect; otherwise the session
       inspecting: false, // whether the session may inspect
       classesKnown: 0, // counts up when `classes` changes, for views to observe it
-      open: world.observable({}), // node key → true, for each open node
-      listed: world.observable({}), // node key → the query of an index's members
       held: null, // a reference in the hand, to put somewhere else
       message: null, // what the last action found, such as what keeps a removed object alive
     });
+    // A repeater of its own, which no component's build owns: the inspection may be made first
+    // where a component is built, and outlives it.
     this.stop = world.ensure(() => {
       const session = store.session;
       const user = session ? session.user : null;
-      // Asked once for each session and user: after a reconnect, or another sign-in, again.
       queueMicrotask(() => this.follow(session, user));
-    });
+    }, { independent: true });
   }
 
   /** Starts again for a session that changed, or was signed in as another user. */
@@ -96,20 +107,14 @@ export class Inspection {
       // Who may not inspect explores from their own session, as the application gives it.
       this.state.start = session;
     }
-    this.open([], this.state.start);
   }
 
-  /** Releases every subscription and list, and closes every node. */
   reset() {
-    for (const subscription of this.subscriptions.values()) subscription.release();
-    this.subscriptions.clear();
-    for (const { subscription } of this.lists.values()) subscription.release();
-    this.lists.clear();
+    this.classes = new Map();
     this.store.world.transaction(() => {
-      for (const key of Object.keys(this.state.open)) delete this.state.open[key];
-      for (const key of Object.keys(this.state.listed)) delete this.state.listed[key];
       this.state.start = null;
       this.state.inspecting = false;
+      this.state.classesKnown++;
       this.state.held = null;
       this.state.message = null;
     });
@@ -131,103 +136,13 @@ export class Inspection {
   }
 
   isLoaded(object) {
-    const sync = this.store.world.meta(object).sync;
-    return sync === undefined || sync.loaded === "loaded";
+    return isLoaded(this.store, object);
   }
 
   /** Whether a node of this object can be opened: not one of a class no client reads. */
   canOpen(object) {
     const described = this.classOf(object);
     return described === null || !described.serverOnly;
-  }
-
-  isOpen(steps) {
-    return this.state.open[keyOf(steps)] === true;
-  }
-
-  /**
-   * Opens a node. An object of a class, and a part that has not arrived, is subscribed to; a
-   * part that has arrived came with what it is a part of. The session itself is held already.
-   */
-  open(steps, object) {
-    const key = keyOf(steps);
-    this.state.open[key] = true;
-    if (this.subscriptions.has(key) || this.store.model.identityOf(object) === undefined) return;
-    if (object === this.store.session) return;
-    if (this.isPart(object) && this.isLoaded(object)) return;
-    this.subscriptions.set(key, this.store.subscribe(object, INSPECT));
-  }
-
-  /** Closes a node, and every node under it, and lets go of what they held. */
-  close(steps) {
-    const key = keyOf(steps);
-    const prefix = key.slice(0, -1); // the steps' JSON without its closing bracket
-    const under = (other) => other === key || other.startsWith(prefix + ",") || (steps.length === 0);
-    for (const [other, subscription] of [...this.subscriptions]) {
-      if (!under(other)) continue;
-      subscription.release();
-      this.subscriptions.delete(other);
-    }
-    for (const [other, { subscription }] of [...this.lists]) {
-      if (!under(other)) continue;
-      subscription.release();
-      this.lists.delete(other);
-      delete this.state.listed[other];
-    }
-    this.store.world.transaction(() => {
-      for (const other of Object.keys(this.state.open)) if (under(other)) delete this.state.open[other];
-    });
-  }
-
-  toggle(steps, object) {
-    if (this.isOpen(steps)) this.close(steps);
-    else this.open(steps, object);
-  }
-
-  /** Lists the members of an index, a page at a time: a live query of the server's. */
-  async list(steps, index, limit = 50) {
-    const key = keyOf(steps);
-    if (this.lists.has(key)) return;
-    const query = await this.store.session.inspectIndex(index, limit);
-    if (this.lists.has(key) || !this.isOpen(steps)) return;
-    const subscription = this.store.subscribe(query, "query");
-    this.lists.set(key, { query, subscription });
-    this.state.listed[key] = query;
-  }
-
-  unlist(steps) {
-    const key = keyOf(steps);
-    const listed = this.lists.get(key);
-    if (listed === undefined) return;
-    listed.subscription.release();
-    this.lists.delete(key);
-    delete this.state.listed[key];
-    // The members' nodes, and what is open under them.
-    const members = (steps.length === 0 ? "[" : key.slice(0, -1) + ",") + "\"@";
-    for (const other of Object.keys(this.state.open)) {
-      if (other.startsWith(members) && this.state.open[other]) this.close(JSON.parse(other));
-    }
-  }
-
-  /** Turns a listed index's page forward or back: the server computes it again. */
-  turn(query, forward) {
-    this.store.world.transaction(() => {
-      if (forward) {
-        query.pageAfter = query.end;
-        query.pageBefore = null;
-      } else {
-        query.pageBefore = query.start;
-        query.pageAfter = null;
-      }
-    });
-  }
-
-  /** Whether a listed index has a page after the one shown, and one before. */
-  pages(query) {
-    return {
-      next: query.pageBefore !== null && query.pageBefore !== undefined ? true : query.more === true,
-      previous: query.pageBefore !== null && query.pageBefore !== undefined ? query.more === true : query.pageAfter !== null && query.pageAfter !== undefined,
-    };
   }
 
   /*------------------------------------------------------------------
@@ -255,9 +170,8 @@ export class Inspection {
    * out. Nothing is deleted. What was referred to goes, with what only it referred to, once the
    * collector finds that nothing else keeps it; the message says what does.
    */
-  remove(holder, field, steps = null) {
+  remove(holder, field) {
     const removed = holder[field];
-    if (steps !== null) this.close(steps);
     this.store.world.transaction(() => {
       if (Array.isArray(holder)) holder.splice(Number(field), 1);
       else delete holder[field];
@@ -290,6 +204,151 @@ export class Inspection {
 
   dismiss() {
     this.state.message = null;
+  }
+}
+
+/** Whether a shared object's fields are here. One made on this side, and not shared yet, is. */
+export function isLoaded(store, object) {
+  if (object === null || object === undefined) return false;
+  const sync = store.world.meta(object).sync;
+  return sync === undefined || sync.loaded === "loaded";
+}
+
+/**
+ * Which nodes of one explorer are open, and what they hold. Opening and closing is the view's;
+ * holding is the components': each component that shows an open node attaches to it, and
+ * detaches when it goes, and the node's subscription lasts while one is attached.
+ */
+export class ExplorerTree {
+  constructor(inspection, start) {
+    this.inspection = inspection;
+    this.store = inspection.store;
+    this.start = start;
+    this.holds = new Map(); // node key → { object, subscription, count }
+    this.lists = new Map(); // node key → { query, subscription }: an index's members, listed
+    const world = this.store.world;
+    this.state = world.observable({
+      open: world.observable({ [keyOf([])]: true }), // node key → true, for each open node: the start is open
+      listed: world.observable({}), // node key → the query of an index's members
+    });
+  }
+
+  isOpen(steps) {
+    return this.state.open[keyOf(steps)] === true;
+  }
+
+  open(steps) {
+    this.state.open[keyOf(steps)] = true;
+  }
+
+  /** Closes a node, and the nodes under it: they are shown closed when it is opened again. */
+  close(steps) {
+    this.store.world.transaction(() => {
+      for (const key of Object.keys(this.state.open)) if (isUnder(key, steps)) delete this.state.open[key];
+    });
+  }
+
+  toggle(steps) {
+    if (this.isOpen(steps)) this.close(steps);
+    else this.open(steps);
+  }
+
+  /**
+   * Whether an open node of this object needs a subscription of its own. An object of a class
+   * does; a part that has arrived came with what it is a part of; the session is held already;
+   * what has no identity is not the server's yet.
+   */
+  needsSubscription(object) {
+    const store = this.store;
+    if (store.model.identityOf(object) === undefined || object === store.session) return false;
+    return !(this.inspection.isPart(object) && this.inspection.isLoaded(object));
+  }
+
+  /** A component shows the open node at `key`, of `object`: it is held while one does. */
+  attach(key, object) {
+    const held = this.holds.get(key);
+    if (held !== undefined && held.object === object) {
+      held.count++;
+      return;
+    }
+    if (held !== undefined) this.letGo(key);
+    const subscription = this.needsSubscription(object) ? this.store.subscribe(object, INSPECT) : null;
+    this.holds.set(key, { object, subscription, count: 1 });
+  }
+
+  detach(key) {
+    const held = this.holds.get(key);
+    if (held === undefined) return;
+    if (--held.count === 0) this.letGo(key);
+  }
+
+  letGo(key) {
+    const held = this.holds.get(key);
+    if (held.subscription !== null) held.subscription.release();
+    this.holds.delete(key);
+  }
+
+  /** How many subscriptions the tree holds: for tests and tools. */
+  get subscriptions() {
+    let count = 0;
+    for (const held of this.holds.values()) if (held.subscription !== null) count++;
+    for (const listed of this.lists.values()) if (listed.subscription !== null) count++;
+    return count;
+  }
+
+  /** Lists the members of an index, a page at a time: a live query of the server's. */
+  async list(steps, index, limit = 50) {
+    const key = keyOf(steps);
+    if (this.lists.has(key)) return;
+    this.lists.set(key, { query: null, subscription: null });
+    let query;
+    try {
+      query = await this.store.session.inspectIndex(index, limit);
+    } catch (error) {
+      this.lists.delete(key);
+      this.inspection.state.message = "Could not list the index: " + error.message;
+      return;
+    }
+    if (!this.lists.has(key)) return; // let go of meanwhile
+    this.lists.set(key, { query, subscription: this.store.subscribe(query, "query") });
+    this.state.listed[key] = query;
+  }
+
+  unlist(steps) {
+    const key = keyOf(steps);
+    const listed = this.lists.get(key);
+    if (listed === undefined) return;
+    if (listed.subscription !== null) listed.subscription.release();
+    this.lists.delete(key);
+    if (this.state.listed[key] !== undefined) delete this.state.listed[key];
+  }
+
+  /** Turns a listed index's page forward or back: the server computes it again. */
+  turn(query, forward) {
+    this.store.world.transaction(() => {
+      if (forward) {
+        query.pageAfter = query.end;
+        query.pageBefore = null;
+      } else {
+        query.pageBefore = query.start;
+        query.pageAfter = null;
+      }
+    });
+  }
+
+  /** Whether a listed index has a page after the one shown, and one before. */
+  pages(query) {
+    const backwards = query.pageBefore !== null && query.pageBefore !== undefined;
+    return {
+      next: backwards ? true : query.more === true,
+      previous: backwards ? query.more === true : query.pageAfter !== null && query.pageAfter !== undefined,
+    };
+  }
+
+  /** Lets go of everything: the explorer has gone. */
+  dispose() {
+    for (const key of [...this.holds.keys()]) this.letGo(key);
+    for (const key of [...this.lists.keys()]) this.unlist(JSON.parse(key));
   }
 }
 

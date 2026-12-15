@@ -1,6 +1,7 @@
 # Inspector
 
-*Step 1 of [the plan](../documents/plan-inspector.md): the explorer. Not published yet.*
+*Steps 1 and 2 of [the plan](../documents/plan-inspector.md): the explorer, and the explorer and
+the editor as components for applications. Not published yet.*
 
 The inspector of a Liquefy stack: browse and edit the shared objects of a running application,
 from the persistent root, in the application's own page. It is an ordinary Fountain client. It
@@ -31,9 +32,41 @@ inspection.state.inspecting;                      // whether to show the inspect
 objectExplorer(store)                             // the explorer, as a component
 ```
 
-Make the inspection once at the top of a module, as [the picture library](../fountain.pictures/src/state.js)
-does, rather than in a component's build: it follows the store's session with a repeater of its
-own.
+The inspection is the inspector's state for a store, one for each store. It follows the
+store's session with a repeater of its own, which no component owns: it can be made anywhere.
+
+## Components for applications
+
+The explorer and the editor work on any object the client knows of, for any user, as
+placeholders in an application under development: a view of an object that has no view of its
+own yet, with every field editable.
+
+```javascript
+import { objectEditor, objectExplorer, loading } from "@liquefy/inspector";
+
+objectEditor(store, project)                                   // one object's fields, as a form
+objectEditor(store, card, { fields: ["text", "colour"],        // only these, in this order
+                           onOpen: (other) => show(other) })  // a reference is a link
+objectExplorer(store, { start: project, label: "project" })    // a tree from any object
+loading(store, object, () => view(object), { height: 40 })     // the loading wrapper (guide, 2.3)
+```
+
+- **Each holds what it shows, and lets go when it goes.** The editor subscribes to its object
+  with the selector `"inspect"` while it is shown, so it needs no subscription of the
+  application's; `subscribe: false` turns that off, for an object the application holds itself.
+  In the explorer, each open node holds its subscription, and lets go when the node is closed,
+  when what is above it is closed, when the field that referred to it is removed, by anyone,
+  and when the explorer leaves the page.
+- **The server needs `mountInspector`**, for the selector. A user who may not inspect cannot call
+  the inspector's methods, and reads through the selector only what `canRead` allows them.
+- **The editor** edits values in place, and parts (arrays and objects without a class) inside it.
+  A reference to an object of a class is a link, which `onOpen` follows. `readOnly: true` shows
+  without editing; `title` replaces the class name at the top. Its object must be one the
+  session knows of: when the server refuses the subscription, the editor says so.
+- **The reference in the hand** is the store's: held in one explorer or editor, it can be put in
+  a field of another.
+- **`loading`** is the loading wrapper the guide asks every view to use: the view when the
+  object is here, a placeholder of a size until then. It belongs in cascade.ui in the end.
 
 ## What it does
 
@@ -82,14 +115,14 @@ npm test -w @liquefy/inspector
 ```
 
 A server in the same process, over WebSockets, as the examples test theirs. The tests cover
-opening and closing nodes and what that holds, editing, adding and removing, what keeps what is
-removed, listing an index whose class the client does not have, a user who may not inspect and
-a write the server refuses, and the explorer rendered in jsdom.
+what a node holds and when it lets go, editing, adding and removing, what keeps what is removed,
+listing an index whose class the client does not have, a user who may not inspect and a write
+the server refuses; and, rendered in jsdom, the explorer from the root and from any object, a
+node let go when someone else removes the reference to it, and the editor: holding its object,
+editing a part, a link, a refusal shown on a field, and a subscription the server refused.
 
 ## Not done yet
 
-- A node opened under a reference that someone else then removes keeps its subscription until it
-  is closed, or until the explorer starts again.
 - Making an object of a class (only parts: `{ }` and `[ ]`), calling methods, the console, the
   graph view, and every other page of the plan.
 - Whether a field may be written is not known beforehand: every field can be edited, and a

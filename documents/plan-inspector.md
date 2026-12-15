@@ -1,7 +1,8 @@
 # Plan: the inspector
 
-Status: **step 1 built** (2026-12-15): the explorer, in [inspector/](../inspector/README.md),
-mounted in the picture library. The rest is an idea. This document says what the inspector is, how it
+Status: **steps 1 and 2 built** (2026-12-15): the explorer, in [inspector/](../inspector/README.md),
+mounted in the picture library; and the explorer and the editor as components for applications.
+The rest is an idea. This document says what the inspector is, how it
 fits the stack as it is today, what the stack lacks for it, and in what order to build it.
 
 ## What it is
@@ -77,9 +78,9 @@ In the browser, the application shows the whole inspector on a page of its own, 
 ```javascript
 import { inspector, objectEditor, objectExplorer } from "@liquefy/inspector";
 
-inspector({ store })                 // the four pages
-objectEditor(project, { store })     // one object's fields, editable: a placeholder for a view not written yet
-objectExplorer(root.projects, { store })
+inspector({ store })                                   // the four pages
+objectEditor(store, project)                           // one object's fields, editable: a placeholder for a view not written yet
+objectExplorer(store, { start: root.projects })
 ```
 
 The mixin's methods are remote methods like any of the session class (user model M1), so each

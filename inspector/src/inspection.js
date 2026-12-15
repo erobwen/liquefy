@@ -17,8 +17,22 @@
  */
 
 import { INSPECT } from "./names.js";
+import { defineInspectorClasses } from "./status.js";
 
 const inspections = new WeakMap();
+const registered = new WeakSet();
+
+/**
+ * Registers the inspector's own classes with a store, before it connects: the status object the
+ * system page shows. Only for a store whose server has `mountInspector`: a client with a class
+ * the server does not have is refused.
+ */
+export function registerInspector(store) {
+  if (registered.has(store)) return store;
+  registered.add(store);
+  store.registerClasses(defineInspectorClasses(store));
+  return store;
+}
 
 /** The inspection of a store: one for each store, made the first time it is asked for. */
 export function inspectionOf(store) {
@@ -195,6 +209,35 @@ export class Inspection {
     }
     this.state.message = describeWhy(name, path);
     return path;
+  }
+
+  /*------------------------------------------------------------------
+   *  The system page and the class inspector: asked of the server
+   *-----------------------------------------------------------------*/
+
+  /** The server's classes as a tree (inspectClassGraph): asked once for each session. */
+  classGraph() {
+    const session = this.store.session;
+    if (this.graphAsked === undefined || this.graphAsked.session !== session) {
+      this.graphAsked = { session, graph: session.inspectClassGraph() };
+      this.graphAsked.graph.catch(() => { this.graphAsked = undefined; });
+    }
+    return this.graphAsked.graph;
+  }
+
+  /** The source of a class of the graph, or of one of its members: asked each time. */
+  source(id, member = null, isStatic = false) {
+    return this.store.session.inspectSource(id, member, isStatic);
+  }
+
+  /** A record as it is stored (inspectRecord). */
+  record(id) {
+    return this.store.session.inspectRecord(id);
+  }
+
+  /** What keeps the object of an identity alive (inspectWhyAlive): a path, or null. */
+  whyAlive(id) {
+    return this.store.session.inspectWhyAlive(id);
   }
 
   /** Puts a reference in the hand, to put elsewhere; with null, empties the hand. */

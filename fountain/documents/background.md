@@ -37,6 +37,9 @@ Nothing runs until `startWork` is called. A server without it stores and serves 
 **B6. Old applied transactions are forgotten in the turns.** Each turn also forgets up to 256 records of applied transactions older than they are kept for, and what is remembered of clients quiet for longer (protocol section 10, O2 and O3). Without `startWork` they are forgotten only when their clients say they have the answers. Expired tokens are swept in the turns too, up to 256 a turn ([the user model](user-model.md) A6).
 *Verified by:* a test in `transactions.test.js`.
 
+**B7. The turns are measured.** `worker.stats()` gives how many turns and steps there have been since the work started, the milliseconds the last and the longest turn took, the steps of the last, the releases that finished and that failed, whether work is left, and how many releases are under way. The inspector's system page shows them. They measure; they decide nothing.
+*Verified by:* a test in the inspector's `system.test.js`.
+
 ---
 
 # 3. How hard it works
@@ -48,7 +51,7 @@ There are two ways to look at how much of the server's time the collector should
 
 **What is built is a natural balance, close to the first.** Whenever the collector has work, it runs, in turns of at most `budget` milliseconds (B1), and between turns every message that has arrived is handled. When clients are quiet, the collector has nearly all of the server's time; when they are busy, it has about one turn for each round of their messages. Measured (2026-12-01, the picture library): 3,000 pictures removed are collected in about 3 seconds in one process, and in the server the directories they owned are deleted in the background while it answers in under 2 ms (median).
 
-Nothing yet measures whether the collector keeps up, or acts when it does not.
+What the turns take is measured (B7), and the collector's backlog can be read (Aquifer's `collector.backlog()`); the inspector shows both. Nothing yet judges from them whether the collector keeps up, or acts when it does not.
 
 **Distress.** Either way, there are times when collecting matters more than answering: memory is running low; the disk is filling with files that reclaimable objects still own; the database grows with garbage; the collector's backlog grows faster than it shrinks. Each is a signal of distress, and the response is to give the collector more: longer turns, more of them, and, at worst, a collector step after every application transaction, before the next is taken. The lower layers can do the last on their own: Aquifer can run steps at the end of a transaction, and Deepwell after it has stored one.
 

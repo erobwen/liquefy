@@ -1,8 +1,10 @@
 # Plan: the inspector
 
-Status: **steps 1 and 2 built** (2026-12-15): the explorer, in [inspector/](../inspector/README.md),
-mounted in the picture library; and the explorer and the editor as components for applications.
-The rest is an idea. This document says what the inspector is, how it
+Status: **steps 1 to 3 built** (2026-12-15), in [inspector/](../inspector/README.md), mounted in
+the picture library: the explorer; the explorer and the editor as components for applications;
+and the system page and the class inspector. Of page 2, the files' measures, the store's size
+and regions, "as another user", and following a path of `whyAlive` in the explorer are not
+built yet. The rest is an idea. This document says what the inspector is, how it
 fits the stack as it is today, what the stack lacks for it, and in what order to build it.
 
 ## What it is
@@ -266,6 +268,28 @@ And three tools on it:
 long turns take or how far behind the collector is. Those measures are built for this page,
 in Fountain, and are the signals of distress that document asks for.
 
+### The classes
+
+The classes registered with Deepwell's model are what every record is read into and written
+from. The class inspector shows them as a graph: a box for each registered class, and for each
+class they extend that is not registered (`Synchronized`, `Index`, a session mixin), with an edge
+from each class to the class it extends. Inheritance is single, so the graph is a tree, drawn
+from left to right. The kinds are coloured: stored, index, server only, volatile, extended only.
+The stack's own classes (`Fountain.*`, `Deepwell.*`, `Inspector.*`) can be left out, but for
+those the application's extend.
+
+A class clicked shows what it extends and what extends it, its flags (`serverOnly`, `volatile`,
+`clients`, `weak`, the version it is registered at), the methods and accessors its prototype
+defines, what the class itself defines (statics, with their values), and the fields its own
+constructor sets, read from its source. A member clicked shows its source, as the engine gives
+it (`Function.prototype.toString`); so does the whole class. The source is the server's, asked
+for when shown: a client may not have the class at all, or have another version of it.
+
+Later: the fields as a description of the class rather than a reading of its source (what the
+stack lacks, below); which classes have records, and how many; references between classes as
+a second kind of edge, from the fields' values seen; and calling a method from the class's page
+(step 9).
+
 Later: the collector drawn live, as `aquifer.visualizer` draws a recording, for a chosen part of
 the database (its README, "Where it can go").
 
@@ -433,7 +457,7 @@ Found while planning; each is work in a layer, not in the inspector.
 2. **`objectEditor` and `objectExplorer` as components** for applications, with the loading
    wrapper.
 3. **The system page**, with status objects, the measures in the layers, `whyAlive`, and the
-   stored record of any identity.
+   stored record of any identity; and **the class inspector**.
 4. **Users.**
 5. **Validation without freezing**: `fountain.validate()` from the simulation's checks, run by
    the tests, and by the inspector on a quiet server.

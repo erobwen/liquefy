@@ -10,7 +10,7 @@
 import { world, ensure, observable } from "@liquefy/cascade.component";
 import { createClientStore } from "@liquefy/fountain/client";
 import { connectWebSocket } from "@liquefy/fountain/client/websocket";
-import { inspectionOf } from "@liquefy/inspector";
+import { inspectionOf, registerInspector } from "@liquefy/inspector";
 import { defineClasses, CODE } from "../shared/classes.js";
 
 function stored(key) {
@@ -45,6 +45,8 @@ export const store = createClientStore({
 export const classes = defineClasses(store);
 store.registerClasses(classes);
 export const { PicturesPicture: Picture, PicturesConversion: Conversion } = classes;
+// The inspector's classes, which the server has since it mounts the inspector: before connecting.
+registerInspector(store);
 
 export const transport = connectWebSocket(store, (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/fountain");
 
@@ -62,6 +64,7 @@ export const inspection = inspectionOf(store);
 export const TABS = ["explore", "batch", "convert"];
 export const ui = observable({
   tab: "explore",
+  inspect: "objects", // the page of the Inspect tab: "objects", "system" or "classes"
 
   selected: observable({}), // a picture's local id → the picture
   root: null, // the original whose conversions the Convert tab shows

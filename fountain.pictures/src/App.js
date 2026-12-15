@@ -11,7 +11,7 @@
 import { Component } from "@liquefy/cascade.component";
 import { div, span, h1, select, option, text } from "@liquefy/cascade.dom";
 import { button, tabBar } from "@liquefy/cascade.ui";
-import { objectExplorer } from "@liquefy/inspector";
+import { objectExplorer, systemPage, classInspector } from "@liquefy/inspector";
 import { store, transport, ui, Picture, signIn, signOut, TABS, inTree, inspection } from "./state.js";
 import { loading, isLoaded, spinner, placeholder } from "./loading.js";
 import { idOf, colours, chip, jobBadge, pictureBox } from "./parts.js";
@@ -185,9 +185,22 @@ function tabs() {
   );
 }
 
-/** The Inspect tab: the inspector's explorer, from the persistent root, on this page's store. */
+const inspectLabels = { objects: "Objects", system: "System", classes: "Classes" };
+
+/**
+ * The Inspect tab, on this page's store: the inspector's explorer, from the persistent root; the
+ * system, as the server's layers measure it; and the classes, as the server has registered them.
+ */
 function inspect() {
-  return div({ key: "inspect", style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0, background: "#ffffff" } }, objectExplorer(store, { key: "explorer" }));
+  const page = ui.inspect;
+  return div(
+    { key: "inspect", style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0, background: "#ffffff", overflow: "auto" } },
+    div(
+      { style: { padding: "0 12px", borderBottom: "1px solid #e9ecef" } },
+      tabBar({ key: "inspect-tabs", tabs: Object.keys(inspectLabels).map((key) => ({ key, title: inspectLabels[key] })), selected: page, onSelect: (key) => { ui.inspect = key; } }),
+    ),
+    page === "system" ? systemPage(store, { key: "system" }) : page === "classes" ? classInspector(store, { key: "classes" }) : objectExplorer(store, { key: "explorer" }),
+  );
 }
 
 export class App extends Component {

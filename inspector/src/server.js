@@ -8,14 +8,27 @@
  *   mountInspector(fountain);
  */
 
-import { model, Index } from "@liquefy/deepwell";
+import { model, Index, Synchronized, registerClasses } from "@liquefy/deepwell";
 import { RemoteError } from "@liquefy/fountain";
 import { INSPECT } from "./names.js";
+import { defineInspectorClasses, STATUS } from "./status.js";
+import { measure, freeze } from "./measures.js";
+import { classGraph, classSource } from "./classGraph.js";
 
-export { INSPECT };
+export { INSPECT, STATUS, classGraph, classSource, measure };
+
+/** The inspector's classes, as the server has them: registered once this module is imported. */
+export const inspectorClasses = defineInspectorClasses({ Synchronized });
+registerClasses(inspectorClasses);
+const InspectorStatus = inspectorClasses[STATUS];
 
 /** The most members of an index a page of its list shows. */
 const MAX_LIMIT = 200;
+
+/** Fields of a stored record that the inspector never shows: what a password or a token is checked against. */
+const HIDDEN = { "Fountain.Account": ["password"], "Fountain.Token": ["hash"] };
+const SECRET = /password|secret/i; // in any class
+
 
 /**
  * The inspector's remote methods, added to a session class: `inspectable(Session)`, or
@@ -83,8 +96,176 @@ export function inspectable(Base) {
         return Object.freeze(copy);
       }));
     }
+
+    /**
+     * The status object: what the layers say of themselves, measured again every `every`
+     * milliseconds (mountInspector's option) while a subscription of any client holds it, and
+     * not at all when none does. One for the server, given to each session that asks.
+     */
+    inspectStatus() {
+      allowed(this);
+      const monitor = monitorOf(this.fountain);
+      const status = monitor.status();
+      this.fountain.give(this, status);
+      return status;
+    }
+
+    /**
+     * A record as it is stored, for any identity, of any class: `{ id, class, record, tombstone }`
+     * with `record` the stored fields as JSON text, references as `{ "$ref": id }`, and fields
+     * that hold passwords and token hashes left out. Null if there is no record of the identity
+     * and no tombstone. `tombstone` is the record a release is waiting with, if one is.
+     */
+    inspectRecord(id) {
+      allowed(this);
+      if (typeof(id) !== "string" || id === "") throw new RemoteError("A record is named by its identity.");
+      const db = this.fountain.well.db;
+      const record = db.get(id);
+      const tombstone = db.tombstone(id);
+      if (record === undefined && (tombstone === undefined || tombstone === null)) return null;
+      const stored = record === undefined ? (tombstone.record === undefined ? null : tombstone.record) : record;
+      return Object.freeze({
+        id,
+        class: stored !== null && typeof(stored.$class) === "string" ? stored.$class : null,
+        record: record === undefined ? null : JSON.stringify(hideSecrets(record), null, 2),
+        tombstone: tombstone === undefined || tombstone === null ? null : JSON.stringify(hideSecrets(tombstone.record === undefined ? {} : tombstone.record), null, 2),
+      });
+    }
+
+    /**
+     * The registered classes and every class they extend, as a tree to draw: see `classGraph`
+     * in classes.js. What a client reads of them it may not have itself.
+     */
+    inspectClassGraph() {
+      allowed(this);
+      return classGraph();
+    }
+
+    /**
+     * The source of a class of the graph, by its id there; with `member`, of that member of its
+     * prototype, or of the class itself with `isStatic`. Null if there is none.
+     */
+    inspectSource(id, member = null, isStatic = false) {
+      allowed(this);
+      if (typeof(id) !== "string") throw new RemoteError("A class is named by its id in the graph.");
+      if (member !== null && typeof(member) !== "string") throw new RemoteError("A member is named by a string.");
+      return classSource(id, member, isStatic === true);
+    }
   }
   return InspectableSession;
+}
+
+/** A stored record with what a password or a token is checked against left out. */
+function hideSecrets(record) {
+  const hidden = HIDDEN[record.$class] || [];
+  const copy = {};
+  for (const [key, value] of Object.entries(record)) {
+    copy[key] = hidden.includes(key) || (SECRET.test(key) && value !== null) ? "(hidden)" : value;
+  }
+  return copy;
+}
+
+/*------------------------------------------------------------------
+ *  The status object, measured while it is held
+ *-----------------------------------------------------------------*/
+
+const monitors = new WeakMap(); // fountain → Monitor
+
+/** Whether the status of a Fountain is being measured now: for tests and tools. */
+export function measuring(fountain) {
+  const monitor = monitors.get(fountain);
+  return monitor !== undefined && monitor.timer !== null;
+}
+
+function monitorOf(fountain) {
+  const monitor = monitors.get(fountain);
+  if (monitor === undefined) throw new Error("The inspector is not mounted on this Fountain: call mountInspector(fountain).");
+  return monitor;
+}
+
+/**
+ * Keeps a Fountain's status object: makes it when it is first asked for, and measures again
+ * every `every` milliseconds while a subscription holds it. When none has for `idle` ticks, it
+ * stops ticking until it is asked for again.
+ */
+class Monitor {
+  constructor(fountain, { every = 1000, idle = 10 } = {}) {
+    this.fountain = fountain;
+    this.every = every;
+    this.idle = idle;
+    this.object = null;
+    this.timer = null;
+    this.quiet = 0;
+  }
+
+  status() {
+    const well = this.fountain.well;
+    if (this.object === null) {
+      well.atomic(() => {
+        this.object = new InspectorStatus();
+        well.volatile(this.object);
+        this.object.every = this.every;
+        this.write();
+      });
+    } else {
+      well.atomic(() => this.write());
+    }
+    this.start();
+    return this.object;
+  }
+
+  start() {
+    this.quiet = 0;
+    if (this.timer !== null || this.fountain.closed) return;
+    this.timer = setInterval(() => this.tick(), this.every);
+    if (typeof(this.timer.unref) === "function") this.timer.unref();
+  }
+
+  stop() {
+    if (this.timer !== null) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  /** Whether any subscription of any client starts from the status object. */
+  held() {
+    for (const view of this.fountain.views) {
+      for (const subscription of view.subscriptions) if (subscription.root === this.object) return true;
+    }
+    return false;
+  }
+
+  tick() {
+    if (this.fountain.closed) return this.stop();
+    if (!this.held()) {
+      if (++this.quiet >= this.idle) this.stop();
+      return;
+    }
+    this.quiet = 0;
+    try {
+      this.fountain.well.atomic(() => this.write());
+    } catch (error) {
+      this.fountain.onError(error, { what: "the inspector's status could not be measured" });
+    }
+  }
+
+  /** Measures, and writes what was measured. In a transaction. */
+  write() {
+    const status = this.object;
+    const actor = this.fountain.actor;
+    this.fountain.actor = null; // the server's own writes, as a query's are
+    try {
+      const measured = measure(this.fountain);
+      status.aquifer = measured.aquifer;
+      status.deepwell = measured.deepwell;
+      status.fountain = measured.fountain;
+      if (status.error !== null) status.error = null;
+    } catch (error) {
+      status.error = String(error && error.message);
+    } finally {
+      status.at = Date.now();
+      this.fountain.actor = actor;
+    }
+  }
 }
 
 /** Throws unless the session may inspect. */
@@ -108,13 +289,17 @@ export function describeClasses() {
 }
 
 /**
- * Makes a Fountain ready for the inspector: registers its selector. The Fountain's session class
- * must be made with `inspectable`, so that the inspector's methods are remote methods.
+ * Makes a Fountain ready for the inspector: registers its selector, and keeps its status object.
+ * The Fountain's session class must be made with `inspectable`, so that the inspector's methods
+ * are remote methods. `every` is how many milliseconds apart the status is measured while it is
+ * shown (1000).
  */
-export function mountInspector(fountain) {
+export function mountInspector(fountain, { every = 1000 } = {}) {
   if (!fountain.remoteMethods().includes("inspectRoot")) {
     throw new Error("The Fountain's session class is not inspectable: make it with `class AppSession extends inspectable(Session)`.");
   }
+  if (monitors.has(fountain)) return fountain;
   fountain.registerSelector(INSPECT, {});
+  monitors.set(fountain, new Monitor(fountain, { every }));
   return fountain;
 }

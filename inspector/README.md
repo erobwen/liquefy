@@ -1,7 +1,8 @@
 # Inspector
 
-*Steps 1 and 2 of [the plan](../documents/plan-inspector.md): the explorer, and the explorer and
-the editor as components for applications. Not published yet.*
+*Steps 1 to 3 of [the plan](../documents/plan-inspector.md): the explorer; the explorer and the
+editor as components for applications; and the system page and the class inspector. Not
+published yet.*
 
 The inspector of a Liquefy stack: browse and edit the shared objects of a running application,
 from the persistent root, in the application's own page. It is an ordinary Fountain client. It
@@ -25,15 +26,23 @@ mountInspector(fountain);
 In the browser, on the application's client store:
 
 ```javascript
-import { objectExplorer, inspectionOf } from "@liquefy/inspector";
+import { objectExplorer, systemPage, classInspector, inspectionOf, registerInspector } from "@liquefy/inspector";
 
+registerInspector(store);                         // the inspector's classes: before the store connects
 export const inspection = inspectionOf(store);   // once, at the top of a module
 inspection.state.inspecting;                      // whether to show the inspector: observable
 objectExplorer(store)                             // the explorer, as a component
+systemPage(store)                                 // the system, as the server's layers measure it
+classInspector(store)                             // the server's classes, as a tree
 ```
 
 The inspection is the inspector's state for a store, one for each store. It follows the
 store's session with a repeater of its own, which no component owns: it can be made anywhere.
+
+`registerInspector` registers the class of the system page's status object. A client with a
+class its server does not have is refused, so it is for a store whose server imports
+`@liquefy/inspector/server`, which registers the class there. The explorer and the editor do not
+need it.
 
 ## Components for applications
 
@@ -92,6 +101,44 @@ loading(store, object, () => view(object), { height: 40 })     // the loading wr
 The super user's writes are not asked about (Fountain's user model, U4). In the super user's
 hands, the inspector can break what the application's `canWrite` and session methods keep true.
 
+## The system page
+
+What the server's layers say of themselves, in panels, measured again every second while the
+page is shown:
+
+- **Aquifer**: the last commit, tombstones waiting, and the collector's backlog: cohorts being
+  traced, items waiting in them, structure tasks, deferred cuts.
+- **Deepwell**: objects in memory, stubs, releases pending, under way and failing, whether
+  indexes or migrations have work, and the process's memory.
+- **Fountain**: the code version, connections, views, signed-in sessions with what each holds,
+  jobs, the applied transactions kept, the scheduler, and the turns of background work: how many,
+  how long the last and the longest took, what is left (`worker.stats()`, background.md B7).
+
+The measures come in a **status object**, a volatile object of the class `Inspector.Status`,
+one for the server, which `inspectStatus()` gives to the session that asks. The server measures
+only while a subscription of some client holds it, and stops ticking a while after none
+does (ten ticks). `mountInspector(fountain, { every })` sets how often (1000 ms). What is
+measured is what the layers count already: nothing scans the store.
+
+And two tools, for any identity, typed or taken from the reference in the hand: **why alive?**
+(the path from the root that keeps it, `well.whyAlive`) and **the stored record**, as JSON, with
+references as `{ "$ref": id }`, a tombstone if a release waits with one, and passwords and token
+hashes left out.
+
+## The class inspector
+
+The classes registered with Deepwell's model, which records are read into and written from, and
+the classes they extend, drawn as a tree from left to right: a class's parent is to its left.
+Coloured by kind: stored, index, server only, volatile, and dashed for a class that is only
+extended (`Synchronized`, `Index`, the `inspectable` mixin). The stack's own classes can be left
+out, but for those the application's extend.
+
+A class clicked shows what it extends and what extends it, its flags and version, the fields its
+own constructor sets (read from its source: a good guess), its methods and accessors, and what
+the class itself defines. A member clicked shows its source, as the server's engine gives it;
+"source" shows the whole class. The source is the server's: a client may not have the class, or
+have another version of it.
+
 ## The remote methods
 
 `inspectable` adds these to the session class. Each but `mayInspect` refuses a session that may
@@ -104,9 +151,15 @@ not inspect.
 | `inspectClasses()` | the server's classes: name, version, and whether each is an index, server only or volatile |
 | `inspectIndex(index, limit)` | a live query over an index, with its keys |
 | `inspectWhyAlive(id)` | the path of references from the root that keeps an object, or null |
+| `inspectStatus()` | the status object, measured while held |
+| `inspectRecord(id)` | `{ id, class, record, tombstone }`: a stored record as JSON text, secrets left out, or null |
+| `inspectClassGraph()` | the registered classes and what they extend: `[{ id, name, registered, version, parent, flags…, members, statics, fields }]` |
+| `inspectSource(id, member, isStatic)` | the source of a class of the graph, or of a member of it, or null |
 
-`inspectWhyAlive` takes an identity, not a reference: a reference to an object that was just
-taken out of what the session holds would be refused as an argument.
+`inspectWhyAlive` and `inspectRecord` take an identity, not a reference: a reference to an
+object that was just taken out of what the session holds would be refused as an argument, and
+the record of an object no client may read is still shown. The source of the server's classes
+is shown to whoever may inspect: the super user, unless `mayInspect` says otherwise.
 
 ## Tests
 
@@ -120,10 +173,15 @@ listing an index whose class the client does not have, a user who may not inspec
 the server refuses; and, rendered in jsdom, the explorer from the root and from any object, a
 node let go when someone else removes the reference to it, and the editor: holding its object,
 editing a part, a link, a refusal shown on a field, and a subscription the server refused.
+`system.test.js` covers the status object, measured while held and not after, the stored record
+without the password, the class graph with the fields, members and source of a class, and,
+rendered, the system page's measures and tools and the class inspector's drawing and source.
 
 ## Not done yet
 
 - Making an object of a class (only parts: `{ }` and `[ ]`), calling methods, the console, the
-  graph view, and every other page of the plan.
+  graph view of objects, users, validation, and standing alone.
+- Of the system page: the files (roots, chosen paths, a sweep), the store's size and regions,
+  exploring "as another user", and following a `whyAlive` path in the explorer.
 - Whether a field may be written is not known beforehand: every field can be edited, and a
   refusal shows afterwards.

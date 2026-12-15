@@ -716,8 +716,9 @@ export class Fountain {
    *   releases  how many external resources are released at once (4)
    *   onError   called with what went wrong in a step or a release
    *
-   * Returns `{ stop(), settled() }`; `settled()` is a promise of the moment nothing is left to
-   * do. Stopped when the Fountain is closed.
+   * Returns `{ stop(), settled(), stats() }`; `settled()` is a promise of the moment nothing is
+   * left to do, and `stats()` what the turns have done and taken (B7). Stopped when the Fountain
+   * is closed.
    */
   startWork({ steps = 64, budget = 8, idle = 200, releases = 4, onError = () => {} } = {}) {
     if (this.worker !== undefined && this.worker !== null) return this.worker;
@@ -728,6 +729,8 @@ export class Fountain {
     let lastCommit = well.lastCommit;
     let waiting = []; // resolvers of settled()
     let remaining = true;
+    // What the turns have done and taken, for whoever watches the server (background.md B7).
+    const measures = { turns: 0, steps: 0, lastTurn: 0, longestTurn: 0, lastSteps: 0, released: 0, releaseFailures: 0, since: Date.now() };
 
     const settle = () => {
       if (remaining || underWay > 0 || well.hasReleases()) return;
@@ -744,7 +747,10 @@ export class Fountain {
         }
         if (next === null) return;
         underWay++;
-        next.catch(onError).finally(() => {
+        next.then(() => { measures.released++; }, (error) => {
+          measures.releaseFailures++;
+          onError(error);
+        }).finally(() => {
           underWay--;
           release();
           settle();
@@ -759,6 +765,8 @@ export class Fountain {
       const quiet = well.lastCommit === lastCommit;
       lastCommit = well.lastCommit;
       let progressed = false;
+      const began = performance.now();
+      let done = 0;
       try {
         // Steps until the turn has taken its time, or done its steps: steps differ much in what
         // they cost, and a turn is bounded by how long clients wait (B1). The collector's steps
@@ -766,6 +774,7 @@ export class Fountain {
         const result = well.work(steps, { flush: quiet, budget });
         remaining = result.remaining;
         progressed = result.steps > 0;
+        done = result.steps;
       } catch (error) {
         remaining = false;
         onError(error);
@@ -782,6 +791,12 @@ export class Fountain {
       } catch (error) {
         onError(error);
       }
+      const took = performance.now() - began;
+      measures.turns++;
+      measures.steps += done;
+      measures.lastSteps = done;
+      measures.lastTurn = took;
+      if (took > measures.longestTurn) measures.longestTurn = took;
       release();
       settle();
       // More to do: after the messages that are waiting. Nothing to do now, such as a cut that
@@ -805,6 +820,12 @@ export class Fountain {
         if (timer !== null) clearTimeout(timer);
         timer = setTimeout(turn, 0);
       }),
+      /**
+       * What the turns have done since the work started: how many turns and steps, the
+       * milliseconds the last and the longest turn took, the steps of the last, the releases
+       * that finished and failed, whether work is left, and how many releases are under way.
+       */
+      stats: () => ({ ...measures, remaining, releasing: underWay }),
     };
     timer = setTimeout(turn, 0);
     if (typeof(timer.unref) === "function") timer.unref();

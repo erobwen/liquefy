@@ -155,10 +155,11 @@ node tools/simulate.js --seeds 1-500            # a sweep
 node tools/simulate.js --seeds 282 --kind memory   # one run again
 ```
 
-## Not released yet
+## New in 0.3.0
 
-Nothing an application has must change. It will take the next Aquifer and Deepwell, for their
-validation.
+Nothing an application has must change. It takes Aquifer 0.3 and Deepwell 0.3, for their
+validation. Deploy the server and its pages together, as for any deploy: a page of 0.2 is sent
+the system object, whose class it does not have, and reports it in `store.errors`.
 
 - **`await fountain.validate({ settle, onProgress })`**: every layer checks what it keeps against
   itself, on the server as it is, in phases ("store", "fountain", "selections") with a turn of

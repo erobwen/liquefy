@@ -1,14 +1,23 @@
 # Inspector
 
-*Steps 1 to 7 of [the plan](../documents/plan-inspector.md): the explorer; the explorer and the
+*Steps 1 to 7 of [the plan](https://github.com/erobwen/liquefy/blob/main/documents/plan-inspector.md): the explorer; the explorer and the
 editor as components for applications; the system page and the class inspector; the users
 page; validation; the full validation, in maintenance; and standing alone, with making objects
-of a class. Not published yet.*
+of a class. 0.1.0 is its first release.*
 
 The inspector of a Liquefy stack: browse and edit the shared objects of a running application,
 from the persistent root, in the application's own page. It is an ordinary Fountain client. It
 adds no route and no message type, and what a user sees and changes in it is what `canRead` and
 `canWrite` allow them, enforced by the server.
+
+## Installing it
+
+```console
+npm install @liquefy/inspector
+```
+
+It takes Aquifer, Deepwell and Fountain 0.3, and Cascade (`@liquefy/cascade.component`,
+`@liquefy/cascade.dom`, `@liquefy/cascade.ui`) as peers, which an application on the stack has.
 
 ## Mounting it
 
@@ -167,10 +176,17 @@ have another version of it.
 
 ## Standing alone
 
-A server and a page of its own, on the database of an application that is stopped:
+A server and a page of its own, on the database of an application that is stopped. In the
+application's project, with the inspector installed (the package comes with its page built):
 
 ```console
-npm run build -w @liquefy/inspector          # the page, once: or --dev, which serves it with Vite
+npx liquefy-inspector --db data/db --files data/work --classes server.js
+```
+
+In this repository, where the page is built once, or served from its sources with `--dev`:
+
+```console
+npm run build -w @liquefy/inspector
 npm run inspector -- --db fountain.pictures/data/db --files fountain.pictures/data/work --classes fountain.pictures/server.js
 ```
 
@@ -238,7 +254,7 @@ to idle before the checks, which adds the check for **leaks**: objects stored an
 holds up the server while the collector works, so it is for a quiet server.
 
 **Full validation…** asks first, and then runs the same in **maintenance** (Fountain's
-[maintenance.md](../fountain/documents/maintenance.md)): every other client is told, and what it
+[maintenance.md](https://github.com/erobwen/liquefy/blob/main/fountain/documents/maintenance.md)): every other client is told, and what it
 sends is held until it is done; jobs running are given ten seconds, then stopped and queued
 again; background work stops, and the validation drives the collector. Only the session that
 started it is heard meanwhile: its page shows the phase, and **stop** ends it at its next phase.

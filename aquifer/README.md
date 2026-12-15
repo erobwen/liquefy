@@ -115,7 +115,7 @@ needs from it:
   reached is a leak. `finding(layer, rule, message, { severity, ids })` makes
   a finding, for the layers above, whose own validations add theirs.
 
-## Not released yet
+## New in 0.3.0
 
 Nothing an application has must change.
 

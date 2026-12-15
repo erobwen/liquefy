@@ -1,6 +1,6 @@
 {
   "name": "@liquefy/cascade.ui",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "Themed widgets, layout, overlays, modals, popovers, a dropdown and color schemes for Cascade - and its basic theme.",
   "keywords": [
     "reactive",

@@ -1,8 +1,7 @@
 {
   "name": "@liquefy/inspector",
   "version": "0.1.0",
-  "private": true,
-  "description": "The inspector of a Liquefy stack: browse and edit the shared objects of a running application, from the persistent root, as its users may.",
+  "description": "The inspector of a Liquefy stack: browse and edit the shared objects of an application, see its classes and what refers to what, its users and the state of its layers, and validate it; mounted in the application's server, or standing alone on its database.",
   "keywords": [
     "inspector",
     "debugging",
@@ -32,7 +31,8 @@
   "scripts": {
     "test": "mocha ./test",
     "build": "vite build standalone --emptyOutDir",
-    "start": "node bin/liquefy-inspector.js"
+    "start": "node bin/liquefy-inspector.js",
+    "prepack": "npm run build"
   },
   "repository": {
     "type": "git",
@@ -44,13 +44,13 @@
   },
   "homepage": "https://github.com/erobwen/liquefy/tree/main/inspector#readme",
   "dependencies": {
-    "@liquefy/aquifer": "^0.2.0",
-    "@liquefy/deepwell": "^0.2.3",
-    "@liquefy/fountain": "^0.2.3"
+    "@liquefy/aquifer": "^0.3.0",
+    "@liquefy/deepwell": "^0.3.0",
+    "@liquefy/fountain": "^0.3.0"
   },
   "peerDependencies": {
-    "@liquefy/cascade.component": "^4.0.0",
-    "@liquefy/cascade.dom": "^4.0.0",
+    "@liquefy/cascade.component": "^4.2.0",
+    "@liquefy/cascade.dom": "^4.1.0",
     "@liquefy/cascade.ui": "^4.0.0"
   },
   "devDependencies": {

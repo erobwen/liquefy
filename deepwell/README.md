@@ -131,9 +131,9 @@ the encoding of values and records.
 npm test -w @liquefy/deepwell
 ```
 
-## Not released yet
+## New in 0.3.0
 
-Nothing an application has must change. It will take the next Aquifer, for `validateStore`.
+Nothing an application has must change. It takes Aquifer 0.3, for `validateStore`.
 
 - **`validateWell(well, { quiescent, trace })`**: Aquifer's `validateStore`, and then what
   Deepwell keeps: each record's class is registered, at a version the class knows (an older one

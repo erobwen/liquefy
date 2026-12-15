@@ -1,6 +1,6 @@
 {
   "name": "@liquefy/cascade.ui.material",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "A Material Design theme for Cascade's themed widgets, built on mdui 2 web components - its colors made from any one you pick.",
   "keywords": [
     "reactive",

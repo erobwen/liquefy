@@ -116,14 +116,15 @@ export class ValidationPage extends Component {
     const report = this.report;
     const loaded = report !== null && inspection.isLoaded(report);
     const running = loaded && report.state === "running";
+    const may = inspection.state.validating; // who may not is shown the last report
     return frame(
       div(
         { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", ...mono } },
         span({ style: { fontWeight: 700, fontSize: "13px" } }, text("Validation")),
-        running ? null : small("validate", () => this.start(false), "Check every layer as the server is now"),
-        running ? null : small("settle first, then validate", () => this.start(true), "Bring the collector to idle first, which adds the check for leaks. It holds up the server while it works: for a quiet server."),
-        running || this.asking ? null : small("full validation…", () => { this.asking = true; }, "In maintenance: every client waits until it is done, jobs are wound down, and nothing moves while it checks"),
-        running ? small("stop", () => this.stop(), "Stop it at its next phase" + (report.full ? ", and leave maintenance" : "")) : null,
+        running || !may ? null : small("validate", () => this.start(false), "Check every layer as the server is now"),
+        running || !may ? null : small("settle first, then validate", () => this.start(true), "Bring the collector to idle first, which adds the check for leaks. It holds up the server while it works: for a quiet server."),
+        running || !may || this.asking ? null : small("full validation…", () => { this.asking = true; }, "In maintenance: every client waits until it is done, jobs are wound down, and nothing moves while it checks"),
+        running && may ? small("stop", () => this.stop(), "Stop it at its next phase" + (report.full ? ", and leave maintenance" : "")) : null,
         loaded && report.state === "done" ? span(
           { style: { display: "flex", gap: "4px", alignItems: "center", color: colours.muted } },
           text("warnings"),
@@ -131,6 +132,7 @@ export class ValidationPage extends Component {
         ) : null,
       ),
       note("Each layer checks what it keeps against itself: the collector's metadata and a trace from the root (Aquifer), the records' classes and values, every index from both sides, the objects in memory, tombstones, blobs and each file root (Deepwell), accounts, tokens, jobs, applied transactions and every subscription (Fountain). Nothing is changed but what the collector would have done anyway."),
+      may ? null : note("You may not validate the server: what is shown is its last validation."),
       this.asking && !running ? div(
         { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", ...mono } },
         span({ style: { color: colours.saving } }, text("Every other client waits until it is done, and is shown why. Jobs running are given 10 seconds, then queued again.")),

@@ -62,6 +62,16 @@ export function inspectable(Base) {
       return this.user !== null && this.user !== undefined && this.user === this.fountain.superUser;
     }
 
+    /**
+     * Whether the inspector lets this session change objects: by default, whoever may inspect. When
+     * it says no, the inspector shows everything and offers no change, so that someone who looks
+     * around changes nothing by mistake. It is not what protects an object: a write is a plain
+     * write of a client's, which `canWrite` allows or refuses, in the inspector or out of it.
+     */
+    mayEdit() {
+      return this.mayInspect();
+    }
+
     /** The persistent root, which the explorer starts from. */
     inspectRoot() {
       allowed(this);
@@ -216,9 +226,9 @@ export function inspectable(Base) {
       return report;
     }
 
-    /** The report of the last validation since the server started, or null. */
+    /** The report of the last validation since the server started, or null: for whoever may inspect, too. */
     inspectLastValidation() {
-      if (!this.mayValidate()) throw new RemoteError("This session may not validate the server.");
+      if (!this.mayValidate() && !this.mayInspect()) throw new RemoteError("This session may not validate the server.");
       const report = validationsOf(this.fountain).last;
       if (report !== null) this.fountain.give(this, report);
       return report;

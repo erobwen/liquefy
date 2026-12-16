@@ -20,7 +20,7 @@
     "@liquefy/cascade.ui": "^4.0.0",
     "@liquefy/deepwell": "^0.3.0",
     "@liquefy/fountain": "^0.3.0",
-    "@liquefy/inspector": "^0.1.0"
+    "@liquefy/inspector": "^0.2.0"
   },
   "devDependencies": {
     "jsdom": "^24.1.1",

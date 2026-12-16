@@ -51,6 +51,11 @@ export class BoardSession extends inspectable(Session) {
   signedIn() {
     this.home = this.fountain.well.root.board;
   }
+  // Ann looks, and neither edits nor validates.
+  mayInspect() { return super.mayInspect() || this.isAnn(); }
+  mayEdit() { return super.mayInspect(); }
+  mayValidate() { return super.mayInspect(); }
+  isAnn() { return this.user !== null && this.user !== undefined && this.user.name === "ann"; }
 }
 
 export async function until(condition, what, ms = 5000) {

@@ -10,7 +10,10 @@
  *     the entities of the database and their relations; the classes are then laid out in
  *     layers, what refers to the left of what it refers to, as far as cycles let it.
  *
- * A class clicked shows its members, the fields its constructor sets, what it extends and is
+ * The graph lies on a canvas (Canvas.js): all of it is shown at first, zoomed out; the wheel zooms
+ * where the pointer is, and dragging moves it.
+ *
+ * A class clicked shows, over the canvas, its members, the fields its constructor sets, what it extends and is
  * extended by, and what it refers to and is referred to by; a member clicked shows its source.
  *
  *   classInspector(store)
@@ -23,6 +26,7 @@
 import { Component } from "@liquefy/cascade.component";
 import { div, span, text, pre, input, label, img } from "@liquefy/cascade.dom";
 import { inspectionOf } from "./inspection.js";
+import { canvas } from "./Canvas.js";
 import { colours, mono, note, small, tag } from "./parts.js";
 
 /** The prefixes of the registered names of the stack's own classes. */
@@ -115,12 +119,9 @@ export class ClassInspector extends Component {
       ),
       this.references ? referenceNote(this, unlinked) : null,
       div(
-        { style: { display: "flex", gap: "12px", alignItems: "flex-start", flexWrap: "wrap" } },
-        div(
-          { style: { overflow: "auto", maxHeight: "70vh", maxWidth: "100%", border: "1px solid " + colours.line, borderRadius: "6px", background: "#ffffff", padding: "8px" } },
-          drawing(this, shown, edges, references !== null),
-        ),
-        selected === null ? note("Click a class to see its members" + (references !== null ? " and its references." : ".")) : details(this, selected, byId, graph, references),
+        { key: "graph", style: { position: "relative", flex: "1 1 auto", minHeight: "320px", border: "1px solid " + colours.line, borderRadius: "6px", background: "#ffffff", overflow: "hidden" } },
+        drawing(this, shown, edges, references !== null),
+        selected === null ? null : details(this, selected, byId, graph, references),
       ),
     );
   }
@@ -172,8 +173,9 @@ export class ClassInspector extends Component {
   }
 }
 
+/** As tall as its place, which the canvas takes what is left of. */
 function frame(...children) {
-  return div({ style: { display: "flex", flexDirection: "column", gap: "10px", padding: "10px 12px", color: colours.text } }, ...children);
+  return div({ style: { display: "flex", flexDirection: "column", gap: "10px", padding: "10px 12px", boxSizing: "border-box", flex: "1 1 auto", minHeight: "420px", color: colours.text } }, ...children);
 }
 
 /** Whether a class is the stack's own: the application's session class is registered as "Fountain.Session.<name>", and is not. */
@@ -505,8 +507,15 @@ function drawing(inspector, nodes, edges, layered) {
       },
     }, text(node.registered || node.name));
   });
-  return div(
-    { style: { position: "relative", width: Math.max(1, width) + "px", height: Math.max(row, height) + "px" } },
+  const size = { width: Math.max(1, width), height: Math.max(row, height) };
+  return canvas(
+    {
+      key: "canvas", ...size,
+      // Another graph, and not the same with a class chosen: shown whole again.
+      of: [layered, inspector.stack, inspector.inheritance, size.width, size.height].join(" "),
+      onBackground: () => inspector.select(null),
+      hint: "Click a class to see its members" + (layered ? " and its references." : "."),
+    },
     image,
     ...boxes,
   );
@@ -655,7 +664,13 @@ function details(inspector, node, byId, graph, references) {
   };
   const source = inspector.source;
   return div(
-    { style: { display: "flex", flexDirection: "column", gap: "4px", border: "1px solid " + colours.line, borderRadius: "6px", padding: "8px 10px", background: "#ffffff", minWidth: "320px", flex: "1 1 420px", maxWidth: "900px" } },
+    {
+      key: "details",
+      style: {
+        position: "absolute", top: "8px", right: "8px", width: "min(520px, 60%)", maxHeight: "calc(100% - 16px)", overflow: "auto", boxSizing: "border-box",
+        display: "flex", flexDirection: "column", gap: "4px", border: "1px solid " + colours.line, borderRadius: "6px", padding: "8px 10px", background: "#ffffff", boxShadow: "0 4px 16px rgba(0, 0, 0, 0.12)",
+      },
+    },
     div(
       { style: { display: "flex", gap: "8px", alignItems: "baseline", flexWrap: "wrap", ...mono } },
       span({ style: { fontWeight: 700, fontSize: "13px" } }, text(node.registered || node.name)),
@@ -663,6 +678,8 @@ function details(inspector, node, byId, graph, references) {
       node.version !== null ? span({ style: { color: colours.muted } }, text("version " + node.version)) : null,
       ...flags,
       node.pseudo ? null : small("source", () => inspector.show(node), "The source of the whole class"),
+      span({ style: { flex: "1 1 auto" } }),
+      small("close", () => inspector.select(null)),
     ),
     references === null ? null : referenceRows(inspector, node, byId, references, section),
     div({ style: { display: "flex", gap: "6px", ...mono } },

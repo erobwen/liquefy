@@ -6,6 +6,7 @@
 export { objectExplorer, ObjectExplorer } from "./Explorer.js";
 export { objectEditor, ObjectEditor } from "./Editor.js";
 export { systemPage, SystemPage } from "./System.js";
+export { canvas, Canvas } from "./Canvas.js";
 export { classInspector, ClassInspector } from "./ClassInspector.js";
 export { usersPage, UsersPage } from "./Users.js";
 export { validationPage, ValidationPage } from "./Validation.js";

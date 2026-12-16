@@ -7,6 +7,7 @@
  *
  *   objectExplorer(store)                      // the inspector's: from the root, or the user's session
  *   objectExplorer(store, { start: project })  // from any object the client knows of
+ *   objectExplorer(store, { readOnly: true })  // shown, with nothing to change it by
  */
 
 import { Component } from "@liquefy/cascade.component";
@@ -21,17 +22,19 @@ const ELEMENTS_SHOWN = 200;
 /**
  * The explorer, for a client store. Without `start`, it is the inspector's: from the persistent
  * root for a session that may inspect, and otherwise from the session. With `start`, it is from
- * that object, as a part of an application's page, labelled `label`.
+ * that object, as a part of an application's page, labelled `label`. `readOnly` shows without
+ * editing; not given, the inspector's is so for a session that may not edit (`mayEdit`).
  */
 export function objectExplorer(store, properties = {}) {
   return new ObjectExplorer({ ...properties, store });
 }
 
 export class ObjectExplorer extends Component {
-  setProperties({ store, start = null, label = null }) {
+  setProperties({ store, start = null, label = null, readOnly = null }) {
     this.store = store;
     this.start = start;
     this.label = label;
+    this.readOnly = readOnly;
     this.inspection = inspectionOf(store);
   }
 
@@ -39,10 +42,10 @@ export class ObjectExplorer extends Component {
     return { tree: null };
   }
 
-  /** The tree of a start: a new one when the start changes, as after another sign-in. */
-  treeFor(start) {
+  /** The tree of a start: a new one when the start changes, as after another sign-in, or whether it is read only. */
+  treeFor(start, readOnly) {
     const untracked = this.untracked;
-    if (untracked.tree === null || untracked.tree.start !== start) untracked.tree = new ExplorerTree(this.inspection, start);
+    if (untracked.tree === null || untracked.tree.start !== start || untracked.tree.readOnly !== readOnly) untracked.tree = new ExplorerTree(this.inspection, start, readOnly);
     return untracked.tree;
   }
 
@@ -52,6 +55,7 @@ export class ObjectExplorer extends Component {
     const own = this.start !== null && this.start !== undefined;
     const start = own ? this.start : state.start;
     const session = store.session;
+    const readOnly = this.readOnly !== null ? this.readOnly === true : !own && state.inspecting && !state.editing;
     let body;
     if (!own && session === null) body = note("Connecting…");
     else if (!own && session.user === null) body = note("Sign in to explore.");
@@ -60,31 +64,33 @@ export class ObjectExplorer extends Component {
       const id = store.model.identityOf(start);
       body = new NodeView({
         key: "start-" + (id === undefined ? store.model.localIdOf(start) : id),
-        tree: this.treeFor(start), value: start, steps: [],
+        tree: this.treeFor(start, readOnly), value: start, steps: [],
         label: own ? (this.label || "") : state.inspecting ? "root" : "session",
       });
     }
     return div(
       { style: { display: "flex", flexDirection: "column", gap: "8px", padding: "12px 16px", color: colours.text, overflow: "auto", minHeight: 0, flex: "1 1 auto" } },
-      header(inspection, !own),
+      header(inspection, !own, readOnly),
       body,
     );
   }
 }
 
 /** Where the explorer starts, what is held in the hand, and what the last action found. */
-export function header(inspection, describeStart = false) {
+export function header(inspection, describeStart = false, readOnly = false) {
   const state = inspection.state;
   const store = inspection.store;
   const held = state.held;
   return div(
     { style: { display: "flex", flexDirection: "column", gap: "6px" } },
     !describeStart || state.start === null ? null : note(state.inspecting
-      ? "From the persistent root. You may change anything that is not server only: the application's rules are not asked for the super user."
+      ? "From the persistent root. " + (readOnly
+        ? "You may look at everything here, and change nothing."
+        : "You may change what is not server only, as far as the application's rules allow; they are not asked for the super user.")
       : "From your session: what you may read, and change what you may write."),
     held === null ? null : div(
       { style: { display: "flex", gap: "8px", alignItems: "center", background: colours.held, padding: "4px 8px", borderRadius: "4px", ...mono } },
-      text("In the hand: " + inspection.classNameOf(held) + " " + (store.model.identityOf(held) || "new") + ". Put it in a field, or"),
+      text("In the hand: " + inspection.classNameOf(held) + " " + (store.model.identityOf(held) || "new") + (readOnly ? "." : ". Put it in a field, or")),
       small("let go", () => inspection.hold(null)),
     ),
     state.message === null ? null : div(
@@ -186,8 +192,8 @@ class NodeView extends Component {
       described && described.index ? tag("index", colours.index) : null,
       described && described.serverOnly ? tag("server only", colours.serverOnly, "No client reads an object of this class") : null,
       sync && sync.subscriptions > 0 && !part ? span({ style: { color: colours.faint }, title: "Subscriptions of this client that hold it" }, text("×" + sync.subscriptions)) : null,
-      !part && id !== undefined && value !== store.session && openable ? small("hold", () => inspection.hold(value), "Hold this reference, to put it in another field") : null,
-      this.holder !== null ? small("✕", () => inspection.remove(this.holder, this.field), "Take this reference out. Nothing is deleted: what nothing else keeps is reclaimed later.") : null,
+      !part && id !== undefined && value !== store.session && openable ? small("hold", () => inspection.hold(value), tree.readOnly ? "Hold this reference, to look it up on the system page" : "Hold this reference, to put it in another field") : null,
+      this.holder !== null && !tree.readOnly ? small("✕", () => inspection.remove(this.holder, this.field), "Take this reference out. Nothing is deleted: what nothing else keeps is reclaimed later.") : null,
       writeState(store, this.holder, this.field),
     );
     if (!open) return div(row);
@@ -196,7 +202,7 @@ class NodeView extends Component {
       row,
       indented(
         ...fieldsOf(tree, value, steps),
-        new AddRow({ key: "add", inspection, holder: value }),
+        tree.readOnly ? null : new AddRow({ key: "add", inspection, holder: value }),
         described && described.index && state.inspecting ? membersOf(tree, value, steps) : null,
       ),
     );
@@ -233,9 +239,9 @@ function fieldRow(tree, holder, field, label, steps, key) {
   if (value instanceof store.model.WeakReference) {
     const target = value.deref();
     if (target !== undefined && target !== null && store.model.isSynchronized(target)) return new NodeView({ key, tree, value: target, steps, label, holder, field, weak: true });
-    return new ValueRow({ key, inspection, holder, field, label, gone: value.id });
+    return new ValueRow({ key, inspection, holder, field, label, gone: value.id, readOnly: tree.readOnly });
   }
-  return new ValueRow({ key, inspection, holder, field, label });
+  return new ValueRow({ key, inspection, holder, field, label, readOnly: tree.readOnly });
 }
 
 /** An index's members, a page at a time, from a live query of the server's. */

@@ -3,7 +3,8 @@
 *Steps 1 to 7 of [the plan](https://github.com/erobwen/liquefy/blob/main/documents/plan-inspector.md): the explorer; the explorer and the
 editor as components for applications; the system page and the class inspector; the users
 page; validation; the full validation, in maintenance; and standing alone, with making objects
-of a class. 0.1.0 is its first release.*
+of a class. 0.1.0 is its first release; 0.2.0 draws the classes on a canvas that is zoomed and
+moved, and can be looked at without editing (`mayEdit`).*
 
 The inspector of a Liquefy stack: browse and edit the shared objects of a running application,
 from the persistent root, in the application's own page. It is an ordinary Fountain client. It
@@ -28,6 +29,7 @@ import { inspectable, mountInspector } from "@liquefy/inspector/server";
 
 class AppSession extends inspectable(Session) {
     mayInspect() { return this.user === this.fountain.superUser; }   // the default: override to allow others
+    mayEdit() { return this.mayInspect(); }                          // the default: override for some to look only
 }
 const fountain = createFountain({ well, Session: AppSession, superUser, ... });
 mountInspector(fountain);
@@ -117,6 +119,12 @@ loading(store, object, () => view(object), { height: 40 })     // the loading wr
 The super user's writes are not asked about (Fountain's user model, U4). In the super user's
 hands, the inspector can break what the application's `canWrite` and session methods keep true.
 
+**Looking without editing.** For a session that may inspect and not edit (`mayEdit()` says no),
+the inspector's explorer shows everything and offers no change: no field to type in, nothing to add
+or remove. It is there so that someone who looks around changes nothing by mistake. It does not
+protect an object: that is `canWrite`, for every write, wherever it is made. An explorer or an editor
+that an application places itself is not affected; `readOnly: true` makes one so.
+
 ## The system page
 
 What the server's layers say of themselves, in panels, measured again every second while the
@@ -142,6 +150,12 @@ references as `{ "$ref": id }`, a tombstone if a release waits with one, and pas
 hashes left out.
 
 ## The class inspector
+
+The graph lies on a **canvas** without scroll bars, all of it shown at first, zoomed out. The wheel,
+or a pinch, zooms where the pointer is: zoom out, point, and zoom in, to go anywhere. Dragging moves
+it, and so does dragging with the space bar held, when the pointer is a hand that takes hold of
+nothing but the canvas. "Show all" shows the whole graph again. The canvas is exported, as
+`canvas({ width, height, of }, ...content)`.
 
 The classes registered with Deepwell's model, which records are read into and written from,
 drawn as a graph with two kinds of edges, each shown or not:
@@ -233,7 +247,8 @@ by a session method and given as plain rows, each naming its user by identity.
 
 ## The validation page
 
-For whoever the session's `mayValidate()` allows, whoever may inspect by default. It runs
+For whoever the session's `mayValidate()` allows, whoever may inspect by default; others who may
+inspect are shown the last report. It runs
 `fountain.validate()` on the server as it is: every layer checks what it keeps against itself,
 and nothing is changed but what the collector would have done anyway.
 
@@ -278,6 +293,7 @@ not inspect.
 | Method | Gives |
 |---|---|
 | `mayInspect()` | whether this session may inspect |
+| `mayEdit()` | whether the inspector offers this session changes: what `mayInspect()` says |
 | `inspectRoot()` | the persistent root |
 | `inspectClasses()` | the server's classes: name, version, and whether each is an index, server only or volatile |
 | `inspectIndex(index, limit)` | a live query over an index, with its keys |
@@ -294,7 +310,7 @@ not inspect.
 | `inspectDisableUser(id)`, `inspectEnableUser(id)`, `inspectSetPassword(id, password)`, `inspectRemoveUser(id)` | Fountain's operations; each gives the user's row after it |
 | `mayValidate()` | whether this session may validate the server: what `mayInspect()` says |
 | `inspectValidate({ settle })` | the report of a validation started now, or of the one running |
-| `inspectLastValidation()` | the report of the last validation, or null |
+| `inspectLastValidation()` | the report of the last validation, or null: for whoever may inspect, too |
 | `inspectValidate({ full: true, grace })` | the same, in maintenance; `grace` the milliseconds jobs are given (10000, at most 60000) |
 | `inspectStopValidation()` | stops the validation that runs, at its next phase; gives its report |
 

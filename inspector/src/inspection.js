@@ -77,6 +77,8 @@ export class Inspection {
       session: null, // the session the start was asked of: a new one asks again
       start: null, // where the inspector's explorer starts: the root, for who may inspect; otherwise the session
       inspecting: false, // whether the session may inspect
+      editing: false, // whether it may change what it inspects (mayEdit)
+      validating: false, // whether it may validate the server (mayValidate)
       managing: false, // whether the session may manage users (mayCreateUsers)
       classesKnown: 0, // counts up when `classes` changes, for views to observe it
       held: null, // a reference in the hand, to put somewhere else
@@ -104,10 +106,12 @@ export class Inspection {
   async begin(session) {
     let inspecting = false;
     let managing = false;
+    let editing = false;
+    let validating = false;
+    const asked = (method, otherwise) => (typeof(session[method]) === "function" ? session[method]() : otherwise);
     try {
-      [inspecting, managing] = await Promise.all([
-        typeof(session.mayInspect) === "function" ? session.mayInspect() : false,
-        typeof(session.mayManageUsers) === "function" ? session.mayManageUsers() : false,
+      [inspecting, managing, editing, validating] = await Promise.all([
+        asked("mayInspect", false), asked("mayManageUsers", false), asked("mayEdit", false), asked("mayValidate", false),
       ]);
     } catch (error) {
       inspecting = false; // a session class that is not inspectable
@@ -121,6 +125,8 @@ export class Inspection {
       this.classes = new Map(classes.map((each) => [each.name, each]));
       this.store.world.transaction(() => {
         this.state.inspecting = true;
+        this.state.editing = editing === true;
+        this.state.validating = validating === true;
         this.state.classesKnown++;
         this.state.start = root;
       });
@@ -314,8 +320,9 @@ export function isLoaded(store, object) {
  * detaches when it goes, and the node's subscription lasts while one is attached.
  */
 export class ExplorerTree {
-  constructor(inspection, start) {
+  constructor(inspection, start, readOnly = false) {
     this.inspection = inspection;
+    this.readOnly = readOnly; // whether its nodes offer no change
     this.store = inspection.store;
     this.start = start;
     this.holds = new Map(); // node key → { object, subscription, count }

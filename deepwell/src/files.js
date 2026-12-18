@@ -375,8 +375,9 @@ export function fileRoot(well, directory, { name: rootName = "", remove = (path)
     /** Deletes a released directory, or moves it to `.removed/` for the grace period. */
     async letGo(absolute, relative, claimed) {
       if (grace !== null) {
+        // Purged on the timer, not here: purging reads all of `.removed/`, which holds a grace
+        // period's releases, and a collection that releases many reads it once for each.
         putAside(absolute, relative, REMOVED, stampOf(now()) + "+");
-        purge();
         return;
       }
       if (!claimed) return remove(absolute);

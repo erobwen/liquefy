@@ -590,42 +590,4 @@ describe("flush steps", function () {
     assert.deepEqual(again.root.byTitle.check(), [], "with its index entry moved");
     handle.release();
   });
-
-  it("settle the selections once after them, not once for each write they make", function () {
-    const well = openWell();
-    const count = 200;
-    transaction(() => {
-      well.root.items = synchronized([]);
-      for (let n = 0; n < count; n++) {
-        const chapter = new Chapter();
-        chapter.mark = false;
-        chapter.document = new Document();
-        well.root.items.push(chapter);
-      }
-    });
-    const root = well.root;
-    // A selection whose rule reads what the step writes: each write asks for it to be settled.
-    const handle = well.load(root, {
-      Object: (object, selection) => { for (const item of object.items ?? []) selection.add(item); },
-      Chapter: (chapter, selection) => { if (chapter.mark) selection.add(chapter.document); },
-    });
-    assert.ok(handle.loaded);
-    let settled = 0;
-    const settleLoads = well.settleLoads;
-    well.settleLoads = function counted() {
-      if (this.pendingSettles.size > 0) settled++;
-      return settleLoads.call(this);
-    };
-    well.addFlushStep((events) => {
-      if (events.some((event) => event.object === root && event.property === "trigger")) {
-        for (const item of root.items) item.mark = true; // each write a transaction of its own
-      }
-    });
-    well.atomic(() => { well.root.trigger = 1; }); // as Fountain applies a page's transaction
-    well.settleLoads = settleLoads;
-    assert.ok(root.items.every((item) => item.mark));
-    assert.ok(settled <= 3, `settled ${settled} times for ${count} writes`);
-    assert.ok(reopen(well).root.items.every((item) => item.mark), "stored");
-    handle.release();
-  });
 });

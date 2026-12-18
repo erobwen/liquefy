@@ -651,13 +651,10 @@ export class Well {
    * Aquifer transaction.
    */
   flush() {
-    // Within a flush, an atomic transaction or a migration, the one that suspends it settles
-    // the selections when it is whole. Each write a flush step makes is a Cascade transaction
-    // of its own; settled here, a step writing to N objects walked each selection N times.
-    if (this.suspendFlush > 0) return;
     // Selections whose rules ran again in this transaction are brought up to date first, each
     // once, before what changed is stored and their changes are reported (ruleLoad.js).
     this.settleLoads();
+    if (this.suspendFlush > 0) return;
     const migration = this.migrating > 0;
 
     // Indexes first (indexes.md T1): the keys of the members that were written are compared
@@ -731,7 +728,6 @@ export class Well {
     this.direct++;
     try {
       this.dropUnkept();
-      this.settleLoads(); // what leaving them changed of the selections, settled once
     } catch (error) {
       const failed = this.events;
       this.changed = new Set();

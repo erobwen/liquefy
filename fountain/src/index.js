@@ -763,8 +763,10 @@ export class Fountain {
     // What the turns have done and taken, for whoever watches the server (background.md B7).
     const measures = { turns: 0, steps: 0, lastTurn: 0, longestTurn: 0, lastSteps: 0, released: 0, releaseFailures: 0, since: Date.now() };
 
+    // (Not once stopped: a release that ends after the Fountain is closed would read the closed
+    // store. Whoever waited was told at the stop.)
     const settle = () => {
-      if (remaining || underWay > 0 || well.hasReleases()) return;
+      if (stopped || remaining || underWay > 0 || well.hasReleases()) return;
       for (const resolve of waiting.splice(0)) resolve();
     };
     const release = () => {

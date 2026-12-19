@@ -1551,6 +1551,10 @@ export class Well {
    * `abandon(fields, well, error)` is called, if it has one, to put the resource where people
    * find it, the tombstone is cleared, and the promise is rejected with an error that says so,
    * whose `cause` is the last failure. If `abandon` throws, the tombstone stays.
+   *
+   * A release that ends after the well is closed touches nothing of it: its tombstone stays, as
+   * after a crash, and it is released again when the store is opened next. A failure then is
+   * neither counted nor given up on.
    */
   releaseNext() {
     const now = Date.now();
@@ -1587,10 +1591,11 @@ export class Well {
     };
     const run = async () => {
       await Class.release(fields, this);
-      cleared();
+      if (!this.closed) cleared();
       return id;
     };
     return run().catch(async (error) => {
+      if (this.closed) throw error;
       const attempts = (this.releaseFailures.get(id)?.attempts ?? 0) + 1;
       this.releaseFailures.set(id, { error, at: Date.now(), attempts });
       if (attempts < this.releaseAttempts) throw error;

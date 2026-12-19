@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkIntegrity } from "@liquefy/aquifer";
+import { LmdbStore } from "@liquefy/aquifer/lmdb";
 import { Synchronized, synchronized, registerClasses } from "@liquefy/deepwell";
 import { fileRoot } from "@liquefy/deepwell/files";
 import { Session } from "../index.js";
@@ -61,8 +62,8 @@ describe("background work", function () {
   });
 
   /** A server with `count` pictures, each with a directory holding a file, and a signed-in client that watches them. */
-  async function hung(count, options = {}) {
-    world = server({ Session: WorkSession, selectors });
+  async function hung(count, { serverStore = null, ...options } = {}) {
+    world = server({ Session: WorkSession, selectors, ...(serverStore ? { store: serverStore } : {}) });
     const { fountain, well } = world;
     files = fileRoot(well, join(base, "work"), options);
     const admin = fountain.sessionFor(fountain.superUser);
@@ -139,6 +140,45 @@ describe("background work", function () {
     assert.ok(calls > 10, "calls were made meanwhile: " + calls);
     assert.ok(slowest < 100, "none waited for the disk: the slowest took " + slowest + " ms");
     assert.ok(most > 1 && most <= 4, "up to four deletions at once: " + most);
+  });
+
+  it("touches nothing once closed, when a deletion under way ends after", async function () {
+    // A deletion under way, on a store on disk, when the server stops: Fountain, Deepwell, the store closed
+    let go = null;
+    let deleting = null;
+    const started = new Promise((resolve) => { deleting = resolve; });
+    const remove = (path) => new Promise((resolve) => {
+      go = () => rm(path, { recursive: true, force: true }).then(resolve);
+      deleting();
+    });
+    const store = new LmdbStore(join(base, "db"), { noSync: true });
+    const { store: client, channel } = await hung(1, { serverStore: store, remove });
+    const errors = [];
+    const work = world.fountain.startWork({ idle: 5, onError: (error) => errors.push(error) });
+    client.session.clear(1);
+    pump([channel]);
+    await started;
+    // (The collector idle meanwhile, its turns going on: nothing but the deletion left)
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.deepEqual([work.stats().remaining, work.stats().releasing], [false, 1]);
+    world.fountain.close();
+    world.well.close();
+    store.close();
+    await work.settled(); // (at once, once stopped)
+
+    // It ends: nothing read or written, nothing thrown
+    const stray = [];
+    const onStray = (error) => stray.push(error);
+    process.on("unhandledRejection", onStray);
+    try {
+      go();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      process.off("unhandledRejection", onStray);
+    }
+    assert.deepEqual(stray.map(String), []);
+    assert.deepEqual(errors.map(String), []);
+    assert.equal(readdirSync(files.root).length, 0);
   });
 
   it("stops with the Fountain", async function () {

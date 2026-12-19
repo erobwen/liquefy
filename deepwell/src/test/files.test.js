@@ -158,6 +158,38 @@ describe("directories owned by objects", function () {
     assert.equal(removed.length, 2);
   });
 
+  it("leaves a release that ends after it is closed to the next start, touching nothing of the closed store", async function () {
+    // A deletion under way when the well is closed (a server stopping)
+    let go = null;
+    files = fileRoot(well, join(base, "work"), { remove: (path) => new Promise((resolve) => { go = () => rm(path, { recursive: true, force: true }).then(resolve); }) });
+    const picture = new Picture("one");
+    well.atomic(() => {
+      picture.work = files.directory("one");
+      well.root.one = picture;
+    });
+    const work = files.ensure(picture.work);
+    well.atomic(() => { delete well.root.one; });
+    well.workUntilIdle();
+    const under = well.releaseNext();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const db = well.db;
+    well.close();
+    const cleared = [];
+    const clear = db.clearTombstone;
+    db.clearTombstone = (...args) => { cleared.push(args); return clear.apply(db, args); };
+    go();
+    await under;
+    assert.ok(!existsSync(work));
+    assert.deepEqual(cleared, [], "nothing written to the closed store");
+
+    // Opened again: released again, which does no harm to what is gone already
+    well = open({ store, releaseRetry: 0 });
+    files = fileRoot(well, join(base, "work"));
+    assert.equal(well.hasReleases(), true, "its tombstone stayed");
+    assert.equal(await well.releaseAll(), 1);
+    assert.equal(well.hasReleases(), false);
+  });
+
   it("can have several releases under way, each object once", async function () {
     const waiting = [];
     files = fileRoot(well, join(base, "work"), { remove: (path) => new Promise((resolve) => waiting.push(() => rm(path, { recursive: true, force: true }).then(resolve))) });

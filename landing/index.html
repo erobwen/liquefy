@@ -135,6 +135,31 @@
       .history li { margin: 8px 0; }
       .history li strong { color: var(--text); }
 
+      /* What to build with it: each kind, its illustration beside its text */
+      .uses { display: grid; gap: 24px; }
+      .use {
+        display: grid;
+        grid-template-columns: minmax(0, 480px) 1fr;
+        gap: 28px;
+        align-items: start;
+        padding: 24px;
+        border-radius: 14px;
+        background: var(--card);
+        border: 1px solid var(--card-border);
+      }
+      .use img { display: block; width: 100%; }
+      .use h3 { margin: 0 0 8px; color: var(--cascade); }
+      .use p { margin: 0 0 12px; color: var(--text-soft); }
+      .use ul { margin: 0 0 12px; padding-left: 20px; }
+      .use li { margin: 6px 0; color: var(--text-soft); font-size: 16px; }
+      .use li strong { color: var(--text); }
+      .use code { white-space: nowrap; }
+      .use .note { margin: 0; font-size: 15px; font-style: italic; }
+      @media (max-width: 880px) { .use { grid-template-columns: 1fr; } }
+      /* A screenshot of a dark page: framed, not on white */
+      .diagram.shot { border: 1px solid var(--card-border); }
+      .diagram.shot img { border-radius: 18px; }
+
       footer { margin-top: 64px; padding-top: 24px; border-top: 1px solid var(--card-border); text-align: center; font-size: 15px; color: var(--text-soft); }
     </style>
   </head>
@@ -177,6 +202,86 @@
             through JSON, a cache and a render, and other users find out by polling. With Liquefy it is one assignment.
           </figcaption>
         </figure>
+      </section>
+
+      <section aria-labelledby="uses">
+        <h2 id="uses">What to build with it</h2>
+        <p class="lead">
+          Anything where several people, or several processes, look at the same data and should see it as it is.
+          Three kinds of application, and what Liquefy takes off your hands in each.
+        </p>
+        <div class="uses">
+          <article class="use">
+            <img src="images/use-game.svg" width="480" height="340"
+              alt="The world of a game, a map with three players on it, held on the server. One player moves one step with knight.x += 1, and three players' browsers show the same world, the move included." />
+            <div>
+              <h3>Online games</h3>
+              <p>
+                The world is a shared object structure: the map, its pieces and its players are objects of your own
+                classes. Every player sees the world in the same state, and you write gameplay code, not network code.
+              </p>
+              <ul>
+                <li><strong>A move is an assignment.</strong> <code>knight.x += 1</code> is sent, checked, saved and
+                  shown to every player who can see the knight.</li>
+                <li><strong>Each player is sent what they can see.</strong> A subscription selects the part of the world
+                  near them, so a large world is not sent whole, and is loaded on the server as it is visited.</li>
+                <li><strong>The server is the referee.</strong> Who may move what is a method of the class, checked for
+                  every write. Moves that need more are methods of the player's session, run on the server.</li>
+                <li><strong>The world persists.</strong> Stop the server and start it again, and the world is where it was.
+                  Pieces taken off the board are collected; nothing is deleted by hand.</li>
+                <li><strong>Simulation in parallel.</strong> Non-player characters and slow world processes can run in
+                  worker clients, which change the world as players do.</li>
+              </ul>
+              <p class="note">Best suited to games whose world changes at the pace of people: strategy, board, building
+                and world games. It is not made for sixty updates a second.</p>
+            </div>
+          </article>
+          <article class="use">
+            <img src="images/use-document.svg" width="480" height="340"
+              alt="Two browser windows, ann's and ben's, show the same document. What ann types, and her cursor, appear in both, as does ben's cursor; the write goes from ann's window through the server to ben's." />
+            <div>
+              <h3>Documents edited together</h3>
+              <p>
+                Build a document that several users edit at once, each seeing the others' changes as they are made:
+                text, drawings, boards, plans, spreadsheets.
+              </p>
+              <ul>
+                <li><strong>Live by default.</strong> A document made of objects, a paragraph or a card each, sends
+                  only the piece that changed, to everyone who has it open.</li>
+                <li><strong>Cursors and selections</strong> are presence objects: shared like the document, kept in
+                  memory, and gone when the user leaves. <a href="guide/fountain/presence.html">Presence</a> in the guide.</li>
+                <li><strong>Typing is never held up.</strong> A write shows at once; each field knows whether it is
+                  saved, and a write the server refuses is taken back, with the reason.</li>
+                <li><strong>A lost connection loses nothing.</strong> Edits made meanwhile are kept, and sent when the
+                  connection is back. Insertions into the same list by two users at once are both placed by the server.</li>
+              </ul>
+            </div>
+          </article>
+          <article class="use">
+            <img src="images/use-web-application.svg" width="480" height="340"
+              alt="One class, Order, in shared/classes.js, used by both the browser and the server. A REST API, a SQL schema, JSON and a cache are crossed out. Three workers do long work in parallel." />
+            <div>
+              <h3>Your standard web application</h3>
+              <p>
+                Most of all, Liquefy is simpler. JavaScript on both sides, one model of your own classes, and no API or
+                database to design between them: objects are synchronized and stored as they are.
+              </p>
+              <ul>
+                <li><strong>One language, one model.</strong> The classes are shared by the browser and the server, and
+                  say who may read and write them, once, enforced by the server.</li>
+                <li><strong>No API, no schema, no serialization.</strong> Nothing to design, version or document between
+                  the front end and the back end, and no ORM.</li>
+                <li><strong>JavaScript in parallel.</strong> Long work runs in jobs and worker clients, and the server stays
+                  responsive. <a href="#parallel">Below</a>.</li>
+                <li><strong>What every application needs, built in:</strong> users and sessions, indexes and live queries for
+                  large collections, files owned by objects, migrations per object, and backups.</li>
+                <li><strong>An admin tool from the start.</strong> <a href="#inspector">The inspector</a> browses and edits
+                  every object of a running application.</li>
+              </ul>
+              <p class="note">Internal tools and dashboards are where to start: the stack is ready for them today.</p>
+            </div>
+          </article>
+        </div>
       </section>
 
       <section aria-labelledby="why">
@@ -472,6 +577,41 @@ well.root.library.albums.splice(0, 1);</code></pre>
             cohort is what a removed reference cut off: marked (filled) and unstable (rings), checked for another way
             back to the root before it is reclaimed. <a href="guide/aquifer/garbage-collection.html">The garbage
             collector</a> in the guide.
+          </figcaption>
+        </figure>
+      </section>
+
+      <section aria-labelledby="inspector">
+        <h2 id="inspector">The inspector: look inside a running application</h2>
+        <p class="lead">
+          Since everything is objects that start at the root, one tool can show all of it. The inspector is mounted in
+          your application's own page, and browses and edits its shared objects, live, while it runs. It is an
+          ordinary client: it adds no route and no message type, and sees and changes only what the server allows.
+        </p>
+        <ul class="points">
+          <li><strong>A debugger for your data.</strong> Open any object from the persistent root and watch its fields
+            change as users work. Ask why an object is still alive, and get the path from the root that keeps it. The
+            class inspector draws what refers to what, from the records actually stored.</li>
+          <li><strong>A health check.</strong> The system page measures each layer every second: objects in memory,
+            the collector's backlog, connections, jobs, the scheduler. Validation checks every layer against itself,
+            the store, the indexes, the files and the blobs, and a full validation runs in maintenance, with clients told.</li>
+          <li><strong>An admin tool.</strong> Edit a field, add an object, take a reference out, make a user: what is
+            changed is changed for everyone at once, and checked by the server like any write. Who may inspect, and who
+            may only look, is the application's to say.</li>
+          <li><strong>The start of an application.</strong> Its explorer and object editor are components, which an
+            application under development can show where a view of its own is not written yet. With richer views, of
+            lists, tables and forms for a class, the inspector could become a first version of the application itself.
+            That part is still to be built.</li>
+        </ul>
+        <figure>
+          <div class="diagram shot" tabindex="0" role="region" aria-label="A screenshot of the inspector's class inspector, scrollable">
+            <img src="images/inspector-classes.png" width="1401" height="841"
+              alt="The Liquefy inspector's class inspector, showing an application's stored classes as a graph from the root: the application's own classes and Fountain's and Deepwell's, with edges labelled by the fields that refer from one class to another." />
+          </div>
+          <figcaption>
+            The class inspector on a running application: from the root, the application's own classes beside Fountain's
+            users, jobs and tokens, drawn from a sample of the stored records, with each edge named by its field.
+            <a href="https://github.com/erobwen/liquefy/tree/main/inspector">The inspector</a> on GitHub.
           </figcaption>
         </figure>
       </section>

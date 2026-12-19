@@ -630,6 +630,140 @@ function perObjectSecurity() {
     body);
 }
 
+/*------------------------------------------------------------------
+ *  What to build with it: three cards, side by side on a wide page, so drawn large and with
+ *  few words, to read at a third of the page's width
+ *-----------------------------------------------------------------*/
+
+/** A browser window: a frame with three dots, and a name in its title bar. */
+function browserWindow(x, y, w, h, name, color = colors.cascade) {
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="#101a24" stroke="${color}" stroke-opacity="0.5" stroke-width="1.5"/>` +
+    `<path d="M${x},${y + 26} L${x + w},${y + 26}" stroke="${color}" stroke-opacity="0.3" stroke-width="1.5"/>` +
+    [0, 1, 2].map((i) => `<circle cx="${x + 14 + i * 12}" cy="${y + 13}" r="3.5" fill="${SOFT}" fill-opacity="0.5"/>`).join("") +
+    (name ? text(x + w - 12, y + 19, name, { size: 14, weight: 700, color, anchor: "end" }) : "");
+}
+
+/** An online game: the world is shared objects on the server, and every player sees it as it is. */
+function gameWorld() {
+  // Grass, water (1) and trees (2); three players, the coral one just moved one step right.
+  const map = ["000120", "021100", "000010", "200002", "002000"];
+  const players = [[2, 3, colors.coral], [4, 0, colors.cascade], [3, 4, colors.deepwell]];
+  const world = (x0, y0, size, big) => {
+    let g = "";
+    map.forEach((row, r) => [...row].forEach((tile, k) => {
+      const x = x0 + k * size, y = y0 + r * size;
+      g += `<rect x="${x + 1}" y="${y + 1}" width="${size - 2}" height="${size - 2}" rx="${size * 0.14}" fill="${tile === "1" ? colors.aquifer : "#2a3d4f"}" fill-opacity="${tile === "1" ? 0.4 : 1}"/>`;
+      if (tile === "2") g += `<path d="M${x + size / 2},${y + size * 0.2} L${x + size * 0.78},${y + size * 0.76} L${x + size * 0.22},${y + size * 0.76} Z" fill="#4d7a68" stroke="#4d7a68" stroke-width="${size * 0.06}" stroke-linejoin="round"/>`;
+    }));
+    const at = (k, r) => [x0 + k * size + size / 2, y0 + r * size + size / 2];
+    const [fx, fy] = at(1, 3);
+    g += `<circle cx="${fx}" cy="${fy}" r="${size * 0.26}" fill="none" stroke="${colors.coral}" stroke-opacity="0.6" stroke-width="${Math.max(1, size * 0.06)}" stroke-dasharray="${size * 0.1} ${size * 0.09}"/>`;
+    if (big) g += `<path d="M${fx + size * 0.32},${fy} L${fx + size * 0.62},${fy}" stroke="${colors.coral}" stroke-width="2.5" stroke-linecap="round"/>` + arrowHead(fx + size * 0.66, fy, "right", colors.coral, 4);
+    for (const [k, r, color] of players) {
+      const [px, py] = at(k, r);
+      g += `<circle cx="${px}" cy="${py}" r="${size * 0.3}" fill="${color}" stroke="${CARD}" stroke-width="${Math.max(1.5, size * 0.07)}"/>`;
+    }
+    return g;
+  };
+  let body = "";
+  // The world, on the server.
+  body += `<rect x="20" y="20" width="236" height="222" rx="14" fill="${colors.fountain}" fill-opacity="0.07" stroke="${colors.fountain}" stroke-opacity="0.45" stroke-width="1.5"/>`;
+  body += text(138, 44, "the world, on the server", { size: 15, weight: 700, color: colors.fountain, anchor: "middle" });
+  body += world(36, 58, 34, true);
+  // What the move is, in code.
+  body += `<rect x="20" y="258" width="236" height="48" rx="10" fill="#101a24" stroke="#3a5068"/>`;
+  body += text(138, 289, "knight.x += 1;", { size: 19, color: TEXT, font: MONO, anchor: "middle" });
+  body += text(138, 328, "the whole of the network code", { size: 13.5, anchor: "middle" });
+  // Three players, each seeing the same world.
+  const names = [["ann", colors.coral], ["ben", colors.cascade], ["cy", colors.deepwell]];
+  names.forEach(([name, color], i) => {
+    const y = 20 + i * 104;
+    body += browserWindow(292, y, 168, 92, name, color);
+    body += world(306, y + 34, 9.6, false);
+    body += text(434, y + 66, "sees it", { size: 13, color: SOFT, anchor: "end" });
+    body += `<path d="M260,131 C276,131 270,${y + 58} 286,${y + 58}" fill="none" stroke="${colors.coral}" stroke-width="2.5" stroke-linecap="round"/>` + arrowHead(288, y + 58, "right", colors.coral, 5);
+  });
+  return illustration(480, 340, "An online game",
+    "The world of a game, a map of grass, water and trees with three players on it, round tokens, is held on the server as shared objects. One player, the knight, has just moved one step right: in code, knight.x += 1, which is the whole of the network code. Three players, ann, ben and cy, each have a browser that shows the same world, the move included.",
+    body);
+}
+
+/** A document edited by several people at once: each sees the others' writes and cursors. */
+function sharedDocument() {
+  const lines = [150, 172, 112, 164, 142, 96, 158];
+  const doc = (x0, y0) => {
+    let g = `<rect x="${x0}" y="${y0}" width="118" height="11" rx="5.5" fill="${TEXT}" fill-opacity="0.75"/>`;
+    lines.forEach((w, i) => {
+      g += `<rect x="${x0}" y="${y0 + 30 + i * 22}" width="${w}" height="7" rx="3.5" fill="${SOFT}" fill-opacity="0.45"/>`;
+    });
+    // What ann is typing, at the end of the third line, and the two cursors.
+    const typedY = y0 + 30 + 2 * 22;
+    g += `<rect x="${x0 + lines[2] + 4}" y="${typedY}" width="38" height="7" rx="3.5" fill="${colors.coral}"/>`;
+    const caret = (cx, cy, name, color) => `<path d="M${cx},${cy - 7} L${cx},${cy + 13}" stroke="${color}" stroke-width="2.5"/>` +
+      `<rect x="${cx}" y="${cy - 23}" width="${name.length * 8 + 12}" height="17" rx="4" fill="${color}"/>` +
+      text(cx + 6, cy - 10, name, { size: 12.5, weight: 700, color: colors.ink });
+    g += caret(x0 + lines[2] + 46, typedY, "ann", colors.coral);
+    g += caret(x0 + lines[5] + 4, y0 + 30 + 5 * 22, "ben", colors.cascade);
+    return g;
+  };
+  let body = "";
+  body += browserWindow(20, 20, 210, 236, "ann", colors.coral);
+  body += browserWindow(250, 20, 210, 236, "ben", colors.cascade);
+  body += doc(36, 64);
+  body += doc(266, 64);
+  // Through the server, both ways.
+  body += icon("fountain", 216, 268, 48);
+  body += `<path d="M125,262 C125,292 170,292 206,292" fill="none" stroke="${colors.coral}" stroke-width="3" stroke-linecap="round"/>` + arrowHead(208, 292, "right", colors.coral, 6);
+  body += `<path d="M274,292 C310,292 355,292 355,264" fill="none" stroke="${colors.coral}" stroke-width="3" stroke-linecap="round"/>` + arrowHead(355, 262, "up", colors.coral, 6);
+  body += text(24, 322, "ann types", { size: 15, color: TEXT });
+  body += text(456, 322, "ben sees it, at once", { size: 15, color: TEXT, anchor: "end" });
+  return illustration(480, 340, "A document edited together",
+    "Two browser windows, ann's and ben's, show the same document. Ann is typing at the end of the third line; what she types, and her cursor, labelled ann, appear in both windows, as does ben's cursor, further down. Below, the write goes from ann's window through the server, Fountain, to ben's, at once.",
+    body);
+}
+
+/** A web application: one model in JavaScript, on both sides, and none of the layers between them. */
+function webApplication() {
+  let body = "";
+  // The class, written once.
+  body += `<rect x="124" y="20" width="232" height="122" rx="10" fill="#101a24" stroke="#3a5068"/>`;
+  body += text(138, 42, "shared/classes.js", { size: 13, color: SOFT, font: MONO });
+  const code = [["class Order", TEXT], ["  extends Synchronized {", TEXT], ["  canWrite(user) { … }", SOFT], ["}", TEXT]];
+  code.forEach(([line, color], i) => { body += text(138, 70 + i * 20, line, { size: 14, color, font: MONO, extra: NOLIGATURES + ' xml:space="preserve"' }); });
+  // Used by the browser and the server alike.
+  body += icon("cascade", 30, 34, 64) + text(62, 122, "browser", { size: 15, weight: 700, color: colors.cascade, anchor: "middle" });
+  body += icon("fountain", 386, 34, 64) + text(418, 122, "server", { size: 15, weight: 700, color: colors.fountain, anchor: "middle" });
+  body += `<path d="M120,66 L100,66" stroke="${SOFT}" stroke-width="2.5" stroke-linecap="round"/>` + arrowHead(98, 66, "left", SOFT, 6);
+  body += `<path d="M360,66 L380,66" stroke="${SOFT}" stroke-width="2.5" stroke-linecap="round"/>` + arrowHead(382, 66, "right", SOFT, 6);
+  // What is not written.
+  const gone = ["REST API", "SQL schema", "JSON", "cache"];
+  gone.forEach((label, i) => {
+    const x = 20 + i * 112, w = 104;
+    body += `<rect x="${x}" y="164" width="${w}" height="36" rx="8" fill="#253546" stroke="#3a5068"/>`;
+    body += text(x + w / 2, 188, label, { size: 14.5, color: SOFT, anchor: "middle" });
+    body += `<path d="M${x + 12},182 L${x + w - 12},182" stroke="${colors.coral}" stroke-width="3" stroke-linecap="round"/>`;
+  });
+  // Long work in parallel, in workers.
+  body += text(20, 238, "long work, in parallel, in workers", { size: 14.5, color: TEXT });
+  const filled = [8, 5, 6];
+  filled.forEach((n, row) => {
+    const y = 252 + row * 26;
+    body += text(20, y + 15, "worker " + (row + 1), { size: 13, color: SOFT });
+    for (let c = 0; c < 12; c++) {
+      const x = 96 + c * 30;
+      body += c < n
+        ? `<rect x="${x}" y="${y}" width="24" height="20" rx="4" fill="${colors.coral}"/>`
+        : `<rect x="${x + 1}" y="${y + 1}" width="22" height="18" rx="4" fill="none" stroke="${SOFT}" stroke-opacity="0.6" stroke-width="1.5" stroke-dasharray="3 3"/>`;
+    }
+  });
+  return illustration(480, 340, "A web application",
+    "A class, Order, in a file shared/classes.js, written once and used by the browser, Cascade, and the server, Fountain. Below it, four layers that are not written, crossed out: a REST API, a SQL schema, JSON and a cache. At the bottom, three workers doing long work in parallel, each part way through.",
+    body);
+}
+
+writeFileSync(join(out, "use-game.svg"), gameWorld());
+writeFileSync(join(out, "use-document.svg"), sharedDocument());
+writeFileSync(join(out, "use-web-application.svg"), webApplication());
 writeFileSync(join(out, "worker-clients.svg"), workerClients());
 writeFileSync(join(out, "persistent-root.svg"), persistentRoot());
 writeFileSync(join(out, "migrations.svg"), lazyMigrations());

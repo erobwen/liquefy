@@ -24,7 +24,7 @@ const RING = "M50,19 A31,31 0 1 0 50,81 A31,31 0 1 0 50,19 Z";
 
 /** Each logotype: its outline, the mark drawn across it, and the colour of its outline. */
 const MARKS = {
-  liquefy: { outline: DROP, mark: "M36,58 C36,70 42,76 50,78", colour: null },
+  liquefy: { outline: DROP, mark: "M34.03,56.19 A17,17 0 0 0 48.52,78.94", colour: null, width: 6.3 }, // the shine: around the drop's centre, 60% as thick
   aquifer: { outline: RING, mark: "M4,54 q11.5,-9 23,0 q11.5,9 23,0 q11.5,-9 23,0 q11.5,9 23,0", colour: water.aquifer },
   deepwell: { outline: RING, mark: "M34,46 L50,30 L66,46 M34,70 L50,54 L66,70", colour: water.deepwell },
   fountain: { outline: RING, mark: "M50,91 L50,9 M22,22 L50,50 L78,22", colour: water.fountain },
@@ -45,8 +45,8 @@ const GRADIENT = "<defs><linearGradient id=\"drop\" x1=\"0\" y1=\"1\" x2=\"0\" y
  * cross, in the colour of what it lies on.
  */
 export function logotype(name = "liquefy", on = water.deep) {
-  const { outline, mark, colour } = MARKS[name] || MARKS.liquefy;
-  return asUrl(svg((colour === null ? GRADIENT : "") + stroke(outline, colour === null ? "url(#drop)" : colour, 10.5) + stroke(mark, on, 16.9) + stroke(mark, water.coral, 10.5)));
+  const { outline, mark, colour, width = 10.5 } = MARKS[name] || MARKS.liquefy;
+  return asUrl(svg((colour === null ? GRADIENT : "") + stroke(outline, colour === null ? "url(#drop)" : colour, 10.5) + stroke(mark, on, width + 6.4) + stroke(mark, water.coral, width)));
 }
 
 const LETTERS = ["M1.05,1.05 L1.05,8.95 L8.95,8.95", "M1.05,1.05 L1.05,8.95", "M5,1.05 L8,1.05 A3.95,3.95 0 0 1 8,8.95 L5,8.95 A3.95,3.95 0 0 1 5,1.05 Z M9.7775,6.7775 L13.6,9.85",
@@ -55,9 +55,9 @@ const LETTER_AT = [0, 16.5, 25.1, 44.6, 63.1, 80.1, 97.1];
 
 /** Liquefy's logotype whole, the drop and its name beside it, as the address of an image: 595 wide to 100 high. */
 export function wordmark(on = water.deep) {
-  const { outline, mark } = MARKS.liquefy;
+  const { outline, mark, width } = MARKS.liquefy;
   const letters = LETTERS.map((d, index) => "<path transform=\"translate(" + LETTER_AT[index] + ",0)\" d=\"" + d + "\"/>").join("");
-  return asUrl(svg(GRADIENT + stroke(outline, "url(#drop)", 10.5) + stroke(mark, on, 16.9) + stroke(mark, water.coral, 10.5)
+  return asUrl(svg(GRADIENT + stroke(outline, "url(#drop)", 10.5) + stroke(mark, on, width + 6.4) + stroke(mark, water.coral, width)
     + "<g transform=\"translate(128,29) scale(4.2)\" fill=\"none\" stroke=\"" + water.cascade + "\" stroke-width=\"2.1\" stroke-linejoin=\"round\">" + letters + "</g>", "0 0 595 100"));
 }
 

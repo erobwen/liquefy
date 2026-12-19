@@ -14,6 +14,7 @@ import { Component } from "@liquefy/cascade.component";
 import { div, span, text } from "@liquefy/cascade.dom";
 import { inspectionOf, ExplorerTree, fieldStep, elementStep, memberStep, keyOf } from "./inspection.js";
 import { colours, mono, note, tag, small, writeState, ValueRow, AddRow } from "./parts.js";
+import { waterScope } from "./brand.js";
 import { display } from "./values.js";
 
 /** How many elements of an array are shown at once. */
@@ -69,7 +70,7 @@ export class ObjectExplorer extends Component {
       });
     }
     return div(
-      { style: { display: "flex", flexDirection: "column", gap: "8px", padding: "12px 16px", color: colours.text, overflow: "auto", minHeight: 0, flex: "1 1 auto" } },
+      { style: { display: "flex", flexDirection: "column", gap: "8px", padding: "12px 16px", ...waterScope, overflow: "auto", minHeight: 0, flex: "1 1 auto" } },
       header(inspection, !own, readOnly),
       body,
     );
@@ -94,7 +95,7 @@ export function header(inspection, describeStart = false, readOnly = false) {
       small("let go", () => inspection.hold(null)),
     ),
     state.message === null ? null : div(
-      { style: { display: "flex", gap: "8px", alignItems: "center", background: "#e7f5ff", padding: "4px 8px", borderRadius: "4px", ...mono } },
+      { style: { display: "flex", gap: "8px", alignItems: "center", background: colours.told, padding: "4px 8px", borderRadius: "4px", ...mono } },
       span({ style: { flex: "1 1 auto" } }, text(state.message)),
       small("ok", () => inspection.dismiss()),
     ),

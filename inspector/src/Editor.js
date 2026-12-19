@@ -17,6 +17,7 @@ import { Component } from "@liquefy/cascade.component";
 import { div, span, text } from "@liquefy/cascade.dom";
 import { inspectionOf, isLoaded } from "./inspection.js";
 import { colours, mono, note, small, writeState, loading, labelOf, ValueRow, AddRow } from "./parts.js";
+import { waterScope } from "./brand.js";
 import { INSPECT } from "./names.js";
 
 /** How many elements of an array the editor shows. */
@@ -83,7 +84,7 @@ export class ObjectEditor extends Component {
     // A subscription the server refused: the session does not know of the object any more, or may not read it.
     const refused = this.untracked.held !== null ? this.untracked.held.subscription.progress.refused : null;
     return div(
-      { style: { display: "flex", flexDirection: "column", gap: "4px", padding: "10px 12px", border: "1px solid " + colours.line, borderRadius: "6px", background: "#ffffff", color: colours.text } },
+      { style: { display: "flex", flexDirection: "column", gap: "4px", padding: "10px 12px", border: "1px solid " + colours.line, borderRadius: "6px", background: colours.card, ...waterScope } },
       div(
         { style: { display: "flex", gap: "8px", alignItems: "baseline", ...mono } },
         span({ style: { fontWeight: 700, fontSize: "13px" } }, text(this.title || inspection.classNameOf(object))),

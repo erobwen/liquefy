@@ -10,8 +10,9 @@
  */
 
 import { Component } from "@liquefy/cascade.component";
-import { div, span, text } from "@liquefy/cascade.dom";
+import { div, span, text, img } from "@liquefy/cascade.dom";
 import { colours, mono } from "./parts.js";
+import { water, logotype } from "./brand.js";
 
 const REASONS = { validating: "The server is checking itself" };
 
@@ -36,12 +37,16 @@ export class MaintenanceNotice extends Component {
         "aria-live": "polite",
         style: {
           position: "fixed", top: 0, left: 0, right: 0, bottom: 0, zIndex: 2147483000, display: "flex", alignItems: "center", justifyContent: "center",
-          background: "rgba(0, 0, 0, 0.4)", pointerEvents: "auto",
+          background: "rgba(8, 14, 20, 0.6)", pointerEvents: "auto",
         },
       },
       div(
-        { style: { display: "flex", flexDirection: "column", gap: "8px", width: "360px", maxWidth: "90vw", padding: "16px 20px", borderRadius: "8px", background: "#ffffff", color: colours.text, boxShadow: "0 8px 30px rgba(0, 0, 0, 0.25)", fontFamily: "system-ui, sans-serif", fontSize: "14px" } },
-        span({ style: { fontWeight: 700, fontSize: "15px" } }, text(title)),
+        { style: { display: "flex", flexDirection: "column", gap: "8px", width: "360px", maxWidth: "90vw", padding: "16px 20px", borderRadius: "8px", background: water.card, color: colours.text, border: "1px solid " + colours.line, borderTop: "3px solid " + water.cascade, boxShadow: "0 8px 30px rgba(0, 0, 0, 0.45)", fontFamily: "system-ui, sans-serif", fontSize: "14px" } },
+        div(
+          { style: { display: "flex", gap: "10px", alignItems: "center" } },
+          img({ src: logotype("liquefy", water.card), alt: "Liquefy", style: { width: "26px", height: "26px", flex: "none" } }),
+          span({ style: { fontWeight: 700, fontSize: "15px" } }, text(title)),
+        ),
         span(text("Everything is kept: what you do now is taken up when it is done.")),
         phase === null ? null : span({ style: { ...mono, color: colours.muted } }, text(phase + "…")),
         progress === null ? null : div(

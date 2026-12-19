@@ -28,6 +28,7 @@ import { div, span, text, pre, input, label, img } from "@liquefy/cascade.dom";
 import { inspectionOf } from "./inspection.js";
 import { canvas } from "./Canvas.js";
 import { colours, mono, note, small, tag } from "./parts.js";
+import { waterScope } from "./brand.js";
 
 /** The prefixes of the registered names of the stack's own classes. */
 const STACK = ["Fountain.", "Deepwell.", "Inspector."];
@@ -39,7 +40,7 @@ const WIDE_ROW = 32;
 /** The pseudo-class of the persistent root, which refers to what is stored. */
 const ROOT = "(root)";
 /** The colours of the edges. */
-const EDGE = { reference: "#2b8a3e", weak: "#69db7c", inheritance: "#868e96" };
+const EDGE = { reference: "#5fd4c4", weak: "#3f9488", inheritance: "#8fa3b8" };
 
 export function classInspector(store, properties = {}) {
   return new ClassInspector({ ...properties, store });
@@ -119,7 +120,7 @@ export class ClassInspector extends Component {
       ),
       this.references ? referenceNote(this, unlinked) : null,
       div(
-        { key: "graph", style: { position: "relative", flex: "1 1 auto", minHeight: "320px", border: "1px solid " + colours.line, borderRadius: "6px", background: "#ffffff", overflow: "hidden" } },
+        { key: "graph", style: { position: "relative", flex: "1 1 auto", minHeight: "320px", border: "1px solid " + colours.line, borderRadius: "6px", background: colours.code, overflow: "hidden" } },
         drawing(this, shown, edges, references !== null),
         selected === null ? null : details(this, selected, byId, graph, references),
       ),
@@ -175,7 +176,7 @@ export class ClassInspector extends Component {
 
 /** As tall as its place, which the canvas takes what is left of. */
 function frame(...children) {
-  return div({ style: { display: "flex", flexDirection: "column", gap: "10px", padding: "10px 12px", boxSizing: "border-box", flex: "1 1 auto", minHeight: "420px", color: colours.text } }, ...children);
+  return div({ style: { display: "flex", flexDirection: "column", gap: "10px", padding: "10px 12px", boxSizing: "border-box", flex: "1 1 auto", minHeight: "420px", ...waterScope } }, ...children);
 }
 
 /** Whether a class is the stack's own: the application's session class is registered as "Fountain.Session.<name>", and is not. */
@@ -500,7 +501,7 @@ function drawing(inspector, nodes, edges, layered) {
         boxSizing: "border-box", padding: "0 6px", lineHeight: (BOX.height - 2) + "px", overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis",
         ...mono, cursor: "pointer",
         border: "1px " + (node.registered === null ? "dashed " : "solid ") + colour, borderLeft: "4px solid " + colour, borderRadius: "4px",
-        background: chosen ? colours.held : "#ffffff",
+        background: chosen ? colours.held : colours.box,
         color: node.registered === null ? colours.muted : colours.text,
         fontStyle: node.registered === null || node.pseudo ? "italic" : "normal",
         fontWeight: chosen ? 700 : 400,
@@ -524,7 +525,7 @@ function drawing(inspector, nodes, edges, layered) {
 function markers() {
   const arrow = (id, colour) => "<marker id=\"" + id + "\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0,0L10,5L0,10z\" fill=\"" + colour + "\"/></marker>";
   return "<defs>" + arrow("reference", EDGE.reference) + arrow("weak", EDGE.weak) +
-    "<marker id=\"extends\" viewBox=\"0 0 12 12\" refX=\"12\" refY=\"6\" markerWidth=\"10\" markerHeight=\"10\" orient=\"auto\"><path d=\"M0,0L12,6L0,12z\" fill=\"#ffffff\" stroke=\"" + EDGE.inheritance + "\"/></marker></defs>";
+    "<marker id=\"extends\" viewBox=\"0 0 12 12\" refX=\"12\" refY=\"6\" markerWidth=\"10\" markerHeight=\"10\" orient=\"auto\"><path d=\"M0,0L12,6L0,12z\" fill=\"" + colours.code + "\" stroke=\"" + EDGE.inheritance + "\"/></marker></defs>";
 }
 
 const escapeXml = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -590,7 +591,7 @@ function edgePath(edge, from, to, route, x, y, selected) {
   const lines = labels.map((line, index) => "<tspan x=\"" + middle[0] + "\" y=\"" + (top + index * 13) + "\">" + escapeXml(line) + "</tspan>").join("");
   return "<g opacity=\"" + opacity + "\">" +
     "<path d=\"" + d + "\" fill=\"none\" stroke=\"" + colour + "\" stroke-width=\"" + (strong ? 2 : 1.2) + "\"" + (edge.weak ? " stroke-dasharray=\"5 3\"" : "") + " marker-end=\"url(#" + (edge.weak ? "weak" : "reference") + ")\"/>" +
-    "<text text-anchor=\"" + (edge.from === edge.to ? "start" : "middle") + "\" fill=\"" + colour + "\" stroke=\"#ffffff\" stroke-width=\"3\" paint-order=\"stroke\">" + lines + "</text></g>";
+    "<text text-anchor=\"" + (edge.from === edge.to ? "start" : "middle") + "\" fill=\"" + colour + "\" stroke=\"" + colours.code + "\" stroke-width=\"3\" paint-order=\"stroke\">" + lines + "</text></g>";
 }
 
 function titleOf(node) {
@@ -668,7 +669,7 @@ function details(inspector, node, byId, graph, references) {
       key: "details",
       style: {
         position: "absolute", top: "8px", right: "8px", width: "min(520px, 60%)", maxHeight: "calc(100% - 16px)", overflow: "auto", boxSizing: "border-box",
-        display: "flex", flexDirection: "column", gap: "4px", border: "1px solid " + colours.line, borderRadius: "6px", padding: "8px 10px", background: "#ffffff", boxShadow: "0 4px 16px rgba(0, 0, 0, 0.12)",
+        display: "flex", flexDirection: "column", gap: "4px", border: "1px solid " + colours.line, borderRadius: "6px", padding: "8px 10px", background: colours.box, boxShadow: "0 4px 16px rgba(0, 0, 0, 0.4)",
       },
     },
     div(
@@ -696,7 +697,7 @@ function details(inspector, node, byId, graph, references) {
       div({ style: { display: "flex", gap: "8px", alignItems: "center", ...mono } },
         span({ style: { fontWeight: 600 } }, text(source.title)),
         small("✕", () => { inspector.source = null; })),
-      pre({ style: { ...mono, margin: 0, padding: "6px 8px", background: "#f8f9fa", borderRadius: "4px", maxHeight: "480px", overflow: "auto", whiteSpace: "pre" } }, text(source.text)),
+      pre({ style: { ...mono, margin: 0, padding: "6px 8px", background: colours.code, borderRadius: "4px", maxHeight: "480px", overflow: "auto", whiteSpace: "pre" } }, text(source.text)),
     ),
   );
 }

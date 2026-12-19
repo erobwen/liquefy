@@ -8,14 +8,23 @@ import { div, span, input, text, select, option } from "@liquefy/cascade.dom";
 import { button } from "@liquefy/cascade.ui";
 import { isLoaded } from "./inspection.js";
 import { display, typeOf, isEditable, parseEdit, literal } from "./values.js";
+import { water } from "./brand.js";
 
+/**
+ * The colours, light on dark water (brand.js): `card` is what a panel lies on, which the ground
+ * shows through a little; `box`, the same without showing anything through, for what lies over a
+ * drawing; `code`, what text as it is stored lies on, and a field typed in.
+ */
 export const colours = {
-  text: "#212529", muted: "#868e96", faint: "#adb5bd", line: "#e9ecef", accent: "#1971c2",
-  error: "#c92a2a", saving: "#e67700", held: "#fff3bf", index: "#5f3dc4", serverOnly: "#a61e4d",
-  placeholder: "#e6e9ee",
+  text: water.text, muted: water.soft, faint: water.faint, line: water.cardBorder, accent: water.cascade,
+  error: water.coral, saving: "#ffc078", held: "#4d4420", index: "#b3b9ff", serverOnly: "#f79ac0",
+  placeholder: "#2f4357", card: "rgba(34, 49, 63, 0.9)", box: water.card, code: water.abyss, told: "rgba(149, 216, 248, 0.14)",
 };
 
 export const mono = { fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", fontSize: "12px" };
+
+/** A field typed in, or chosen in. */
+export const field = { ...mono, color: colours.text, background: colours.code, border: "1px solid " + colours.line, borderRadius: "3px", padding: "1px 4px" };
 
 export function note(message, colour = colours.muted) {
   return div({ style: { ...mono, color: colour, padding: "2px 0" } }, text(message));
@@ -102,7 +111,7 @@ export class ValueRow extends Component {
       editor = input({
         value: display(value),
         onchange: (event) => inspection.write(holder, field, parseEdit(event.target.value, value)),
-        style: { ...mono, border: "1px solid " + colours.line, borderRadius: "3px", padding: "1px 4px", minWidth: "160px", flex: "0 1 360px" },
+        style: { ...field, minWidth: "160px", flex: "0 1 360px" },
       });
     }
     return div(
@@ -163,7 +172,7 @@ export class AddRow extends Component {
     };
     const classes = inspection.creatableClasses();
     const held = inspection.state.held;
-    const box = { ...mono, border: "1px solid " + colours.line, borderRadius: "3px", padding: "1px 4px" };
+    const box = field;
     return div(
       { style: { display: "flex", gap: "6px", alignItems: "center", padding, flexWrap: "wrap", ...mono } },
       isArray ? null : input({ placeholder: "name", value: this.name, oninput: (event) => { this.name = event.target.value; }, style: { ...box, width: "120px" } }),

@@ -8,6 +8,10 @@
  * The pages: "objects", the explorer from the persistent root; "system", what the layers measure
  * and any record by its identity; "classes", the class inspector; "users"; and "validation". For
  * a session that may not inspect, only the explorer, which starts from the session.
+ *
+ * Its colours are its own, light on dark water (brand.js), whatever the application's are: it is
+ * told apart from the application it is shown in. For a window around it, with Liquefy's drop and
+ * a full screen, see Window.js.
  */
 
 import { Component } from "@liquefy/cascade.component";
@@ -20,6 +24,7 @@ import { classInspector } from "./ClassInspector.js";
 import { usersPage } from "./Users.js";
 import { validationPage } from "./Validation.js";
 import { maintenanceNotice } from "./MaintenanceNotice.js";
+import { ground, waterScope } from "./brand.js";
 
 export const PAGES = { objects: "Objects", system: "System", classes: "Classes", users: "Users", validation: "Validation" };
 
@@ -49,9 +54,9 @@ export class Inspector extends Component {
       else this.page = key;
     };
     return div(
-      { style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0, background: "#ffffff", overflow: "auto" } },
+      { style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0, background: ground, ...waterScope, overflow: "auto" } },
       inspecting ? div(
-        { style: { padding: "0 12px", borderBottom: "1px solid #e9ecef" } },
+        { style: { padding: "0 12px", flex: "none" } },
         tabBar({ key: "inspector-tabs", tabs: Object.keys(PAGES).map((key) => ({ key, title: PAGES[key] })), selected: page, onSelect: choose }),
       ) : null,
       page === "system" ? systemPage(store, { key: "system" })

@@ -15,7 +15,8 @@ import { Component } from "@liquefy/cascade.component";
 import { div, span, input, text } from "@liquefy/cascade.dom";
 import { inspectionOf, describeWhy } from "./inspection.js";
 import { objectEditor } from "./Editor.js";
-import { colours, mono, note, small, tag } from "./parts.js";
+import { colours, mono, field, note, small, tag } from "./parts.js";
+import { waterScope } from "./brand.js";
 
 /** How many users a page shows. */
 const PAGE = 25;
@@ -163,7 +164,7 @@ export class UsersPage extends Component {
       this.untracked.session = session;
       queueMicrotask(() => this.reload());
     }
-    const box = { ...mono, border: "1px solid " + colours.line, borderRadius: "3px", padding: "1px 4px" };
+    const box = field;
     const message = this.message;
     return frame(
       div(
@@ -200,7 +201,7 @@ export class UsersPage extends Component {
         : this.rows === null ? note("asking for the users…")
         : this.rows.length === 0 ? note("No users" + (this.prefix.trim() === "" ? "." : " whose name begins so."))
         : div(
-          { style: { display: "flex", flexDirection: "column", border: "1px solid " + colours.line, borderRadius: "6px", background: "#ffffff" } },
+          { style: { display: "flex", flexDirection: "column", border: "1px solid " + colours.line, borderRadius: "6px", background: colours.card } },
           ...this.rows.map((row) => new UserRow({ key: "user-" + row.id, page: this, row })),
         ),
     );
@@ -208,7 +209,7 @@ export class UsersPage extends Component {
 }
 
 function frame(...children) {
-  return div({ style: { display: "flex", flexDirection: "column", gap: "8px", padding: "10px 12px", color: colours.text } }, ...children);
+  return div({ style: { display: "flex", flexDirection: "column", gap: "8px", padding: "10px 12px", ...waterScope } }, ...children);
 }
 
 /** One user: what they have, and what can be done. */
@@ -258,7 +259,7 @@ class UserRow extends Component {
     const { page, row } = this;
     const store = page.store;
     const id = row.id;
-    const box = { ...mono, border: "1px solid " + colours.line, borderRadius: "3px", padding: "1px 4px", width: "140px" };
+    const box = { ...field, width: "140px" };
     const name = row.signInName || row.name || "(no name)";
     const facts = [];
     if (row.name !== null && row.name !== row.signInName) facts.push("shown as “" + row.name + "”");

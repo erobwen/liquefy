@@ -228,7 +228,7 @@ class Surface extends Component {
       }, this.content),
     );
     return [surface, div(
-      { key: "buttons", style: { position: "absolute", left: "8px", bottom: "8px", display: "flex", gap: "4px", alignItems: "center", ...mono, color: colours.muted, background: "rgba(255, 255, 255, 0.85)", borderRadius: "4px", padding: "2px 4px" } },
+      { key: "buttons", style: { position: "absolute", left: "8px", bottom: "8px", display: "flex", gap: "4px", alignItems: "center", ...mono, color: colours.muted, background: "rgba(22, 33, 44, 0.85)", borderRadius: "4px", padding: "2px 4px" } },
       small("−", () => this.step(1 / 1.4), "Zoom out"),
       span({ style: { minWidth: "38px", textAlign: "center" } }, text(Math.round(view.scale * 100) + "%")),
       small("+", () => this.step(1.4), "Zoom in"),

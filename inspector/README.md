@@ -51,6 +51,7 @@ classInspector(store)                             // the server's classes: what 
 usersPage(store)                                  // the users, for who may create them
 validationPage(store)                             // every layer checked against itself
 maintenanceNotice(store)                          // over the page while the server is in maintenance
+inspectorModal(store, { showing, close })         // all of it in a window over the page, see below
 ```
 
 The inspection is the inspector's state for a store, one for each store. It follows the
@@ -60,6 +61,40 @@ store's session with a repeater of its own, which no component owns: it can be m
 class its server does not have is refused, so it is for a store whose server imports
 `@liquefy/inspector/server`, which registers the class there. The explorer and the editor do not
 need it.
+
+## Its look, and its window
+
+The inspector is light on dark water, the colours of [Liquefy's page](https://erobwen.github.io/liquefy/),
+whatever the application's are: it is told apart from the application it is shown in. The buttons
+and the tab bar are Cascade's themed widgets, which it gives its own colours where it stands (the
+basic theme's CSS variables, `waterScope`). Liquefy's drop lies faintly behind its pages, and each
+layer's logotype behind that layer's measures on the system page.
+
+An application that shows it over its page has a window for it, in the application's overlay
+frame (cascade.ui's `overlayFrame()`):
+
+```javascript
+import { inspectorModal, inspectorWindow } from "@liquefy/inspector";
+
+inspectorModal(store, { showing: app.inspecting, close: () => { app.inspecting = false; } })
+inspectorModal(store, { showing, close, footer: [span(text("Changed for everyone.")), button("Validate…", validate)] })
+inspectorWindow(store, { close, full, onFull: (full) => { app.full = full; } })   // the window alone, placed by the application
+```
+
+- **The bar has Liquefy's drop, a full-screen button and a close button.** The modal keeps whether
+  it has the whole screen. Under `fullScreenBelow` (800 pixels of page, unless given) it has it
+  anyway, as cascade.ui's modals do, and offers no button for it.
+- **`footer` is the application's own row at its foot**: a component, or several. A button of
+  cascade.ui there is in the inspector's colours.
+- **`width`, `height`, `title`, `page`, `onPage` and `notice`** are the modal's too; the last three
+  as `inspector()` takes them.
+- **The inspector is built only while the window is shown**, so a closed one holds nothing.
+
+The logotypes are drawn by the package, as addresses of images (`data:` URLs), for an application
+that wants them beside its own way into the inspector: `logotype("liquefy")` (or `"aquifer"`,
+`"deepwell"`, `"fountain"`, `"cascade"`) in its colours, `wordmark()` with Liquefy's name beside
+the drop, `silhouette(name, colour)` in one colour, and `backdrop(name, { size, opacity })`, a CSS
+background with the silhouette faint in the lower right corner. `water` is the palette.
 
 ## Components for applications
 

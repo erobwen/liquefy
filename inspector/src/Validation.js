@@ -16,6 +16,7 @@ import { Component } from "@liquefy/cascade.component";
 import { div, span, text, pre } from "@liquefy/cascade.dom";
 import { inspectionOf, describeWhy } from "./inspection.js";
 import { colours, mono, note, small, tag } from "./parts.js";
+import { waterScope } from "./brand.js";
 import { INSPECT } from "./names.js";
 
 const SEVERITY = { error: colours.error, warning: colours.saving };
@@ -149,14 +150,14 @@ export class ValidationPage extends Component {
         div({ style: { display: "flex", gap: "8px", alignItems: "center", ...mono } },
           span({ style: { fontWeight: 600 } }, text(this.looked.id)),
           small("✕", () => { this.looked = null; })),
-        pre({ style: { ...mono, margin: 0, padding: "6px 8px", background: "#f8f9fa", borderRadius: "4px", maxHeight: "360px", overflow: "auto", whiteSpace: "pre-wrap" } }, text(this.looked.text)),
+        pre({ style: { ...mono, margin: 0, padding: "6px 8px", background: colours.code, borderRadius: "4px", maxHeight: "360px", overflow: "auto", whiteSpace: "pre-wrap" } }, text(this.looked.text)),
       ),
     );
   }
 }
 
 function frame(...children) {
-  return div({ style: { display: "flex", flexDirection: "column", gap: "8px", padding: "10px 12px", color: colours.text } }, ...children);
+  return div({ style: { display: "flex", flexDirection: "column", gap: "8px", padding: "10px 12px", ...waterScope } }, ...children);
 }
 
 function summary(report) {
@@ -196,7 +197,7 @@ function findings(page, report) {
     const ofLayer = all.filter((each) => each.layer === layer);
     if (ofLayer.length === 0) continue;
     groups.push(div(
-      { style: { display: "flex", flexDirection: "column", gap: "2px", border: "1px solid " + colours.line, borderRadius: "6px", padding: "6px 10px", background: "#ffffff" } },
+      { style: { display: "flex", flexDirection: "column", gap: "2px", border: "1px solid " + colours.line, borderRadius: "6px", padding: "6px 10px", background: colours.card } },
       div({ style: { ...mono, fontWeight: 700 } }, text(layer[0].toUpperCase() + layer.slice(1))),
       ...ofLayer.map((each) => div(
         { style: { display: "flex", gap: "8px", alignItems: "baseline", flexWrap: "wrap", ...mono } },

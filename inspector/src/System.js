@@ -11,9 +11,10 @@
  */
 
 import { Component } from "@liquefy/cascade.component";
-import { div, span, input, text, pre } from "@liquefy/cascade.dom";
+import { div, span, input, text, pre, img } from "@liquefy/cascade.dom";
 import { inspectionOf, describeWhy } from "./inspection.js";
-import { colours, mono, note, small } from "./parts.js";
+import { colours, mono, field, note, small } from "./parts.js";
+import { water, waterScope, backdrop, logotype } from "./brand.js";
 import { INSPECT } from "./names.js";
 
 export function systemPage(store, properties = {}) {
@@ -134,7 +135,7 @@ export class SystemPage extends Component {
 }
 
 function frame(...children) {
-  return div({ style: { display: "flex", flexDirection: "column", gap: "10px", padding: "10px 12px", color: colours.text } }, ...children);
+  return div({ style: { display: "flex", flexDirection: "column", gap: "10px", padding: "10px 12px", ...waterScope } }, ...children);
 }
 
 /*------------------------------------------------------------------
@@ -160,7 +161,7 @@ function measures(status) {
       ["items waiting", collector.items, "To expand, mark or check, in those cohorts"],
       ["structure tasks", collector.structureTasks],
       ["deferred cuts", collector.deferrals, "Cuts waiting a few transactions, in case what was cut is attached again"],
-    ]),
+    ], "aquifer"),
     panel("Deepwell: objects", [
       ["objects in memory", deepwell.objects, "The identity map: objects in memory, and some that have just gone"],
       ["stubs", deepwell.stubs, "References to objects that have not arrived"],
@@ -175,7 +176,7 @@ function measures(status) {
         ["heap used", bytes(memory.heapUsed) + " of " + bytes(memory.heapTotal)],
         ["up", duration(memory.uptime)],
       ] : []),
-    ]),
+    ], "deepwell"),
     panel("Fountain: clients and work", [
       ["code version", fountain.code === null ? "none" : fountain.code],
       ["connections", (connections.open || 0) + " open" + (connections.hello ? ", " + connections.hello + " saying hello" : "")],
@@ -190,16 +191,21 @@ function measures(status) {
         ["work left", work.remaining ? "yes" : "no"],
         ["released", work.released + (work.releaseFailures ? ", " + work.releaseFailures + " failed" : "") + (work.releasing ? ", " + work.releasing + " under way" : "")],
       ] : [["background work", "not started"]]),
-    ]),
+    ], "fountain"),
     sessionsPanel(sessions),
     schedulerPanel(fountain.scheduler),
   );
 }
 
-function panel(title, rows) {
+/** A panel of measures; `layer` names the layer they are of, whose logotype it then has: by its title, and faintly behind. */
+function panel(title, rows, layer = null) {
   return div(
-    { style: { border: "1px solid " + colours.line, borderRadius: "6px", padding: "8px 10px", minWidth: "260px", background: "#ffffff" } },
-    div({ style: { ...mono, fontWeight: 700, marginBottom: "4px" } }, text(title)),
+    { style: { border: "1px solid " + colours.line, borderRadius: "6px", padding: "8px 10px", minWidth: "260px", background: layer === null ? colours.card : backdrop(layer, { size: 110, opacity: 0.06, inset: -18 }) + ", " + colours.card } },
+    div(
+      { style: { display: "flex", gap: "6px", alignItems: "center", ...mono, fontWeight: 700, marginBottom: "4px" } },
+      layer === null ? null : img({ src: logotype(layer, water.card), alt: "", style: { width: "16px", height: "16px", flex: "none" } }),
+      span(text(title)),
+    ),
     ...rows.map(([label, value, title = null]) => div(
       { title, style: { display: "flex", justifyContent: "space-between", gap: "16px", ...mono, padding: "1px 0" } },
       span({ style: { color: colours.muted } }, text(label)),
@@ -252,10 +258,10 @@ function tools(page) {
   const { inspection, store } = page;
   const held = inspection.state.held;
   const heldId = held === null ? undefined : store.model.identityOf(held);
-  const box = { ...mono, border: "1px solid " + colours.line, borderRadius: "3px", padding: "1px 4px", width: "160px" };
+  const box = { ...field, width: "160px" };
   const result = page.result;
   return div(
-    { style: { display: "flex", flexDirection: "column", gap: "6px", border: "1px solid " + colours.line, borderRadius: "6px", padding: "8px 10px", background: "#ffffff" } },
+    { style: { display: "flex", flexDirection: "column", gap: "6px", border: "1px solid " + colours.line, borderRadius: "6px", padding: "8px 10px", background: colours.card } },
     div({ style: { ...mono, fontWeight: 700 } }, text("Any identity")),
     div(
       { style: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap", ...mono } },
@@ -276,7 +282,7 @@ function tools(page) {
         span({ style: { fontWeight: 600, color: result.error ? colours.error : colours.text } }, text(result.title)),
         small("✕", () => { page.result = null; }),
       ),
-      pre({ style: { ...mono, margin: 0, padding: "6px 8px", background: "#f8f9fa", borderRadius: "4px", maxHeight: "360px", overflow: "auto", whiteSpace: "pre-wrap" } }, text(result.text)),
+      pre({ style: { ...mono, margin: 0, padding: "6px 8px", background: colours.code, borderRadius: "4px", maxHeight: "360px", overflow: "auto", whiteSpace: "pre-wrap" } }, text(result.text)),
     ),
   );
 }

@@ -4,7 +4,8 @@
 editor as components for applications; the system page and the class inspector; the users
 page; validation; the full validation, in maintenance; and standing alone, with making objects
 of a class. 0.1.0 is its first release; 0.2.0 draws the classes on a canvas that is zoomed and
-moved, and can be looked at without editing (`mayEdit`).*
+moved, and can be looked at without editing (`mayEdit`); 0.3.0 is light on dark water, with
+Liquefy's logotypes, and has a window of its own that takes the whole screen (`inspectorModal`).*
 
 The inspector of a Liquefy stack: browse and edit the shared objects of a running application,
 from the persistent root, in the application's own page. It is an ordinary Fountain client. It

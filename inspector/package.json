@@ -1,6 +1,6 @@
 {
   "name": "@liquefy/inspector",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "The inspector of a Liquefy stack: browse and edit the shared objects of an application, see its classes and what refers to what, its users and the state of its layers, and validate it; mounted in the application's server, or standing alone on its database.",
   "keywords": [
     "inspector",

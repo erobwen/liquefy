@@ -257,6 +257,9 @@ describe("the inspector's components", function () {
     click(toggleOf(rowOf(element, "board")));
     await until(() => rowOf(element, "title") !== undefined, "the board's fields");
     const field = rowOf(element, "title").querySelector("input");
+    // (The field typed in has the inspector's look: a border of its own, on dark)
+    assert.equal(field.style.borderRadius, "3px");
+    assert.equal(field.style.minWidth, "160px");
     assert.equal(field.value, "Ours");
     field.value = "Edited in the page";
     field.dispatchEvent(new window.Event("change", { bubbles: true }));

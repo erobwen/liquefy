@@ -13,7 +13,7 @@
 import { Component } from "@liquefy/cascade.component";
 import { div, span, input, text, pre, img } from "@liquefy/cascade.dom";
 import { inspectionOf, describeWhy } from "./inspection.js";
-import { colours, mono, field, note, small } from "./parts.js";
+import { colours, mono, fieldStyle, note, small } from "./parts.js";
 import { water, waterScope, backdrop, logotype } from "./brand.js";
 import { INSPECT } from "./names.js";
 
@@ -258,7 +258,7 @@ function tools(page) {
   const { inspection, store } = page;
   const held = inspection.state.held;
   const heldId = held === null ? undefined : store.model.identityOf(held);
-  const box = { ...field, width: "160px" };
+  const box = { ...fieldStyle, width: "160px" };
   const result = page.result;
   return div(
     { style: { display: "flex", flexDirection: "column", gap: "6px", border: "1px solid " + colours.line, borderRadius: "6px", padding: "8px 10px", background: colours.card } },

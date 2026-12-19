@@ -15,7 +15,7 @@ import { Component } from "@liquefy/cascade.component";
 import { div, span, input, text } from "@liquefy/cascade.dom";
 import { inspectionOf, describeWhy } from "./inspection.js";
 import { objectEditor } from "./Editor.js";
-import { colours, mono, field, note, small, tag } from "./parts.js";
+import { colours, mono, fieldStyle, note, small, tag } from "./parts.js";
 import { waterScope } from "./brand.js";
 
 /** How many users a page shows. */
@@ -164,7 +164,7 @@ export class UsersPage extends Component {
       this.untracked.session = session;
       queueMicrotask(() => this.reload());
     }
-    const box = field;
+    const box = fieldStyle;
     const message = this.message;
     return frame(
       div(
@@ -259,7 +259,7 @@ class UserRow extends Component {
     const { page, row } = this;
     const store = page.store;
     const id = row.id;
-    const box = { ...field, width: "140px" };
+    const box = { ...fieldStyle, width: "140px" };
     const name = row.signInName || row.name || "(no name)";
     const facts = [];
     if (row.name !== null && row.name !== row.signInName) facts.push("shown as “" + row.name + "”");

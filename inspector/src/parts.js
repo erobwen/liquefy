@@ -24,7 +24,7 @@ export const colours = {
 export const mono = { fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", fontSize: "12px" };
 
 /** A field typed in, or chosen in. */
-export const field = { ...mono, color: colours.text, background: colours.code, border: "1px solid " + colours.line, borderRadius: "3px", padding: "1px 4px" };
+export const fieldStyle = { ...mono, color: colours.text, background: colours.code, border: "1px solid " + colours.line, borderRadius: "3px", padding: "1px 4px" };
 
 export function note(message, colour = colours.muted) {
   return div({ style: { ...mono, color: colour, padding: "2px 0" } }, text(message));
@@ -111,7 +111,7 @@ export class ValueRow extends Component {
       editor = input({
         value: display(value),
         onchange: (event) => inspection.write(holder, field, parseEdit(event.target.value, value)),
-        style: { ...field, minWidth: "160px", flex: "0 1 360px" },
+        style: { ...fieldStyle, minWidth: "160px", flex: "0 1 360px" },
       });
     }
     return div(
@@ -172,7 +172,7 @@ export class AddRow extends Component {
     };
     const classes = inspection.creatableClasses();
     const held = inspection.state.held;
-    const box = field;
+    const box = fieldStyle;
     return div(
       { style: { display: "flex", gap: "6px", alignItems: "center", padding, flexWrap: "wrap", ...mono } },
       isArray ? null : input({ placeholder: "name", value: this.name, oninput: (event) => { this.name = event.target.value; }, style: { ...box, width: "120px" } }),

@@ -155,6 +155,15 @@ node tools/simulate.js --seeds 1-500            # a sweep
 node tools/simulate.js --seeds 282 --kind memory   # one run again
 ```
 
+## New in 0.3.1
+
+Nothing an application has must change.
+
+- The background work, once stopped by `fountain.close()`, no longer reads the store when a
+  release that was under way ends: that read the closed database ("Can not renew a transaction
+  from a closed database"), an unhandled rejection during shutdown. Take Deepwell 0.3.4 with it,
+  whose release ending after the close writes nothing either.
+
 ## New in 0.3.0
 
 Nothing an application has must change. It takes Aquifer 0.3 and Deepwell 0.3, for their

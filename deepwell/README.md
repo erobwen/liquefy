@@ -131,6 +131,14 @@ the encoding of values and records.
 npm test -w @liquefy/deepwell
 ```
 
+## New in 0.3.4
+
+Nothing an application has must change.
+
+- A release that ends after the well is closed (a server stopping while a directory is being
+  deleted) no longer clears its tombstone in the closed store. The tombstone stays, as after a
+  crash, and the release runs again at the next start, which does no harm to what is gone.
+
 ## New in 0.3.3
 
 Nothing an application has must change.

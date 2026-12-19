@@ -131,6 +131,16 @@ the encoding of values and records.
 npm test -w @liquefy/deepwell
 ```
 
+## New in 0.3.1
+
+Nothing an application has must change.
+
+- A file root with a grace period no longer purges `.removed/` after each release. Purging
+  reads all of `.removed/`, which holds a grace period's releases, so a collection that
+  released many directories read it once for each, and held the server meanwhile (minutes, on
+  a network disk). What has waited past its grace period is deleted by the file root's timer,
+  at most an hour later, or when the application calls `files.purge()`.
+
 ## New in 0.3.0
 
 Nothing an application has must change. It takes Aquifer 0.3, for `validateStore`.

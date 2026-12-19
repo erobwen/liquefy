@@ -684,6 +684,47 @@ describe("owned directories over time: adopting, sweeping, grace, renaming", fun
     assert.ok(!existsSync(files.pathOf(well.root.again.folder)), "nothing to bring back");
   });
 
+  it("reads .removed/ when it is given and at each purge, not for each claim, and looks again when what it knew of is gone", async function () {
+    reopen({ grace: 7 * 24 * 3600e3, now: () => time });
+    const removed = join(files.root, ".removed");
+    const release = async (name) => {
+      well.atomic(() => { well.root[name] = new Node(name, files.claim(null, name)); });
+      writeFileSync(join(files.ensure(well.root[name].folder), "kept.txt"), name);
+      well.atomic(() => { delete well.root[name]; });
+      collect();
+      await well.releaseAll();
+    };
+    // Its own releases it knows of without reading: many of them, each brought back by its claim.
+    const names = Array.from({ length: 20 }, (_, n) => "book " + n);
+    for (const name of names) await release(name);
+    assert.equal(readdirSync(removed).length, 20);
+    well.atomic(() => { for (const name of names) well.root[name] = new Node(name, files.claim(null, name)); });
+    for (const name of names) assert.equal(readFileSync(join(files.pathOf(well.root[name].folder), "kept.txt"), "utf8"), name);
+    assert.deepEqual(readdirSync(removed), []);
+    // Put there by hand, it is not seen by a claim: .removed/ is not read for each.
+    mkdirSync(join(removed, "20261208T100000000Z+by hand"));
+    well.atomic(() => { well.root.first = new Node("first", files.claim(null, "by hand")); });
+    assert.ok(!existsSync(join(files.root, "by hand")));
+    well.atomic(() => { delete well.root.first; });
+    collect();
+    await well.releaseAll();
+    // A purge reads it, and the next claim brings it back.
+    files.purge();
+    well.atomic(() => { well.root.second = new Node("second", files.claim(null, "by hand")); });
+    assert.ok(existsSync(join(files.root, "by hand")));
+    // Taken out by hand, it is looked for again, and the claim is of a new directory.
+    await release("gone");
+    for (const name of readdirSync(removed)) rmSync(join(removed, name), { recursive: true });
+    well.atomic(() => { well.root.gone = new Node("gone", files.claim(null, "gone")); });
+    assert.ok(!existsSync(join(files.root, "gone")));
+    // And one in its place is found by that second look.
+    await release("swapped");
+    const [was] = readdirSync(removed);
+    renameSync(join(removed, was), join(removed, "20261209T100000000Z+swapped"));
+    well.atomic(() => { well.root.swapped = new Node("swapped", files.claim(null, "swapped")); });
+    assert.equal(readFileSync(join(files.pathOf(well.root.swapped.folder), "kept.txt"), "utf8"), "swapped");
+  });
+
   it("renames and moves a claimed directory with the claimed ones inside it, the disk following the commit", async function () {
     let item, conversion, other;
     well.atomic(() => {

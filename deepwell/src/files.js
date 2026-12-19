@@ -36,7 +36,7 @@
 import { rm } from "node:fs/promises";
 import { mkdirSync, readdirSync, renameSync, existsSync, statSync, rmdirSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { join, resolve, sep, dirname } from "node:path";
+import { join, resolve, sep, dirname, basename } from "node:path";
 import { Synchronized, Index, weak, synchronized, registerClasses, model } from "./index.js";
 import { watchTree } from "./watch.js";
 
@@ -280,21 +280,31 @@ export function fileRoot(well, directory, { name: rootName = "", remove = (path)
     }
   }
 
+  // The names in `.removed/`, as last read and as this file root has changed them since, or null
+  // before the first reading. Reading it takes long when it holds a grace period's releases, on
+  // a network disk above all, so it is read when the file root is given and at each purge, not
+  // for each claim. What a person moves in or out by hand is seen at the next purge; what is
+  // found gone when it is to be brought back is looked for again.
+  let waiting = null;
+  function readWaiting() {
+    try {
+      waiting = new Set(readdirSync(join(root, REMOVED)));
+    } catch (error) {
+      waiting = new Set();
+    }
+    return waiting;
+  }
+
   /** Deletes what has waited in `.removed/` longer than the grace period. */
   function purge() {
     if (grace === null) return;
     const place = join(root, REMOVED);
-    let names;
-    try {
-      names = readdirSync(place);
-    } catch (error) {
-      return;
-    }
     const time = now();
-    for (const name of names) {
+    for (const name of [...readWaiting()]) {
       const at = timeOf(name.split("+")[0]);
       if (!(time - at >= grace)) continue;
       const aside = moveAside(root, join(place, name));
+      waiting.delete(name);
       if (aside !== null) Promise.resolve().then(() => remove(aside)).catch(() => {});
     }
   }
@@ -304,22 +314,27 @@ export function fileRoot(well, directory, { name: rootName = "", remove = (path)
     if (grace === null) return false;
     const absolute = inside(root, relative);
     if (existsSync(absolute)) return false;
-    let names;
-    try {
-      names = readdirSync(join(root, REMOVED));
-    } catch (error) {
-      return false;
-    }
     const wanted = flat(relative);
-    const found = names.filter((name) => {
-      const at = name.indexOf("+");
-      const rest = name.slice(at + 1).replace(/~\d+$/, "");
-      return at !== -1 && rest === wanted;
-    }).sort();
-    if (found.length === 0) return false;
-    mkdirSync(dirname(absolute), { recursive: true });
-    renameSync(join(root, REMOVED, found[found.length - 1]), absolute);
-    return true;
+    for (const again of [false, true]) {
+      const names = again || waiting === null ? readWaiting() : waiting;
+      const found = [...names].filter((name) => {
+        const at = name.indexOf("+");
+        const rest = name.slice(at + 1).replace(/~\d+$/, "");
+        return at !== -1 && rest === wanted;
+      }).sort();
+      if (found.length === 0) return false;
+      const name = found[found.length - 1];
+      mkdirSync(dirname(absolute), { recursive: true });
+      try {
+        renameSync(join(root, REMOVED, name), absolute);
+        waiting.delete(name);
+        return true;
+      } catch (error) {
+        // Taken out of .removed/ by hand since it was read: read it again, once.
+        if (error.code !== "ENOENT" || again) throw error;
+      }
+    }
+    return false;
   }
 
   /** Renames on disk what stored renames and moves name, and forgets them. */
@@ -377,7 +392,8 @@ export function fileRoot(well, directory, { name: rootName = "", remove = (path)
       if (grace !== null) {
         // Purged on the timer, not here: purging reads all of `.removed/`, which holds a grace
         // period's releases, and a collection that releases many reads it once for each.
-        putAside(absolute, relative, REMOVED, stampOf(now()) + "+");
+        const target = putAside(absolute, relative, REMOVED, stampOf(now()) + "+");
+        if (target !== null && waiting !== null) waiting.add(basename(target));
         return;
       }
       if (!claimed) return remove(absolute);

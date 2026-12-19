@@ -131,6 +131,16 @@ the encoding of values and records.
 npm test -w @liquefy/deepwell
 ```
 
+## New in 0.3.2
+
+Nothing an application has must change.
+
+- A file root with a grace period no longer reads `.removed/` for each claim of a chosen path.
+  It keeps the names there in memory, read when the file root is given and at each purge, so
+  an import that claims thousands of paths does not read the folder once for each. A directory
+  moved into `.removed/` by hand is brought back by a claim only after the next purge (the
+  timer's, or `files.purge()`).
+
 ## New in 0.3.1
 
 Nothing an application has must change.

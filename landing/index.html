@@ -131,9 +131,11 @@
       .comment { color: #8fa3b8; }
 
       /* History */
-      .history ol { padding-left: 22px; color: var(--text-soft); max-width: 760px; }
-      .history li { margin: 8px 0; }
+      .history ol { list-style: none; padding-left: 0; color: var(--text-soft); max-width: 860px; }
+      .history li { display: grid; grid-template-columns: 9.5em 1fr; gap: 0 12px; margin: 10px 0; }
+      @media (max-width: 560px) { .history li { grid-template-columns: 1fr; } }
       .history li strong { color: var(--text); }
+      .history .date { font-variant-numeric: tabular-nums; color: var(--cascade); font-weight: 600; }
 
       /* What to build with it: each kind, its illustration beside its text */
       .uses { display: grid; gap: 24px; }
@@ -707,15 +709,15 @@ album.pictures.splice(album.pictures.indexOf(picture), 1);    <span class="comme
       <section class="history" aria-labelledby="history">
         <h2 id="history">History</h2>
         <ol>
-          <li><strong>causalityjs</strong>, a reactive library: objects that know who reads them.</li>
-          <li><strong><a href="https://github.com/erobwen/liquid-demo">Liquid</a></strong>, the first selection based publish/subscribe
-            architecture: a client subscribes to the part of the server's objects that a selector picks, and holds live copies of it.</li>
-          <li><strong><a href="https://github.com/erobwen/eternity">Eternity</a></strong>, persistent objects with garbage
-            collection on disk: nothing is deleted, what can no longer be reached is collected.</li>
-          <li><strong>Flow</strong>, a front end framework on it, the first to put components and auto-observed state into one unit.
-            <a href="flow/">Its demo</a> is kept, to show where Cascade began.</li>
-          <li><strong>Cascade</strong>, the next generation, on temporal signals.</li>
-          <li><strong>Aquifer, Deepwell and Fountain</strong>, which take the same objects from the screen down to the disk.</li>
+          <li><span class="date">April 2016</span><span><strong><a href="https://github.com/erobwen/liquid-demo">Liquid</a></strong>, the first selection based publish/subscribe
+            architecture: a client subscribes to the part of the server's objects that a selector picks, and holds live copies of it.</span></li>
+          <li><span class="date">October 2016</span><span><strong>causalityjs</strong>, a reactive library: objects that know who reads them.</span></li>
+          <li><span class="date">December 2016</span><span><strong><a href="https://github.com/erobwen/eternity">Eternity</a></strong>, persistent objects with garbage
+            collection on disk: nothing is deleted, what can no longer be reached is collected.</span></li>
+          <li><span class="date">January 2022</span><span><strong>Flow</strong>, a front end framework on causalityjs, the first to put components and auto-observed state into one unit.
+            <a href="flow/">Its demo</a> is kept, to show where Cascade began.</span></li>
+          <li><span class="date">August 2026</span><span><strong>Cascade</strong>, the next generation, on temporal signals.</span></li>
+          <li><span class="date">November 2026</span><span><strong>Aquifer, Deepwell and Fountain</strong>, which take the same objects from the screen down to the disk.</span></li>
         </ol>
       </section>
 

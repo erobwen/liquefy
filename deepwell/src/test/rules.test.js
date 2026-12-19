@@ -467,6 +467,158 @@ describe("rule loads that take up removals without walking whole", function () {
   }
 });
 
+describe("rule loads that take up filters and reads without walking whole", function () {
+
+  /** Counts the whole walks made while `action` runs. */
+  function wholeWalks(action) {
+    const close = RuleLoad.prototype.close;
+    let walks = 0;
+    RuleLoad.prototype.close = function () { walks++; return close.call(this); };
+    try { action(); } finally { RuleLoad.prototype.close = close; }
+    return walks;
+  }
+  // A node with a note is hidden: not selected, and what it selects is not followed.
+  const shown = (node) => node.note === null;
+  function reachableShown(start) {
+    const seen = new Set();
+    const stack = [start];
+    while (stack.length > 0) {
+      const node = stack.pop();
+      if (!node || seen.has(node) || !shown(node)) continue;
+      seen.add(node);
+      stack.push(node.left, node.right);
+    }
+    return seen;
+  }
+
+  it("lets a member that its filter excludes leave with what only it selects, and lets it back", function () {
+    const well = openWell();
+    const make = (key) => { const node = new Node(); node.key = key; return node; };
+    let a, b, c, d, e;
+    transaction(() => {
+      a = well.root.graph = make(1);
+      b = make(2); c = make(3); d = make(4); e = make(5);
+      a.left = b; a.right = c;
+      b.left = d; c.left = d; // d selected twice
+      b.right = e;            // e by b alone
+    });
+    const told = [];
+    let handle;
+    assert.equal(wholeWalks(() => { handle = load(a, selectTree, { filter: shown, onChange: (joined, left) => told.push([keys(joined), keys(left)]) }); }), 1);
+    assert.deepEqual(keys(handle.selection), [1, 2, 3, 4, 5]);
+    told.length = 0;
+    const walks = wholeWalks(() => {
+      transaction(() => { b.note = new Note(); });
+      assert.deepEqual(keys(handle.selection), [1, 3, 4], "b left with e; d is still selected by c");
+      assert.equal(well.holdsOf(b), 0);
+      assert.equal(well.holdsOf(e), 0);
+      transaction(() => { b.note = null; });
+      assert.deepEqual(keys(handle.selection), [1, 2, 3, 4, 5], "and came back, with e");
+      transaction(() => { d.note = new Note(); c.left = null; });
+      assert.deepEqual(keys(handle.selection), [1, 2, 3, 5]);
+      transaction(() => { b.left = null; });
+      transaction(() => { d.note = null; });
+      assert.deepEqual(keys(handle.selection), [1, 2, 3, 5], "let through, but no member selects it any longer");
+      transaction(() => { a.note = new Note(); });
+      assert.deepEqual(keys(handle.selection), [], "the start itself");
+      transaction(() => { a.note = null; });
+      assert.deepEqual(keys(handle.selection), [1, 2, 3, 5]);
+    });
+    assert.equal(walks, 0, "none of it walked the selection whole");
+    assert.deepEqual(told.slice(0, 2), [[[], [2, 5]], [[2, 5], []]]);
+    handle.release();
+    for (const node of [a, b, c, d, e]) assert.equal(well.holdsOf(node), 0);
+  });
+
+  for (const seed of [1, 2, 3, 4, 5]) {
+    it("equal what the filter lets through after every one of random changes of filters and references (seed " + seed + ")", function () {
+      let state = seed * 104729;
+      const random = () => { state = (state * 1103515245 + 12345) % 2147483648; return state / 2147483648; };
+      const well = openWell();
+      const nodes = [];
+      transaction(() => {
+        for (let i = 0; i < 40; i++) { const node = new Node(); node.key = i; nodes.push(node); }
+        well.root.graph = nodes[0];
+        for (const node of nodes) {
+          if (random() < 0.7) node.left = nodes[Math.floor(random() * nodes.length)];
+          if (random() < 0.7) node.right = nodes[Math.floor(random() * nodes.length)];
+        }
+      });
+      const members = new Set();
+      const onChange = (joined, left) => {
+        for (const node of joined) { assert.ok(!members.has(node), "joined twice"); members.add(node); }
+        for (const node of left) { assert.ok(members.has(node), "left without being a member"); members.delete(node); }
+      };
+      let handle;
+      const walks = wholeWalks(() => {
+        handle = load(nodes[0], selectTree, { filter: shown, onChange });
+        for (let step = 0; step < 300; step++) {
+          transaction(() => {
+            for (let k = 0; k < 1 + Math.floor(random() * 3); k++) {
+              const node = nodes[Math.floor(random() * nodes.length)];
+              const what = random();
+              if (what < 0.4) node.note = node.note === null ? new Note() : null;
+              else node[what < 0.7 ? "left" : "right"] = random() < 0.3 ? null : nodes[Math.floor(random() * nodes.length)];
+            }
+          });
+          const expected = reachableShown(nodes[0]);
+          assert.deepEqual(keys(handle.selection), keys(expected), "step " + step);
+          assert.deepEqual(keys(members), keys(expected), "as onChange told it, step " + step);
+          for (const node of nodes) assert.equal(well.holdsOf(node), expected.has(node) ? 1 : 0, "held, step " + step);
+          // And as a load made now has it.
+          if (step % 50 === 0) {
+            const fresh = load(nodes[0], selectTree, { filter: shown });
+            assert.deepEqual(keys(handle.selection), keys(fresh.selection));
+            fresh.release();
+          }
+        }
+      });
+      assert.equal(walks, 1 + 6, "walked whole at the start only (and by the six loads made to compare)");
+      handle.release();
+      assert.ok(nodes.every((node) => well.holdsOf(node) === 0));
+    });
+  }
+
+  for (const [name, hide] of [["filters exclude", true], ["rules select, not in memory", false]]) {
+    it("settles a flush step's writes, each a transaction of its own, at the cost of what each changed: what " + name, function () {
+      let well = openWell();
+      const count = 300;
+      transaction(() => {
+        well.root.items = synchronized([]);
+        for (let n = 0; n < count; n++) {
+          const node = new Node();
+          node.key = n;
+          node.left = new Node(); // selected once the step has marked the node
+          node.left.key = -1;
+          well.root.items.push(node);
+        }
+      });
+      well = reopen(well); // nothing in memory
+      const root = well.root;
+      const rules = {
+        Object: (object, selection) => { for (const item of object.items ?? []) selection.add(item); },
+        RuleNode: (node, selection) => { if (node.right !== null) selection.add(node.left); },
+      };
+      const handle = well.load(root, rules, hide ? { filter: (object) => !(object instanceof Node) || object.note === null } : {});
+      assert.equal(handle.selection.size, 1 + count);
+      const mark = new Note();
+      well.addFlushStep((events) => {
+        if (!events.some((event) => event.object === root && event.property === "trigger")) return;
+        for (const item of root.items) {
+          if (hide) item.note = mark;
+          else item.right = item;
+        }
+      });
+      const walks = wholeWalks(() => { well.atomic(() => { root.trigger = 1; }); });
+      assert.equal(walks, 0, "the selection was not walked whole for any of the " + count + " writes");
+      assert.equal(handle.selection.size, hide ? 1 : 1 + 2 * count);
+      assert.ok(handle.loaded);
+      if (!hide) assert.ok(root.items.every((item) => handle.selection.has(item.left) && well.holdsOf(item.left) === 1));
+      handle.release();
+    });
+  }
+});
+
 describe("rule loads that grow gradually (design section 3.7)", function () {
 
   /** Runs the slices of growing loads until none grows. */

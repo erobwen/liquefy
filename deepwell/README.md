@@ -131,6 +131,17 @@ the encoding of values and records.
 npm test -w @liquefy/deepwell
 ```
 
+## New in 0.3.3
+
+Nothing an application has must change.
+
+- A selection is no longer walked whole when a filter answers otherwise, or when a rule adds an
+  object that is not in memory. A member its filter excludes leaves with what only it selected,
+  an object let through joins if a member selects it, and what is not in memory is read and
+  walked from the member that selects it. Each write a flush step makes settles the
+  selections, so a step that wrote to thousands of objects walked each selection once for
+  each (minutes, for a few thousand). When selections settle is as before.
+
 ## New in 0.3.2
 
 Nothing an application has must change.

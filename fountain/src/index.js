@@ -1032,7 +1032,7 @@ export class Fountain {
     this.code = code;
     for (const connection of [...this.connections]) {
       if (connection.code === code) continue;
-      connection.send({ type: "reload", reason: "code" });
+      connection.send({ type: "reload", reason: "code", code });
       connection.close();
     }
   }

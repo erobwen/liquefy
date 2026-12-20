@@ -35,7 +35,7 @@ Where the state is kept, and how the page is reloaded, is the application's. The
 
 # 2. Telling clients
 
-**V1. A client of other code or other classes is told to reload when it connects.** `hello` carries the client's code version and classes. If `code` is not the server's, or the classes do not match, the server answers `reload`, with reason `code` or `classes`, and closes the connection (protocol section 4.2).
+**V1. A client of other code or other classes is told to reload when it connects.** `hello` carries the client's code version and classes. If `code` is not the server's, or the classes do not match, the server answers `reload`, with reason `code` or `classes`, and closes the connection (protocol section 4.2). With reason `code` it names its own version, as `code`: it is no secret, being in the page the server gives. A client that is not a page, such as the inspector's MCP server, states it and connects again.
 *Verified by:* a test of each reason, with a plain client and with a client store.
 
 **V2. A deploy tells the clients that are connected.** `fountain.setCode(code)` makes `code` the version clients must state. Every open connection whose client stated another version is sent `reload`, with reason `code`, and closed. Its subscriptions end and its presence ends, as with any closing. The client store calls its `onReload(store)`.

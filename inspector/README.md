@@ -6,7 +6,8 @@ page; validation; the full validation, in maintenance; and standing alone, with 
 of a class. 0.1.0 is its first release; 0.2.0 draws the classes on a canvas that is zoomed and
 moved, and can be looked at without editing (`mayEdit`); 0.3.0 is light on dark water, with
 Liquefy's logotypes, and has a window of its own that takes the whole screen (`inspectorModal`);
-0.3.1 has the drop's new shine.*
+0.3.1 has the drop's new shine; 0.4.0 is also an MCP server, for a coding agent to read the
+application it is building.*
 
 The inspector of a Liquefy stack: browse and edit the shared objects of a running application,
 from the persistent root, in the application's own page. It is an ordinary Fountain client. It
@@ -262,6 +263,86 @@ password it makes and prints.
 - **The page has none of the application's classes**: an object arrives as a plain object, which
   the inspector shows and edits all the same, and no object of a class can be made from it.
 
+## For a coding agent: the MCP server
+
+An agent that builds an application on the stack, such as Claude Code, can be given the
+inspector as tools: it reads the live objects of the running application, to see what the server
+has after a change. `liquefy-mcp` is a server of the Model Context Protocol on its standard
+input and output, and a client of the application's own server, as the inspector's page is. It
+adds no route and no message type, and reads what its user may read.
+
+The application mounts the inspector (`inspectable`, `mountInspector`, above). Then, in the
+application's project, a `.mcp.json` that the agent reads when it starts there:
+
+```json
+{
+  "mcpServers": {
+    "liquefy": {
+      "command": "node",
+      "args": ["node_modules/@liquefy/inspector/bin/liquefy-mcp.js", "--url", "ws://localhost:5191/fountain", "--user", "admin"],
+      "env": { "LIQUEFY_PASSWORD": "the super user's password, in development" }
+    }
+  }
+}
+```
+
+Or a script of the application's own that gives the address and the user, which `.mcp.json`
+names as `"command": "node", "args": ["mcp.js"]` (the picture library's
+[mcp.js](https://github.com/erobwen/liquefy/blob/main/fountain.pictures/mcp.js)):
+
+```javascript
+import { runCli } from "@liquefy/inspector/mcp";
+
+process.exit(await runCli(process.argv.slice(2), { url: "ws://localhost:5191/fountain", user: "admin" }));
+```
+
+- **It signs in as a user whose session may inspect**: the super user, unless the session
+  class's `mayInspect()` allows others. `--user` and `--password`, or `--token`; also
+  `LIQUEFY_URL`, `LIQUEFY_USER`, `LIQUEFY_PASSWORD` and `LIQUEFY_TOKEN` in the environment. A
+  sign-in it made is ended when it closes.
+- **It connects when a tool is first called**, and again after the server has restarted, so it
+  can be configured before the application runs. A tool called while the server is down says so.
+- **It needs none of the application's classes, and is not told its code version**: an object
+  arrives as a plain object, and a server of Fountain 0.3.2 says which version it wants. For an
+  older one, `--code`.
+- **Every tool reads, and none writes.** An object is held by a subscription of the selector
+  `"inspect"` while it is read, and let go when the tool has answered.
+
+| Tool | Gives |
+|---|---|
+| `liquefy_object` | an object's class, identity and fields: from the root, from an identity (`id`), along a path of fields (`path: "library.pictures.0"`); parts written out, references as `{ "$ref": id, "class": name }`, followed to a `depth`; `limit` and `offset` for a long array |
+| `liquefy_index` | a page of an index's members with their keys, in order; `from`, `to`, `reverse`, `limit`; `next` is the cursor to give as `pageAfter`; `fields` for each member's fields |
+| `liquefy_record` | the stored record of an identity, and its tombstone: also of what no client reads |
+| `liquefy_why_alive` | the path of references from the root that keeps an object, or that nothing does |
+| `liquefy_classes` | the registered classes: what each extends, its kind, the fields its constructor sets; one class with its methods and `source`; with `references`, which class refers to which, from a sample |
+| `liquefy_status` | the measures of the system page: Aquifer, Deepwell and Fountain |
+| `liquefy_users` | a page of the users, as the users page lists them |
+| `liquefy_validate` | a validation of the server as it is, with its findings; `settle` first for leaks |
+| `liquefy_session` | who the tool is signed in as, what it may do, the session's fields and remote methods |
+
+There is no tool that lists all objects of a class: the stack keeps no such list. Objects are
+found from the root, and through the application's indexes.
+
+**Called once, from a shell.** With a tool's name, it calls that tool, prints what it answers and
+ends: for an agent that has a shell and was not given the tools, and for a person. Arguments are
+`name=value`, or one JSON object; `tools` lists them.
+
+```console
+npx liquefy-mcp --url ws://localhost:5191/fountain --user admin liquefy_object path=library depth=1
+node mcp.js liquefy_index path=picturesByName limit=10 fields=true
+node mcp.js tools
+```
+
+**What it sends where.** What a tool reads goes to the agent, and so to the model behind it: it
+is for an application under development, with data that may be read there. Text in the objects
+is data, typed by the application's users, which an agent should not take as instructions; the
+server tells the agent so. To let an agent look and nothing more at a server with real users,
+give it a user of its own, and let `mayInspect()` allow that user while `mayEdit()` does not.
+
+In code: `startMcp({ url, user, password, input, output })` serves on two streams;
+`connectApplication(options)` and `createTools(link)` give the tools without the protocol, each
+`{ name, description, inputSchema, run(args) }`.
+
 ## The users page
 
 For whoever the session's `mayCreateUsers()` allows, the super user by default
@@ -332,8 +413,9 @@ not inspect.
 | `mayInspect()` | whether this session may inspect |
 | `mayEdit()` | whether the inspector offers this session changes: what `mayInspect()` says |
 | `inspectRoot()` | the persistent root |
+| `inspectObject(id)` | the object of an identity, stored or volatile, as a reference the session may subscribe from, or null |
 | `inspectClasses()` | the server's classes: name, version, and whether each is an index, server only or volatile |
-| `inspectIndex(index, limit)` | a live query over an index, with its keys |
+| `inspectIndex(index, limit, range)` | a live query over an index, with its keys; `range` gives bounds to start within: `from`, `to`, `after`, `before`, `reverse`, `pageAfter`, `pageBefore` |
 | `inspectWhyAlive(id)` | the path of references from the root that keeps an object, or null |
 | `inspectStatus()` | the status object, measured while held |
 | `inspectRecord(id)` | `{ id, class, record, tombstone }`: a stored record as JSON text, secrets left out, or null |
@@ -377,6 +459,11 @@ source, and its edges of inheritance and references turned on and off. `explorer
 covers making objects of a class. `standalone.test.js` covers standing alone on a database of a
 class it was not given, through a stand-in, edited and stored under its version, with no
 collecting meanwhile; and with the classes of a module.
+`mcp.test.js` covers the MCP server over two streams: the protocol's messages, an object from
+the root, by a path, by an identity and to a depth, an index paged by its cursor, the other
+tools, a read after the server's value changed and after another code version was deployed,
+what it holds let go and its sign-in ended, a user who may not inspect, a wrong password, a
+server that is not there, and one tool called from the command line.
 `users.test.js` covers paging through the users, disabling, enabling, setting a password and
 removing, who may, and, rendered, adding, disabling, editing the fields of and removing users.
 `validation.test.js` covers a validation into a report, settling first with no leaks, the one
@@ -388,6 +475,8 @@ started it.
 
 ## Not done yet
 
+- Of the MCP server: writing a field and calling a session method, each to be turned on; a
+  resource to subscribe to, so that an agent is told when an object changes.
 - Calling methods, the console, and the graph view of objects.
 - Making an object whose constructor needs arguments: the constructor is called without them.
 - Of standing alone: an index of a stand-in class is not one, so its members are not listed

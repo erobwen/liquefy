@@ -280,7 +280,12 @@ export class ServerConnection {
       this.close();
     };
     if (message.protocol !== PROTOCOL) return refuse("refused", "protocol");
-    if (fountain.code !== null && message.code !== fountain.code) return refuse("reload", "code");
+    if (fountain.code !== null && message.code !== fountain.code) {
+      // The version it should have is no secret: it is in the page the server gives. A client that
+      // is not a page, such as a tool, takes it from here and connects again (code-versions.md V1).
+      this.send({ type: "reload", reason: "code", code: fountain.code });
+      return this.close();
+    }
     if (message.classes !== classesDigest() && !classesCompatible(message.classes)) return refuse("reload", "classes");
     // A client that knew another database, or this one at a commit it has not reached, would
     // resume with commit numbers and ids that mean other things here: a database restored from

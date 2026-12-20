@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "liquefy": {
+      "command": "node",
+      "args": ["mcp.js"]
+    }
+  }
+}

@@ -110,6 +110,8 @@ The server answers with exactly one of:
   { "type": "reload", "reason": "classes" }
   ```
 
+  With reason `code`, it names the version the client should have, as `code`: `{ "type": "reload", "reason": "code", "code": "2026-12-01" }`. A page gets its new code by reloading; a client that is not a page, such as a tool, states that version and connects again.
+
   With reason `database`, the server's database is not the one the client knew (L3), and the message carries `database`, the identity of the server's.
 
 - **`refused`**: the protocol is another version (reason `protocol`), the token is invalid (`token`; also one past its lifetime while other connections still use the session made from it), the client identity is not one (`client`, section 2), the identity the transport verified has no user, or is not admitted (`identity`, [the WebSocket transport](websocket.md) WS8), the client is over a limit, or the server is shutting down. The server closes the connection.

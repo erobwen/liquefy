@@ -43,6 +43,9 @@ const InspectorValidation = inspectorClasses[VALIDATION];
 /** The most members of an index a page of its list shows. */
 const MAX_LIMIT = 200;
 
+/** The bounds a list of an index may be asked for with: a query's range, but its limit. */
+const RANGE_BOUNDS = ["from", "to", "after", "before", "reverse", "pageAfter", "pageBefore"];
+
 /** Fields of a stored record that the inspector never shows: what a password or a token is checked against. */
 const HIDDEN = { "Fountain.Account": ["password"], "Fountain.Token": ["hash"] };
 const SECRET = /password|secret/i; // in any class
@@ -79,6 +82,24 @@ export function inspectable(Base) {
     }
 
     /**
+     * The object of an identity, stored or volatile, as a reference, or null if there is none:
+     * for a tool that is told of an object by its identity, in a log, a record or a finding, and
+     * has not come to it from the root. Returned, it is one the session may subscribe from; what
+     * it reads of it is still what `canRead` allows its user.
+     */
+    inspectObject(id) {
+      allowed(this);
+      if (typeof(id) !== "string" || id === "") throw new RemoteError("An object is named by its identity.");
+      let object;
+      try {
+        object = this.fountain.objectFor(id);
+      } catch (error) {
+        throw new RemoteError("Object " + id + " could not be read: " + (error && error.message));
+      }
+      return object === undefined ? null : object;
+    }
+
+    /**
      * What the server knows of the classes it has registered, by name: whether each is an index,
      * server only (never read by a client) or volatile (never stored). A client that inspects may
      * not have all of them itself.
@@ -91,13 +112,28 @@ export function inspectable(Base) {
     /**
      * A live query over an index, for the explorer to list its members, `limit` at a time, with
      * their keys. The client subscribes to it with the selector "query", and pages by writing
-     * its cursors (Fountain's queries.md).
+     * its cursors (Fountain's queries.md). With `range`, it starts within bounds: `from`, `to`,
+     * `after` and `before`, each a key or a cursor, `reverse`, and `pageAfter` and `pageBefore`,
+     * cursors: for a tool that asks for one page at a time, and not the first.
      */
-    inspectIndex(index, limit = 50) {
+    inspectIndex(index, limit = 50, range = null) {
       allowed(this);
       if (!(index instanceof Index)) throw new RemoteError("That is not an index.");
       const size = Number.isInteger(limit) ? Math.max(1, Math.min(MAX_LIMIT, limit)) : 50;
-      return this.fountain.query(this, index, { limit: size }, { keys: true, maxLimit: MAX_LIMIT });
+      const bounds = {};
+      if (range !== null && range !== undefined) {
+        if (typeof(range) !== "object" || Array.isArray(range)) throw new RemoteError("A range is an object of bounds.");
+        for (const field of Object.keys(range)) {
+          if (!RANGE_BOUNDS.includes(field)) throw new RemoteError("A range has the bounds " + RANGE_BOUNDS.join(", ") + ": not \"" + field + "\".");
+          bounds[field] = range[field];
+        }
+      }
+      try {
+        return this.fountain.query(this, index, { ...bounds, limit: size }, { keys: true, maxLimit: MAX_LIMIT });
+      } catch (error) {
+        if (Object.keys(bounds).length > 0 && /range cannot have/.test(String(error && error.message))) throw new RemoteError(error.message);
+        throw error;
+      }
     }
 
     /**

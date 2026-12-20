@@ -1,10 +1,12 @@
 {
   "name": "@liquefy/inspector",
-  "version": "0.3.1",
-  "description": "The inspector of a Liquefy stack: browse and edit the shared objects of an application, see its classes and what refers to what, its users and the state of its layers, and validate it; mounted in the application's server, or standing alone on its database.",
+  "version": "0.4.0",
+  "description": "The inspector of a Liquefy stack: browse and edit the shared objects of an application, see its classes and what refers to what, its users and the state of its layers, and validate it; mounted in the application's server, or standing alone on its database; and, as an MCP server, read by a coding agent.",
   "keywords": [
     "inspector",
     "debugging",
+    "mcp",
+    "model context protocol",
     "object database",
     "fountain",
     "cascade",
@@ -17,7 +19,8 @@
   "exports": {
     ".": "./src/index.js",
     "./server": "./src/server.js",
-    "./standalone": "./standalone/server.js"
+    "./standalone": "./standalone/server.js",
+    "./mcp": "./mcp/server.js"
   },
   "files": [
     "src",
@@ -25,6 +28,7 @@
     "standalone/*.js",
     "standalone/index.html",
     "standalone/dist",
+    "mcp",
     "bin",
     "README.md"
   ],
@@ -59,6 +63,7 @@
     "vite": "^5.3.1"
   },
   "bin": {
-    "liquefy-inspector": "bin/liquefy-inspector.js"
+    "liquefy-inspector": "bin/liquefy-inspector.js",
+    "liquefy-mcp": "bin/liquefy-mcp.js"
   }
 }

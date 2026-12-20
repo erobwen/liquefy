@@ -41,6 +41,12 @@ conversion take at least that many milliseconds (300 by default), `CONCURRENCY` 
 at once (4), and `VERIFY_DELAY` and `THUMBNAIL_DELAY` make the verifier and the thumbnailer wait
 between batches, to watch them work.
 
+Sign in as `admin` for the inspector, in the Inspect tab: the library's raw objects, classes,
+users and a validation ([@liquefy/inspector](../inspector/README.md)). A coding agent has the
+same, to read: `.mcp.json` gives one started in this directory the inspector's tools, through
+[mcp.js](mcp.js), while the server runs. From a shell, `node mcp.js tools` lists them, and
+`node mcp.js liquefy_object path=library depth=1` calls one.
+
 ## How it is made
 
 - `shared/classes.js` - the model, the same on both sides: a library, pictures and conversions

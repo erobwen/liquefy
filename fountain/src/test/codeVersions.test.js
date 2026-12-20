@@ -109,6 +109,7 @@ describe("code versions", function () {
     world.fountain.setCode("2");
     pump([before.channel]);
     assert.deepEqual(reloads, ["code"]);
+    assert.equal(before.store.closedWith.code, "2", "it is told which version the server wants");
     assert.equal(before.channel.connection.phase, "closed");
     assert.equal(world.fountain.connections.size, 0, "its subscriptions ended with it");
 
@@ -118,7 +119,7 @@ describe("code versions", function () {
     const late = clientStore({ code: "1" });
     const channel = link(world, late);
     pump([channel]);
-    assert.deepEqual(late.closedWith, { type: "reload", reason: "code" });
+    assert.deepEqual(late.closedWith, { type: "reload", reason: "code", code: "2" });
   });
 
   it("recovers subscriptions, unconfirmed writes and the application's state across a reload (V3, V4)", async function () {

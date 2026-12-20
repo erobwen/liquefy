@@ -155,6 +155,16 @@ node tools/simulate.js --seeds 1-500            # a sweep
 node tools/simulate.js --seeds 282 --kind memory   # one run again
 ```
 
+## New in 0.3.2
+
+Nothing an application has must change.
+
+- A client told to reload because its code is another version is told which version the server
+  wants: `{ "type": "reload", "reason": "code", "code": "7" }`, at `hello` and from `setCode`
+  ([code versions](documents/code-versions.md), V1). A page reloads as before. A client that is
+  not a page, such as the inspector's MCP server, states that version and connects again, so it
+  keeps up with a server under development without being told the version.
+
 ## New in 0.3.1
 
 Nothing an application has must change.

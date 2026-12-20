@@ -14,6 +14,7 @@
  *   liquefy-mcp --url ... --user admin liquefy_object path=library depth=1           # once
  *   liquefy-mcp --url ... --user admin liquefy_index '{"path":"tags","limit":10}'    # once, as JSON
  *   liquefy-mcp --url ... tools                                                      # what there is
+ *   liquefy-mcp --url ... --user admin --write                                       # serve, with the tools that write
  */
 
 import { parseArgs } from "node:util";
@@ -23,8 +24,9 @@ import { createTools } from "./tools.js";
 import { layOut } from "./protocol.js";
 
 export const USAGE = [
-  "liquefy-mcp --url <ws://host:port/fountain> --user <name> [--password <password>] [--token <token>] [--code <version>] [--timeout 10000] [<tool> [name=value]... | <tool> '<json>' | tools]",
+  "liquefy-mcp --url <ws://host:port/fountain> --user <name> [--password <password>] [--token <token>] [--code <version>] [--timeout 10000] [--write] [<tool> [name=value]... | <tool> '<json>' | tools]",
   "Also from the environment: LIQUEFY_URL, LIQUEFY_USER, LIQUEFY_PASSWORD, LIQUEFY_TOKEN.",
+  "--write adds the tools that change the application: liquefy_write (a field) and liquefy_call (a session method). Without it, every tool reads.",
   "Without a tool it serves the Model Context Protocol on its standard input and output; with one, it calls it once and prints the answer.",
 ].join("\n");
 
@@ -63,6 +65,7 @@ export async function runCli(argv, defaults = {}, { env = process.env, out = pro
       token: { type: "string" },
       code: { type: "string" },
       timeout: { type: "string" },
+      write: { type: "boolean" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -73,6 +76,7 @@ export async function runCli(argv, defaults = {}, { env = process.env, out = pro
     token: values.token || env.LIQUEFY_TOKEN || defaults.token || null,
     code: values.code || defaults.code || null,
     timeout: Number(values.timeout) || defaults.timeout || 10000,
+    write: values.write === true || defaults.write === true,
   };
   if (values.help || options.url === null) {
     err.write(USAGE + "\n");
@@ -89,10 +93,11 @@ export async function runCli(argv, defaults = {}, { env = process.env, out = pro
   // One tool, once.
   const [name, ...words] = positionals;
   const link = connectApplication(options);
-  const tools = createTools(link, { timeout: options.timeout });
+  const tools = createTools(link, { timeout: options.timeout, write: options.write });
   try {
     if (name === "tools") {
       for (const tool of tools) out.write(tool.name + " " + Object.keys(tool.inputSchema.properties).map((key) => "[" + key + "=]").join(" ") + "\n  " + tool.description + "\n");
+      if (!options.write) out.write("With --write there are also liquefy_write and liquefy_call, which change the application.\n");
       return 0;
     }
     const tool = tools.find((each) => each.name === name || each.name === "liquefy_" + name);

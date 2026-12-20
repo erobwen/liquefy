@@ -270,6 +270,137 @@ describe("the inspector as an MCP server", function () {
     assert.equal([...server.fountain.superUser.account.tokens].length, 0);
   });
 
+  it("offers the tools that write only when asked to", async function () {
+    const reader = connect();
+    assert.ok(!(await reader.request("tools/list")).result.tools.some((tool) => /write|call/.test(tool.name)));
+    assert.equal((await reader.request("tools/call", { name: "liquefy_write", arguments: { path: "board", field: "title", value: "No" } })).error.code, -32602);
+    assert.match((await reader.request("initialize", {})).result.instructions, /They change nothing/);
+    assert.equal((await reader.call("liquefy_session")).writeTools, false);
+    assert.equal(server.well.root.board.title, "Ours");
+
+    const writer = connect({ write: true });
+    const { tools } = (await writer.request("tools/list")).result;
+    assert.deepEqual(tools.slice(-2).map((tool) => [tool.name, tool.annotations.readOnlyHint]), [["liquefy_write", false], ["liquefy_call", false]]);
+    assert.equal(tools.filter((tool) => !tool.annotations.readOnlyHint).length, 2);
+    const instructions = (await writer.request("initialize", {})).result.instructions;
+    assert.match(instructions, /liquefy_write writes a field/);
+    assert.doesNotMatch(instructions, /They change nothing/);
+    assert.equal((await writer.call("liquefy_session")).writeTools, true);
+  });
+
+  it("writes a field, a part and an array, and says what the server refused", async function () {
+    const claude = connect({ write: true });
+    const board = server.well.root.board;
+    const boardId = model.identityOf(board);
+    const ids = board.cards.map((card) => model.identityOf(card));
+
+    // A field of an object, by a path: applied on the server when the tool has answered.
+    const title = await claude.call("liquefy_write", { path: "board", field: "title", value: "Theirs" });
+    assert.deepEqual(title, { at: "root.board", id: boardId, class: "InspectedBoard", field: "title", was: "Ours", written: true, now: "Theirs" });
+    assert.equal(board.title, "Theirs");
+    // The same again writes nothing.
+    assert.equal((await claude.call("liquefy_write", { id: boardId, field: "title", value: "Theirs" })).written, false);
+
+    // A field of a part, a new field, a date, a frozen plain value and a new part.
+    await claude.call("liquefy_write", { path: "board.settings", field: "colour", value: "blue" });
+    assert.equal(board.settings.colour, "blue");
+    await claude.call("liquefy_write", { path: "board", field: "due", value: { $date: "2027-01-02T03:04:05Z" } });
+    assert.equal(board.due.toISOString(), "2027-01-02T03:04:05.000Z");
+    await claude.call("liquefy_write", { path: "board", field: "size", value: { width: 3, rows: [1, 2] } });
+    assert.deepEqual(board.size, { width: 3, rows: [1, 2] });
+    assert.ok(Object.isFrozen(board.size) && !model.isSynchronized(board.size));
+    const part = await claude.call("liquefy_write", { path: "board", field: "labels", value: { $part: ["red"] } });
+    assert.deepEqual(part.now, ["red"]);
+    assert.ok(model.isSynchronized(board.labels));
+    assert.equal((await claude.call("liquefy_write", { path: "board.labels", value: "green" })).length, 2); // at the end
+    await claude.call("liquefy_write", { path: "board.labels", field: 0, value: "first", insert: true });
+    await claude.call("liquefy_write", { path: "board.labels", field: 1, value: "crimson" });
+    assert.deepEqual([...board.labels], ["first", "crimson", "green"]);
+
+    // An element taken out, which deletes nothing; and a reference put in, by its identity.
+    const removed = await claude.call("liquefy_write", { path: "board.cards", field: 0, remove: true });
+    assert.deepEqual(removed.was, { $ref: ids[0], class: "InspectedCard" });
+    assert.equal(removed.removed, true);
+    assert.match(removed.note, /liquefy_why_alive/);
+    assert.deepEqual(board.cards.map((card) => model.identityOf(card)), [ids[1], ids[2]]);
+    await claude.call("liquefy_write", { path: "board", field: "first", value: { $ref: ids[2] } });
+    assert.equal(board.first, board.cards[1]);
+    await claude.call("liquefy_write", { path: "board", field: "first", remove: true });
+    assert.equal("first" in board, false);
+    await claude.call("liquefy_write", { path: "board", field: "due", value: null });
+    assert.equal(board.due, null);
+
+    // What cannot be: said before anything is sent.
+    await assert.rejects(() => claude.call("liquefy_write", { path: "board", field: "title" }), /either a `value` to set, or `remove`/);
+    await assert.rejects(() => claude.call("liquefy_write", { path: "board", field: "title", value: "x", remove: true }), /either a/);
+    await assert.rejects(() => claude.call("liquefy_write", { path: "board", value: "x" }), /name of the field/);
+    await assert.rejects(() => claude.call("liquefy_write", { path: "board", field: "nothing", remove: true }), /has no "nothing"/);
+    await assert.rejects(() => claude.call("liquefy_write", { path: "board.title", field: "x", value: 1 }), /not an object or an array/);
+    await assert.rejects(() => claude.call("liquefy_write", { path: "board.cards", field: 9, value: 1 }), /array of 2/);
+    await assert.rejects(() => claude.call("liquefy_write", { path: "board", field: "first", value: { $ref: "no-such-id" } }), /no object no-such-id to refer to/);
+    await assert.rejects(() => claude.call("liquefy_write", { path: "board", field: "due", value: { $date: "then" } }), /not a date/);
+
+    // What the server refuses: the reason, and nothing changed, here or there.
+    const statusId = (await claude.call("liquefy_call", { method: "inspectStatus" })).returned.$ref;
+    await assert.rejects(() => claude.call("liquefy_write", { path: "board", field: "status", value: { $ref: statusId } }), /server refused the write \(value/);
+    assert.equal("status" in board, false);
+    assert.equal("status" in (await claude.call("liquefy_object", { path: "board" })).fields, false);
+    assert.equal(board.title, "Theirs");
+
+    await until(() => subscriptions() === 0, "the subscriptions to be let go");
+    assert.deepEqual(claude.logged, []);
+  });
+
+  it("calls a session method, with references and values, and gives what it returned or why it failed", async function () {
+    const claude = connect({ write: true });
+    const made = await claude.call("liquefy_call", { method: "createUser", arguments: [{ name: "dan", password: PASSWORD }] });
+    assert.equal(made.method, "createUser");
+    assert.equal(made.returned.class, "Fountain.User");
+    assert.ok((await claude.call("liquefy_users")).users.some((user) => user.signInName === "dan"));
+    // What it returned is an object the tools read.
+    assert.equal((await claude.call("liquefy_object", { id: made.returned.$ref })).class, "Fountain.User");
+    // A reference as an argument; and a value returned.
+    const index = await claude.call("liquefy_call", { method: "inspectIndex", arguments: [{ $ref: model.identityOf(server.well.root.cardsByText) }, 2] });
+    assert.equal(typeof(index.returned.$ref), "string");
+    assert.deepEqual(await claude.call("liquefy_call", { method: "mayInspect" }), { method: "mayInspect", returned: true });
+
+    // The method's own refusal, a method that is not there, and the tools' own sign-in.
+    await assert.rejects(() => claude.call("liquefy_call", { method: "inspectObject", arguments: [7] }), /inspectObject\(\) failed: .*identity/);
+    await assert.rejects(() => claude.call("liquefy_call", { method: "nothing" }), /no remote method "nothing"\. Its methods: .*inspectRoot/);
+    await assert.rejects(() => claude.call("liquefy_call", { method: "signOut" }), /own sign-in/);
+    await assert.rejects(() => claude.call("liquefy_call", { method: "mayInspect", arguments: "no" }), /is an array/);
+    assert.equal((await claude.call("liquefy_session")).user.name, "admin");
+    await until(() => subscriptions() === 0, "the subscriptions to be let go");
+  });
+
+  it("writes nothing for a session that may look and not edit", async function () {
+    const ann = connect({ user: "ann", write: true });
+    assert.equal((await ann.call("liquefy_object", { path: "board" })).fields.title, "Ours");
+    await assert.rejects(() => ann.call("liquefy_write", { path: "board", field: "title", value: "Hers" }), /may look and not change/);
+    await assert.rejects(() => ann.call("liquefy_call", { method: "mayInspect" }), /may look and not change/);
+    assert.equal(server.well.root.board.title, "Ours");
+  });
+
+  it("writes from the command line only with --write", async function () {
+    const run = async (...argv) => {
+      const out = [];
+      const err = [];
+      const code = await runCli(["--url", "ws://127.0.0.1:" + server.port + "/fountain", ...argv], { user: "admin", password: PASSWORD },
+        { env: {}, out: { write: (text) => out.push(text) }, err: { write: (text) => err.push(text) } });
+      return { code, out: out.join(""), err: err.join("") };
+    };
+    const without = await run("liquefy_write", "path=board", "field=title", "value=No");
+    assert.equal(without.code, 1);
+    assert.match(without.err, /No tool "liquefy_write"/);
+    assert.match((await run("tools")).out, /With --write there are also liquefy_write and liquefy_call/);
+    assert.equal(server.well.root.board.title, "Ours");
+    const written = await run("--write", "write", "path=board", "field=title", "value=Yes");
+    assert.equal(written.code, 0, written.err);
+    assert.equal(JSON.parse(written.out).now, "Yes");
+    assert.equal(server.well.root.board.title, "Yes");
+    assert.match((await run("--write", "tools")).out, /liquefy_call \[method=\] \[arguments=\]/);
+  });
+
   it("says that the server is not there", async function () {
     const claude = connect({ url: "ws://127.0.0.1:1/fountain", timeout: 300 });
     await assert.rejects(() => claude.call("liquefy_object"), /is the application's server running/);

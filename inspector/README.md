@@ -7,7 +7,8 @@ of a class. 0.1.0 is its first release; 0.2.0 draws the classes on a canvas that
 moved, and can be looked at without editing (`mayEdit`); 0.3.0 is light on dark water, with
 Liquefy's logotypes, and has a window of its own that takes the whole screen (`inspectorModal`);
 0.3.1 has the drop's new shine; 0.4.0 is also an MCP server, for a coding agent to read the
-application it is building.*
+application it is building; 0.5.0 lets it write a field and call a session method too, when
+started with `--write`.*
 
 The inspector of a Liquefy stack: browse and edit the shared objects of a running application,
 from the persistent root, in the application's own page. It is an ordinary Fountain client. It
@@ -305,8 +306,9 @@ process.exit(await runCli(process.argv.slice(2), { url: "ws://localhost:5191/fou
 - **It needs none of the application's classes, and is not told its code version**: an object
   arrives as a plain object, and a server of Fountain 0.3.2 says which version it wants. For an
   older one, `--code`.
-- **Every tool reads, and none writes.** An object is held by a subscription of the selector
-  `"inspect"` while it is read, and let go when the tool has answered.
+- **Every tool reads, and none writes, unless it is started with `--write`** (below). An object
+  is held by a subscription of the selector `"inspect"` while it is read, and let go when the
+  tool has answered.
 
 | Tool | Gives |
 |---|---|
@@ -323,6 +325,26 @@ process.exit(await runCli(process.argv.slice(2), { url: "ws://localhost:5191/fou
 There is no tool that lists all objects of a class: the stack keeps no such list. Objects are
 found from the root, and through the application's indexes.
 
+**The tools that write: `--write`.** Started with `--write` (`"args": ["mcp.js", "--write"]`
+in `.mcp.json`; `write: true` to `startMcp`, `createTools` and `runCli`'s defaults), it
+offers two more, and tells the agent that they change the application for all its users:
+
+| Tool | Does |
+|---|---|
+| `liquefy_write` | writes one field of an object, or one element of an array, given by `id` or `path` and `field`: `value` sets it, `remove` takes it out, `insert` puts an element in before a place, and no `field` adds to an array's end. A value is JSON: `{ "$ref": id }` a reference, `{ "$date": text }` a date, `{ "$part": … }` a new object or array without a class, any other object or array a frozen plain value. It answers when the server has applied the write, with what was there and what is, or with the server's reason for refusing it |
+| `liquefy_call` | calls a remote method of the session, with `arguments` as JSON, and gives what it returned: how an agent makes an object of a class, through the method of the application that makes it |
+
+- **A write is a plain write of a client's**, as in the inspector's page: `canWrite` allows or
+  refuses it, and every client that holds the object sees it. A call is the user's own call.
+- **Only for a session that may edit**: when `mayEdit()` says no, both say so and do nothing.
+- **Nothing is deleted.** `remove` takes a reference out, and the collector reclaims what nothing
+  else keeps.
+- **Never tried twice.** A tool that reads asks again when the connection was lost meanwhile; one
+  that writes says that it was lost, and that the object should be read to see what was done.
+- `liquefy_write` makes no object of a class, since the tools have none of the application's
+  classes; `signIn`, `signInWith` and `signOut` are not called through `liquefy_call`.
+- Without the flag the two are not listed and cannot be called: the default is to look.
+
 **Called once, from a shell.** With a tool's name, it calls that tool, prints what it answers and
 ends: for an agent that has a shell and was not given the tools, and for a person. Arguments are
 `name=value`, or one JSON object; `tools` lists them.
@@ -331,16 +353,20 @@ ends: for an agent that has a shell and was not given the tools, and for a perso
 npx liquefy-mcp --url ws://localhost:5191/fountain --user admin liquefy_object path=library depth=1
 node mcp.js liquefy_index path=picturesByName limit=10 fields=true
 node mcp.js tools
+node mcp.js --write liquefy_write path=library field=name value="Ours"
+node mcp.js --write liquefy_call '{"method":"tag","arguments":["sea",{"$ref":"a picture's identity"}]}'
 ```
 
 **What it sends where.** What a tool reads goes to the agent, and so to the model behind it: it
 is for an application under development, with data that may be read there. Text in the objects
 is data, typed by the application's users, which an agent should not take as instructions; the
 server tells the agent so. To let an agent look and nothing more at a server with real users,
-give it a user of its own, and let `mayInspect()` allow that user while `mayEdit()` does not.
+start it without `--write`, give it a user of its own, and let `mayInspect()` allow that user
+while `mayEdit()` does not. With `--write`, what the agent writes and calls is done as that
+user, at once and for everyone: it is for a database that may be changed, and started over.
 
-In code: `startMcp({ url, user, password, input, output })` serves on two streams;
-`connectApplication(options)` and `createTools(link)` give the tools without the protocol, each
+In code: `startMcp({ url, user, password, write, input, output })` serves on two streams;
+`connectApplication(options)` and `createTools(link, { write })` give the tools without the protocol, each
 `{ name, description, inputSchema, run(args) }`.
 
 ## The users page
@@ -463,7 +489,10 @@ collecting meanwhile; and with the classes of a module.
 the root, by a path, by an identity and to a depth, an index paged by its cursor, the other
 tools, a read after the server's value changed and after another code version was deployed,
 what it holds let go and its sign-in ended, a user who may not inspect, a wrong password, a
-server that is not there, and one tool called from the command line.
+server that is not there, and one tool called from the command line; and, of the tools that
+write, that they are there only when asked for, a field, a part and an array written and found
+on the server, a refusal of the server's with nothing changed, a session method called with a
+reference, and a session that may not edit.
 `users.test.js` covers paging through the users, disabling, enabling, setting a password and
 removing, who may, and, rendered, adding, disabling, editing the fields of and removing users.
 `validation.test.js` covers a validation into a report, settling first with no leaks, the one
@@ -475,8 +504,9 @@ started it.
 
 ## Not done yet
 
-- Of the MCP server: writing a field and calling a session method, each to be turned on; a
-  resource to subscribe to, so that an agent is told when an object changes.
+- Of the MCP server: a resource to subscribe to, so that an agent is told when an object
+  changes; several writes in one transaction; making an object of a class without a session
+  method of the application's.
 - Calling methods, the console, and the graph view of objects.
 - Making an object whose constructor needs arguments: the constructor is called without them.
 - Of standing alone: an index of a stand-in class is not one, so its members are not listed

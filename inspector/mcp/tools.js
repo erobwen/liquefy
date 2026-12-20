@@ -1,7 +1,9 @@
 /**
  * The tools the MCP server offers an agent, over a connection to an application
- * (connection.js). Each reads, and none writes: an object is held by a subscription of the
- * inspector's selector while it is read, and let go when the tool has answered.
+ * (connection.js). An object is held by a subscription of the inspector's selector while it is
+ * read, and let go when the tool has answered. Each reads, and none writes, unless the tools are
+ * made with `write`: then there are two more, which write a field and call a session method,
+ * as the signed-in user, checked by the server as any client's.
  *
  *   const tools = createTools(link);
  *   const text = await tools.find((tool) => tool.name === "liquefy_object").run({ path: "board.cards.0" });
@@ -185,7 +187,58 @@ function identity(id, name = "id") {
   return id;
 }
 
-export function createTools(link, { timeout = 10000 } = {}) {
+/** What the server's reasons for refusing a transaction mean (protocol section 7.4). */
+const REFUSALS = {
+  authorization: "the object's canWrite, or the new object's canCreate, does not allow this user",
+  value: "the value is not one a field may hold, or a stored object would refer to a volatile one",
+  missing: "an object written, or referred to, is gone or is not one this session holds",
+  locked: "another connection has the object locked",
+  limit: "the transaction is over a limit of the server's",
+};
+
+/**
+ * A value given to a tool as JSON, as a value to write or to call with: a primitive as it is;
+ * {"$ref": id} the object of that identity; {"$date": text} a date; {"$part": {...}} or
+ * {"$part": [...]} a new object or array without a class, which can be changed afterwards; any
+ * other object or array a frozen plain value, which is replaced whole.
+ */
+async function valueOf(given, store, session) {
+  if (given === null || typeof(given) !== "object") return given;
+  const keys = Object.keys(given);
+  if (!Array.isArray(given) && keys.length === 1 && keys[0] === "$ref") {
+    const object = await session.inspectObject(identity(given.$ref, "$ref"));
+    if (object === null || object === undefined) throw new ToolError("There is no object " + given.$ref + " to refer to: it was reclaimed, or never was.");
+    return object;
+  }
+  if (!Array.isArray(given) && keys.length === 1 && keys[0] === "$date") {
+    const date = new Date(given.$date);
+    if (isNaN(date.getTime())) throw new ToolError("\"" + given.$date + "\" is not a date: write it as 2026-12-20T10:00:00Z.");
+    return date;
+  }
+  if (!Array.isArray(given) && keys.length === 1 && keys[0] === "$part") {
+    const inner = given.$part;
+    if (inner === null || typeof(inner) !== "object") throw new ToolError("A $part is an object or an array.");
+    const made = Array.isArray(inner) ? [] : {};
+    for (const key of Object.keys(inner)) made[key] = await valueOf(inner[key], store, session);
+    return made;
+  }
+  // A plain value, frozen when it is written (settled).
+  const plain = Array.isArray(given) ? [] : {};
+  for (const key of keys) plain[key] = await valueOf(given[key], store, session);
+  return plain;
+}
+
+/** Makes of what valueOf gave what a field holds: a $part synchronized, and all else plain frozen. */
+function settled(value, given, store) {
+  if (given === null || typeof(given) !== "object" || value instanceof Date || store.model.isSynchronized(value)) return value;
+  if (!Array.isArray(given) && Object.keys(given).length === 1 && given.$part !== undefined) {
+    for (const key of Object.keys(value)) value[key] = settled(value[key], given.$part[key], store);
+    return store.synchronized(value);
+  }
+  return deepFreeze(value);
+}
+
+export function createTools(link, { timeout = 10000, write = false } = {}) {
   /** Runs a tool's reading on the store, and lets go of what it held. */
   async function reading(action) {
     for (let attempt = 1; ; attempt++) {
@@ -203,6 +256,58 @@ export function createTools(link, { timeout = 10000 } = {}) {
         read.release();
       }
     }
+  }
+
+  /**
+   * Runs a tool that writes: once, and never again by itself, since what was sent may have been
+   * applied. Only for a session that the inspector lets edit (`mayEdit`).
+   */
+  async function writing(action) {
+    const store = await link.ready();
+    const session = store.session;
+    if (typeof(session.mayEdit) !== "function" || (await session.mayEdit()) !== true) {
+      throw new ToolError("This session may look and not change: its mayEdit() says no. Sign the tools in as a user who may edit.");
+    }
+    const read = new Reading(store, timeout);
+    try {
+      return await action(read, store, session);
+    } catch (error) {
+      if (error instanceof ToolError) throw error;
+      if (store.closedWith !== null || !store.open || link.state !== "open") {
+        throw new ToolError("The connection to the server was lost meanwhile. It was not tried again: read the object to see whether the change was made.");
+      }
+      throw error;
+    } finally {
+      read.release();
+    }
+  }
+
+  /**
+   * Makes writes in one transaction, and waits for the server's answer to it. Gives whether
+   * anything was written; a refusal is thrown, with the server's reason.
+   */
+  async function transact(store, action) {
+    const before = new Set(store.pending);
+    const refusals = store.refusals.length;
+    try {
+      store.world.transaction(action);
+    } catch (error) {
+      throw new ToolError("The write could not be made: " + ((error && error.message) || error));
+    }
+    const sent = store.pending.filter((entry) => !before.has(entry));
+    if (sent.length === 0) return false;
+    const end = Date.now() + timeout;
+    while (sent.some((entry) => store.pending.includes(entry))) {
+      if (store.closedWith !== null || !store.open) throw new ToolError("The connection to the server was lost before it answered the write. Read the object to see whether it was made.");
+      if (Date.now() > end) throw new ToolError("The server has not answered the write after " + timeout + " ms. It may still be made: read the object to see.");
+      await sleep(5);
+    }
+    const refused = store.refusals.slice(refusals).find((refusal) => sent.some((entry) => entry.message.tx === refusal.tx));
+    if (refused !== undefined) {
+      const at = refused.at && typeof(refused.at.id) === "string" ? " at " + refused.at.id + (typeof(refused.at.field) === "string" ? "." + refused.at.field : "") : "";
+      throw new ToolError("The server refused the write (" + refused.reason + at + ")" + (REFUSALS[refused.reason] ? ": " + REFUSALS[refused.reason] : "") + ". Nothing was changed.");
+    }
+    return true;
   }
 
   /**
@@ -458,6 +563,7 @@ export function createTools(link, { timeout = 10000 } = {}) {
           mayInspect: await asked("mayInspect"),
           mayEdit: await asked("mayEdit"),
           mayValidate: await asked("mayValidate"),
+          writeTools: write,
           mayManageUsers: await asked("mayManageUsers"),
           session: { id: read.idOf(session), fields },
           methods: store.methods ? [...store.methods] : methods,
@@ -465,5 +571,116 @@ export function createTools(link, { timeout = 10000 } = {}) {
       }),
     },
   ];
+  if (write) tools.push(...writeTools());
   return tools;
+
+  function writeTools() {
+    const value = { description: "The value, as JSON: a string, a number, true, false or null; {\"$ref\": id} for a reference to an object; {\"$date\": \"2026-12-20T10:00:00Z\"} for a date; {\"$part\": {...}} or {\"$part\": [...]} for a new object or array without a class, whose fields and elements can be written afterwards; any other object or array is a frozen plain value, replaced whole." };
+    return [
+      {
+        name: "liquefy_write",
+        writes: true,
+        description: "Writes one field of a live object, or one element of an array, as the signed-in user: a plain write of a client's, which the server checks (canWrite) and every client that holds the object sees. Give the object or the array by `id` or `path`, as for liquefy_object, and the `field`. With `value` it is set; with `remove` it is taken out, which deletes nothing: what was referred to is reclaimed by the collector when nothing else keeps it (liquefy_why_alive). It cannot make an object of a class: call a session method of the application's for that (liquefy_call). Answers when the server has applied the write, or says why it refused it.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            ...where,
+            field: { description: "The field's name, or, in an array, the place of the element. Left out for an array: at its end." },
+            value,
+            remove: { type: "boolean", description: "Take the field or the element out, instead of setting it." },
+            insert: { type: "boolean", description: "In an array: put the value in before the element at the place, instead of in its stead." },
+          },
+        },
+        run: (args) => writing(async (read, store, session) => {
+          const { at: holder, trail } = await locate(read, session, args);
+          if (!read.isShared(holder) || holder instanceof Map || holder instanceof Set) throw new ToolError(trail + " is not an object or an array that can be written to: give the object that has the field, and the field as `field`.");
+          const removing = args.remove === true;
+          if (removing === (args.value !== undefined)) throw new ToolError("Give either a `value` to set, or `remove`: true.");
+          const isArray = Array.isArray(holder);
+          let field = args.field;
+          let inserting = false;
+          if (isArray) {
+            if (field === undefined || field === null) {
+              if (removing) throw new ToolError("Give the place of the element to remove as `field`.");
+              field = holder.length;
+            }
+            if (typeof(field) === "string" && /^\d+$/.test(field)) field = Number(field);
+            if (!Number.isInteger(field) || field < 0 || field > holder.length) throw new ToolError(trail + " is an array of " + holder.length + ": `field` is a place in it, from 0.");
+            inserting = args.insert === true || field === holder.length;
+            if (removing && field === holder.length) throw new ToolError(trail + " is an array of " + holder.length + ": it has no element " + field + ".");
+          } else {
+            if (typeof(field) === "number") field = String(field);
+            if (typeof(field) !== "string" || field === "") throw new ToolError("Give the name of the field as `field`.");
+            if (field.startsWith("$")) throw new ToolError("A field's name does not begin with $.");
+            if (removing && !Object.prototype.hasOwnProperty.call(holder, field)) throw new ToolError(trail + " has no \"" + field + "\": it is the fields " + Object.keys(holder).slice(0, 80).join(", ") + ".");
+          }
+          const was = holder[field];
+          const result = { at: trail, id: read.idOf(holder), class: store.classNameOf(holder), field, was: was === undefined ? undefined : await show(read, was) };
+          let next;
+          if (!removing) next = await valueOf(args.value, store, session);
+          const changed = await transact(store, () => {
+            if (!removing) next = settled(next, args.value, store);
+            if (isArray) {
+              if (removing) holder.splice(field, 1);
+              else holder.splice(field, inserting ? 0 : 1, next);
+            } else if (removing) delete holder[field];
+            else holder[field] = next;
+          });
+          if (!changed) return { ...result, written: false, note: "Nothing was written: it is that already." };
+          result.written = true;
+          if (removing) {
+            result.removed = true;
+            if (read.isShared(was) && !read.isPart(was)) result.note = "Nothing was deleted: liquefy_why_alive says whether something else still keeps " + read.idOf(was) + ".";
+          } else {
+            result.now = await show(read, holder[field]);
+          }
+          if (isArray) result.length = holder.length;
+          return result;
+        }),
+      },
+      {
+        name: "liquefy_call",
+        writes: true,
+        description: "Calls a remote method of the session, as the signed-in user: what the application's own page calls to do anything that needs the server, such as making an object. liquefy_session lists the methods, and liquefy_classes with the session class's name and `source` shows what they take. Gives what the method returned; an object it returned is a reference, which liquefy_object reads. What the method changes is changed for every client.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            method: { type: "string", description: "The method's name." },
+            arguments: { type: "array", description: "Its arguments, in order, each as JSON: {\"$ref\": id} for an object, {\"$date\": text} for a date; any other object or array is a frozen plain value." },
+          },
+          required: ["method"],
+        },
+        run: (args) => writing(async (read, store, session) => {
+          const name = args.method;
+          const methods = store.methods ? [...store.methods] : [];
+          if (typeof(name) !== "string" || !methods.includes(name) || typeof(session[name]) !== "function") {
+            throw new ToolError("The session has no remote method \"" + String(name) + "\". Its methods: " + methods.join(", ") + ".");
+          }
+          if (name === "signIn" || name === "signInWith" || name === "signOut") throw new ToolError("The tools' own sign-in is not changed through them: start them as the other user.");
+          const given = args.arguments === undefined || args.arguments === null ? [] : args.arguments;
+          if (!Array.isArray(given)) throw new ToolError("`arguments` is an array: the method's arguments in order.");
+          const values = [];
+          for (const each of given) {
+            if (each !== null && typeof(each) === "object" && !Array.isArray(each) && Object.keys(each).length === 1 && each.$part !== undefined) throw new ToolError("An argument is a value or a reference: not a $part.");
+            values.push(settled(await valueOf(each, store, session), each, store));
+          }
+          let late;
+          const overdue = new Promise((resolve, reject) => {
+            late = setTimeout(() => reject(new ToolError("The server has not answered " + name + "() after " + timeout + " ms. It may still be done: read the objects to see.")), timeout);
+          });
+          let returned;
+          try {
+            returned = await Promise.race([session[name](...values), overdue]);
+          } catch (error) {
+            if (error instanceof ToolError) throw error;
+            if (store.closedWith !== null || !store.open) throw error; // said by writing()
+            throw new ToolError(name + "() failed: " + ((error && error.message) || error));
+          } finally {
+            clearTimeout(late);
+          }
+          return { method: name, returned: returned === undefined ? null : await show(read, returned, { depth: 1 }) };
+        }),
+      },
+    ];
+  }
 }

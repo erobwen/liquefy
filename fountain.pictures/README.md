@@ -45,7 +45,9 @@ Sign in as `admin` for the inspector, in the Inspect tab: the library's raw obje
 users and a validation ([@liquefy/inspector](../inspector/README.md)). A coding agent has the
 same, to read: `.mcp.json` gives one started in this directory the inspector's tools, through
 [mcp.js](mcp.js), while the server runs. From a shell, `node mcp.js tools` lists them, and
-`node mcp.js liquefy_object path=library depth=1` calls one.
+`node mcp.js liquefy_object path=library depth=1` calls one. They read, and change nothing; with
+`--write` (`"args": ["mcp.js", "--write"]` in `.mcp.json`) there are two more, which write a
+field and call a session method as `admin`.
 
 ## How it is made
 

@@ -102,6 +102,19 @@ describe("Scenarios", () => {
     assert.ok(allChanges(timeline).some((c) => /flag .* added/.test(c)));
   });
 
+  it("flags: marked as references go, scrubbed, and swept", () => {
+    const { timeline } = recordScenario("flags");
+    const changes = allChanges(timeline);
+    assert.ok(changes.some((c) => /flag .* marked unverified/.test(c)), "the barrier marks flags");
+    assert.ok(changes.some((c) => /flag .* verified$/.test(c)), "the scrub keeps the one a quote is left under");
+    const scrubs = timeline.frames.filter((f) => f.kind === "structure").map((f) => f.outcome);
+    assert.ok(scrubs.includes("flag removed"), scrubs.join());
+    const sweeps = timeline.frames.filter((f) => f.kind === "sweep").map((f) => f.outcome);
+    assert.ok(sweeps.includes("flag verified") && sweeps.includes("round ended"), sweeps.join());
+    const last = timeline.length - 1;
+    assert.ok(describeFrame(timeline.stateAt(last), timeline.stateAt(last - 1), timeline.frame(last)).summary.startsWith("Sweep"));
+  });
+
   it("holds: the held document is pasted back without marking", () => {
     const { timeline } = recordScenario("holds");
     const changes = allChanges(timeline);

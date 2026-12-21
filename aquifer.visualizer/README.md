@@ -56,7 +56,9 @@ Every **frame** is one committed store transaction: a user transaction, or one c
   edges into and out of it, and its entry flags.
 - **Entry flags** are drawn for the selected cluster only (or the selected object's region), and
   for all regions when nothing is selected. Flags between meta-regions are many and coarse:
-  "Meta flags" shows them. A dotted flag was copied in a move and not verified since.
+  "Meta flags" shows them. A dotted flag is unverified: it was copied in a move, or an edge under
+  it went, and a scrub will keep it or remove it (the "Flags" scenario shows this, and the
+  background sweep of every flag, whose progress is under "Cohorts").
 - **Ticks** under the timeline slider are the application transactions; between them is
   collector work.
 

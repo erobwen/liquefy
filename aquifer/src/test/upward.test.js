@@ -343,7 +343,7 @@ describe("onReclaimed, and the collector's backlog", function () {
 
   it("reports pending work, and nothing when idle", function () {
     const { db } = setup();
-    assert.deepEqual(db.collector.backlog(), { cohorts: 0, items: 0, structureTasks: 0, deferrals: 0 });
+    assert.deepEqual(db.collector.backlog(), { cohorts: 0, items: 0, structureTasks: 0, scrubs: 0, deferrals: 0, sweep: null });
     const ids = [];
     db.transaction((tx) => {
       const list = tx.create({});

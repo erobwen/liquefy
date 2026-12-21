@@ -36,6 +36,8 @@ describe("the system page's server side", function () {
     assert.equal(status.every, 50);
     assert.equal(typeof(status.aquifer.lastCommit), "number");
     assert.equal(typeof(status.aquifer.collector.items), "number");
+    assert.equal(typeof(status.aquifer.collector.scrubs), "number", "the scrubs, among the structure tasks");
+    assert.ok("sweep" in status.aquifer.collector, "where the sweep of entry flags is");
     assert.ok(status.deepwell.objects > 0);
     assert.ok(status.deepwell.process.heapUsed > 0);
     assert.equal(status.fountain.code, "1");

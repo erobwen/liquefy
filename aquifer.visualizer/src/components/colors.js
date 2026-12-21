@@ -49,4 +49,5 @@ export const stepKinds = {
   check: { title: "Check", color: "#2e86ab" },
   checkReclaim: { title: "Check and reclaim", color: colors.reclaimed },
   reclaim: { title: "Reclaim", color: colors.reclaimed },
+  sweep: { title: "Sweep", color: colors.flag },
 };

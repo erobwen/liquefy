@@ -18,7 +18,7 @@
  */
 
 import { GcState, STABLE, keys, isRegionItem, isSettleItem, regionOfItem } from "./GcState.js";
-import { runStructureTask, runRehomeTask, runScrubTask, runSweepStep } from "./regions.js";
+import { runStructureTask, runRehomeTask, runScrubTask, runSweepStep, SWEEP_KEY } from "./regions.js";
 
 export class Collector {
   /**
@@ -823,11 +823,17 @@ export class Collector {
       let items = 0;
       for (const cohort of cohorts) items += cohort.pending.expand + cohort.pending.mark + cohort.pending.check;
       const count = (prefix) => tx.keys(prefix).length;
+      const scrubs = count("z/");
+      // The background sweep of entry flags (G8) is not work that is waiting: it is done when
+      // there is none. Where it is: under way (the flag verified last), or between rounds.
+      const sweep = tx.get(SWEEP_KEY) ?? null;
       return {
         cohorts: cohorts.length,
         items,
-        structureTasks: count("s/") + count("x/") + count("z/"),
+        structureTasks: count("s/") + count("x/") + scrubs,
+        scrubs, // of those: regions whose unverified flags are to be scrubbed (G7, G9)
         deferrals: count("d/") + count("h/"),
+        sweep: sweep === null ? null : { underWay: sweep.after !== null, after: sweep.after, lastEnded: sweep.ended },
       };
     });
   }

@@ -90,6 +90,15 @@ function section(title, ...children) {
   );
 }
 
+/** Where the background sweep of entry flags is (Aquifer's G8), from its key. */
+function sweepText(view) {
+  const sweep = view.sweep;
+  if (sweep === null) return "No round yet: one begins when the collector has nothing else to do, after enough transactions.";
+  if (sweep.after === null) return `Between rounds: the last ended at transaction ${sweep.ended}.`;
+  const [, target, source] = sweep.after.split("/");
+  return `A round is under way, run when nothing else is to be done: the flag verified last is ${source} → ${target}.`;
+}
+
 function badge(frame) {
   const kind = frame.kind === "check" && frame.reclaimed ? "checkReclaim" : frame.kind;
   const { title, color } = stepKinds[kind] ?? { title: kind, color: colors.muted };
@@ -171,7 +180,7 @@ function legend(view, cohortColors) {
     edgeItem({ borderTop: `1px solid ${colors.edge}` }, "reference"),
     edgeItem({ borderTop: `2px dotted ${colors.weak}` }, "weak reference"),
     edgeItem({ borderTop: `2px dashed ${colors.flag}` }, "entry flag (regions)"),
-    edgeItem({ borderTop: `2px dotted ${colors.flag}`, opacity: 0.6 }, "entry flag copied in a move, not verified since: it may be stale"),
+    edgeItem({ borderTop: `2px dotted ${colors.flag}`, opacity: 0.6 }, "entry flag not verified since it was copied in a move, or an edge under it went: it may be stale, and is scrubbed"),
     edgeItem({ borderTop: `2px solid ${colors.selected}` }, "selected's edges (others fade)"),
   );
 }
@@ -352,6 +361,7 @@ export class VisualizerApp extends Component {
         ? view.deferrals.map((d) => div(chip(d.id, { color: d.kind === "ms" ? colors.held : colors.deferred }), muted(`until ${d.deadline}`)))
         : [muted("None.")])),
       section("Structure tasks", muted(view.structureTasks.length > 0 ? `Clusters to re-check: ${view.structureTasks.join(", ")}` : "None."), view.rehomeTasks.length > 0 ? div(muted(`To re-home or scrub (when nothing else is pending): ${view.rehomeTasks.join(", ")}`)) : null),
+      section("Sweep of entry flags", muted(sweepText(view))),
     ];
   }
 

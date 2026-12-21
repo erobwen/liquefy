@@ -149,9 +149,9 @@ const STRUCTURE_OUTCOMES = {
   "at home": "checked where it hangs from: all of it hangs from one place (or what does not cannot move now)",
   "re-home skipped": "re-home skipped: it is inside a suspended or expanding cluster",
   pinned: "it has more entry flags than the flag cap, so the object that drew most of them moved, with its subtree, to a region of its own; its former neighbours no longer share its referrers",
-  "flag verified": "scrub: one copied entry flag checked against its source region; the source does reference into the region, so the flag stays",
-  "flag removed": "scrub: one copied entry flag checked against its source region; nothing there references into the region, so the flag is removed",
-  "flags verified": "scrub: no copied flags left to verify",
+  "flag verified": "scrub: one unverified entry flag (copied in a move, or an edge under it went) checked against its source region; the source does reference into the region, so the flag stays",
+  "flag removed": "scrub: one unverified entry flag (copied in a move, or an edge under it went) checked against its source region; nothing there references into the region, so the flag is removed",
+  "flags verified": "scrub: no unverified flags left to verify",
   settling: "skipped: it is inside a materialized cluster that is still settling",
   suspended: "skipped: it is inside a suspended cluster",
   expanding: "skipped: it is inside a resumed cluster whose expansion is pending",
@@ -159,6 +159,14 @@ const STRUCTURE_OUTCOMES = {
   kept: "within bounds, kept as it is",
   unsplittable: "over the cap, but no group of subtrees has between a third and two thirds of its weight",
   gone: "already gone",
+};
+
+/** The outcomes of a step of the background sweep of entry flags (Aquifer's invariant G8). */
+const SWEEP_OUTCOMES = {
+  "flag verified": "the next entry flag checked against its source region; the source does reference into the region, so the flag stays",
+  "flag removed": "the next entry flag checked against its source region; nothing there references into the region (or a region is gone), so the flag is removed",
+  "flag passed over": "the next entry flag names a meta-region as its source, too big to scan in a step, so it is passed over",
+  "round ended": "past the last flag: the round has ended, and the next begins after enough transactions",
 };
 
 /** One sentence for what a frame did. */
@@ -204,6 +212,12 @@ function summarize(frame, state, previous) {
     }
     case "reclaim":
       return `Reclaim ${frame.cohort}: closed under "is referenced by", so ${reclaimedText(deleted, frame)}.${frame.more ? " More of it is left for the next step: a step deletes at most its budget." : ""}`;
+    case "sweep": {
+      // The flag the step took is where the sweep now is (meta/sweep).
+      const at = state.get("meta/sweep")?.after;
+      const flag = at && frame.outcome !== "round ended" ? ` (${flagText(at)})` : "";
+      return `Sweep, when nothing else is to be done: ${SWEEP_OUTCOMES[frame.outcome] ?? frame.outcome}${flag}.`;
+    }
     default:
       return frame.label ?? frame.kind;
   }
@@ -270,7 +284,9 @@ function changesBetween(previousObjects, objects, previous, state) {
       const record = state.get(key);
       changes.push(record.level > 0 ? `meta-region ${after(key, "r/")} created at level ${record.level}` : `region ${after(key, "r/")} created`);
     }
-    if (key.startsWith("e/") && !previous.has(key)) changes.push(`flag ${flagText(key)} added`);
+    if (key.startsWith("e/") && !previous.has(key)) changes.push(`flag ${flagText(key)} added${state.get(key) === "copy" ? ", copied in a move: unverified" : ""}`);
+    else if (key.startsWith("e/") && previous.get(key) === true && state.get(key) === "copy") changes.push(`flag ${flagText(key)} marked unverified: it may be stale, and is scrubbed`);
+    else if (key.startsWith("e/") && previous.get(key) === "copy" && state.get(key) === true) changes.push(`flag ${flagText(key)} verified`);
   }
   for (const key of previous.keys()) {
     if (key.startsWith("r/") && !state.has(key)) changes.push(`${kindOf(previous, after(key, "r/"))} ${after(key, "r/")} deleted`);
@@ -385,6 +401,8 @@ export function describe(state, previous = new Map(), frame = null) {
     deferrals,
     structureTasks: entries(state, "s/").map(([id]) => id),
     rehomeTasks: [...entries(state, "x/"), ...entries(state, "z/")].map(([id]) => id),
+    // The background sweep of entry flags: the flag it verified last, null between rounds.
+    sweep: state.get("meta/sweep") ?? null,
     clock: state.get("meta/clock") ?? 0,
     highlight: {
       subject,

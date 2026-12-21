@@ -160,7 +160,9 @@ function measures(status) {
       ["cohorts traced", collector.cohorts, "Groups of candidates the collector is tracing"],
       ["items waiting", collector.items, "To expand, mark or check, in those cohorts"],
       ["structure tasks", collector.structureTasks],
+      ...(collector.scrubs === undefined ? [] : [["of those, scrubs", collector.scrubs, "Regions whose unverified entry flags are to be checked: flags copied in a move, or under a reference that went"]]),
       ["deferred cuts", collector.deferrals, "Cuts waiting a few transactions, in case what was cut is attached again"],
+      ...(collector.sweep === undefined ? [] : [["sweep of flags", sweepText(collector.sweep), "The background sweep of every entry flag, done when the collector has nothing else to do: it removes the stale ones nothing else found"]]),
     ], "aquifer"),
     panel("Deepwell: objects", [
       ["objects in memory", deepwell.objects, "The identity map: objects in memory, and some that have just gone"],
@@ -198,6 +200,12 @@ function measures(status) {
 }
 
 /** A panel of measures; `layer` names the layer they are of, whose logotype it then has: by its title, and faintly behind. */
+/** Where the collector's background sweep of entry flags is. */
+function sweepText(sweep) {
+  if (sweep === null) return "no round yet";
+  return sweep.underWay ? "a round under way" : "last round ended at commit " + sweep.lastEnded;
+}
+
 function panel(title, rows, layer = null) {
   return div(
     { style: { border: "1px solid " + colours.line, borderRadius: "6px", padding: "8px 10px", minWidth: "260px", background: layer === null ? colours.card : backdrop(layer, { size: 110, opacity: 0.06, inset: -18 }) + ", " + colours.card } },

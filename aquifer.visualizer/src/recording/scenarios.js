@@ -234,6 +234,40 @@ export const scenarios = [
   },
 
   {
+    key: "flags",
+    title: "Flags: cleaned up as references go",
+    description: "Entry flags may be stale, but stale ones cost scans. When a reference between regions is removed, its flag is marked unverified (dotted), and a scrub checks it against its source region: it stays if something else there still refers into the region, and is removed otherwise. Now and then, when there is nothing else to do, a sweep goes through every flag, for those nothing marked.",
+    options: { deferral: 0, regionCap: 10, sweepInterval: 4 },
+    run(session) {
+      let doc;
+      session.explain("A document of four sections: each section gets a region of its own, with its paragraphs.");
+      session.transaction("Create a document", (tx) => {
+        doc = createDocument(tx, "Doc", 4, 3);
+        tx.set(ROOT, "doc", ref(doc));
+      });
+      session.collect();
+      session.explain("The first paragraph of each later section quotes the first section's first paragraph, and the second paragraph of the second section quotes it too. Each new reference between regions gets an entry flag on the first section's region (orange, dashed).");
+      session.transaction("Quote the first paragraph", (tx) => {
+        const sections = tx.get(doc).sections.map((item) => tx.get(item.$ref).paragraphs.map((p) => p.$ref));
+        const quoted = sections[0][0];
+        for (const paragraphs of sections.slice(1)) tx.set(paragraphs[0], "quotes", ref(quoted));
+        tx.set(sections[1][1], "quotes", ref(quoted));
+      });
+      session.collect();
+      session.explain("The quotes are taken out again, all but the second section's second. The barrier marks each flag under a removed reference as unverified (dotted), and schedules a scrub of the first section's region.");
+      session.transaction("Remove the quotes", (tx) => {
+        const sections = tx.get(doc).sections.map((item) => tx.get(item.$ref).paragraphs.map((p) => p.$ref));
+        for (const paragraphs of sections.slice(1)) tx.delete(paragraphs[0], "quotes");
+      });
+      session.explain("The scrub checks one flag a step against its source region: the second section's flag stays, since a quote is left there, and the others are removed.");
+      session.collect();
+      session.explain("Some transactions later, with nothing else to do, a round of the sweep goes through every flag, one a step. It finds the flags that nothing marked: those left on a region that a referenced object moved out of, for example.");
+      session.transaction("Rename the document", (tx) => tx.set(doc, "title", "Renamed"));
+      session.collect();
+    },
+  },
+
+  {
     key: "suspension",
     title: "Suspension: deleting a library",
     description: "A library of documents spans several regions. When it is deleted, each region whose content is entirely condemned is suspended and marked as a unit, and reclaimed whole. Keeping one document resumes its region with its internal tree intact; quoting a paragraph from another region materializes that region.",

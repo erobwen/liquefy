@@ -182,5 +182,8 @@ describe("The background sweep of entry flags (G8)", () => {
     assert.ok(steps.includes("sweep"), `steps: ${steps.join(", ")}`);
     assert.ok(steps.lastIndexOf("sweep") > steps.findLastIndex((kind) => kind !== "sweep"), "the sweep came last");
     assert.ok(db.collector.isIdle());
+    const { sweep } = db.collector.backlog();
+    assert.equal(sweep.underWay, false, "between rounds");
+    assert.equal(sweep.lastEnded, db.lastCommit, "the round ended after the last transaction");
   });
 });

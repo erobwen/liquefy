@@ -2,6 +2,7 @@ import { Component, callback, frozen } from "@liquefy/cascade.component";
 import { a, button, div, img, span, text, providingElement, elementBoundsProvider, portal, animationContainer } from "@liquefy/cascade.dom";
 import { overlayFrame, iconButton, currentColorScheme, themeColor } from "@liquefy/cascade.ui";
 import menuBarLogo from "../../../cascade/images/menu-bar-logo.svg";
+import liquefyIcon from "../../../landing/images/liquefy-icon.svg";
 import { versionNotice, showVersionNotice } from "./versionNotice.js";
 import { indicatedScroll } from "./components/scrollIndicator.js";
 
@@ -363,6 +364,7 @@ class MenuList extends Component {
       child: div(
         { style: { boxSizing: "border-box", padding: "16px" } },
         logo(frame),
+        partOfLiquefy(),
         // Animated: a group opening, the rest of the menu makes room for
         // its pages, and closing, closes the gap after them. The menu's
         // height changes at once, as laid out - so the scroll indicator
@@ -484,6 +486,27 @@ function logo(frame) {
       }),
     },
     image,
+  );
+}
+
+// Cascade is a part of Liquefy: a link to Liquefy's own page, with its drop,
+// under the logotype. Its public address, so that it leads there wherever the
+// demo is served from.
+const LIQUEFY_PAGE = "https://erobwen.github.io/liquefy/";
+
+function partOfLiquefy() {
+  return a(
+    {
+      key: "partOfLiquefy",
+      href: LIQUEFY_PAGE,
+      title: "Liquefy, the stack Cascade is a part of",
+      style: {
+        display: "flex", alignItems: "center", gap: "8px", padding: "0 12px", margin: "-4px 0 16px 0",
+        fontSize: "13px", color: "inherit", textDecoration: "none", opacity: 0.75,
+      },
+    },
+    img({ src: liquefyIcon, alt: "", style: { display: "block", width: "22px", height: "22px", flex: "none" } }),
+    span(text("A part of Liquefy")),
   );
 }
 

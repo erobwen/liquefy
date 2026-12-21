@@ -40,9 +40,9 @@ const STROKE = 10.5;
 const CUT = 3.2;
 
 /** A glyph cut out of what is under it: drawn in ink, wider, then in coral. */
-function glyph(d, { color = colors.coral, cap = "round", width = STROKE } = {}) {
+function glyph(d, { color = colors.coral, cap = "round", width = STROKE, cut = CUT } = {}) {
   const common = `fill="none" stroke-linecap="${cap}" stroke-linejoin="round" d="${d}"`;
-  return `<path ${common} stroke="${colors.ink}" stroke-width="${width + 2 * CUT}"/>` +
+  return `<path ${common} stroke="${colors.ink}" stroke-width="${+(width + 2 * cut).toFixed(2)}"/>` +
     `<path ${common} stroke="${color}" stroke-width="${width}"/>`;
 }
 
@@ -62,8 +62,9 @@ function wave(y, amplitude, x0 = 4, x1 = 96, periods = 1.5) {
   return d;
 }
 
-// The drop's shine: its thickness, against the outline's.
-const SHINE_WIDTH = +(STROKE * 0.6).toFixed(2);
+// The drop's shine: coral 8 thick, in an ink edge 12.3 wide, so that the coral is 65% of it.
+const SHINE_WIDTH = 8;
+const SHINE_CUT = 2.15;
 
 const icons = {
   aquifer: () => ring(colors.aquifer) + glyph(wave(54, 4.5, 4, 96, 2)),
@@ -80,8 +81,8 @@ const icons = {
       `<stop offset="0.65" stop-color="${colors.fountain}"/><stop offset="1" stop-color="${colors.cascade}"/></linearGradient></defs>` +
       `<path d="${drop}" fill="none" stroke="url(#liquefy-drop)" stroke-width="${STROKE}" stroke-linejoin="round"/>` +
       // The shine: an arc around the centre of the drop's round part, so that it follows the
-      // outline at a distance, and 60% as thick: from above the middle, on the left, to the bottom.
-      glyph("M34.03,56.19 A17,17 0 0 0 48.52,78.94", { width: SHINE_WIDTH });
+      // outline at a distance: 60 degrees of it, facing down and to the left.
+      glyph("M33.58,66.4 A17,17 0 0 0 45.6,78.42", { width: SHINE_WIDTH, cut: SHINE_CUT });
   },
 };
 

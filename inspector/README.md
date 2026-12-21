@@ -9,7 +9,7 @@ Liquefy's logotypes, and has a window of its own that takes the whole screen (`i
 0.3.1 has the drop's new shine; 0.4.0 is also an MCP server, for a coding agent to read the
 application it is building; 0.5.0 lets it write a field and call a session method too, when
 started with `--write`; 0.5.1 gives its token on the WebSocket's upgrade too, for an application
-that lets in only who is signed in.*
+that lets in only who is signed in; 0.5.2 has a shorter, thicker shine on the drop.*
 
 The inspector of a Liquefy stack: browse and edit the shared objects of a running application,
 from the persistent root, in the application's own page. It is an ordinary Fountain client. It

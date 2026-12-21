@@ -1321,6 +1321,11 @@ export class Fountain {
     for (const [hash, live] of this.liveSessions) if (live === session) this.liveSessions.delete(hash);
     this.queries.sessionEnded(session); // its queries end with its last connection (queries.md Q8)
     this.closeView(stateOf(session).view);
+    // No longer one of its user's sessions, which would otherwise keep it, one more for each
+    // connection that ever came. Its user stays, for code that still has it to see.
+    const user = session.user;
+    const sessions = user !== null ? this.sessions.get(user) : undefined;
+    if (sessions !== undefined && sessions.delete(session) && sessions.size === 0) this.sessions.delete(user);
   }
 
   /**
@@ -2316,9 +2321,11 @@ export class Fountain {
     const before = session.user;
     if (before === user) return;
     if (before !== null) {
-      const sessions = this.sessions.get(before);
-      sessions.delete(session);
-      if (sessions.size === 0) this.sessions.delete(before);
+      const sessions = this.sessions.get(before); // none: the session ended with its connections
+      if (sessions !== undefined) {
+        sessions.delete(session);
+        if (sessions.size === 0) this.sessions.delete(before);
+      }
     }
     if (user !== null) {
       if (!this.sessions.has(user)) this.sessions.set(user, new Set());

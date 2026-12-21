@@ -251,6 +251,32 @@ describe("who may connect over WebSockets", function () {
     assert.equal(stores[0].session.user, null);
   });
 
+  it("forgets the sessions of closed connections, the local user's and a token's, and keeps the token", async function () {
+    const world = await listening({}, { localUser: { name: "local" } });
+    const fountain = world.fountain;
+    const local = fountain.localUser;
+    const store = clientStore();
+    const transport = connectWebSocket(store, world.url, { minDelay: 20 });
+    running.push(async () => transport.close());
+    await until(() => store.session !== null && store.session.user !== null, "the session to be signed in");
+    assert.equal(fountain.sessionsOf(local).length, 1);
+    const token = await store.session.signIn("alice", "a");
+    const aliceUser = fountain.userOfToken(token);
+    assert.equal(aliceUser.name, "alice");
+    assert.deepEqual(fountain.sessionsOf(local), []);
+    assert.equal(fountain.sessionsOf(aliceUser).length, 1);
+    transport.close();
+    await until(() => fountain.connections.size === 0, "the connection to close");
+    assert.equal(fountain.userOfToken(token), aliceUser, "the token is still good");
+    assert.deepEqual(fountain.sessionsOf(aliceUser), []);
+    // The token signs a new connection in, as one session again.
+    const again = clientStore({ token });
+    const reconnected = connectWebSocket(again, world.url, { minDelay: 20 });
+    running.push(async () => reconnected.close());
+    await until(() => again.session !== null && again.session.user !== null, "signed in again by the token");
+    assert.equal(fountain.sessionsOf(aliceUser).length, 1);
+  });
+
   it("keeps the local user the same user, whatever name it is given later", function () {
     const first = server({ localUser: { name: "local" } });
     const user = first.fountain.localUser;
@@ -472,6 +498,27 @@ describe("the WebSocket upgrade gate (WS6)", function () {
       const users = [...world.fountain.connections].map((each) => each.view.session.user);
       assert.equal(new Set(users).size, 2);
       assert.deepEqual(users.map((user) => user.name).sort(), ["ann", "ann", "bo"]);
+    });
+
+    it("forgets a connection's session when it closes: its user's sessions are those of open connections", async function () {
+      const world = await attached({ accept: intranet }, makeUsers);
+      const fountain = world.fountain;
+      const connections = [];
+      for (let i = 0; i < 3; i++) {
+        const ann = await connected(world, "ann-cookie");
+        await until(() => ann.store.session?.user, "ann signed in");
+        connections.push(ann);
+      }
+      const user = [...fountain.connections][0].view.session.user;
+      assert.equal(fountain.sessionsOf(user).length, 3);
+      connections[0].transport.close();
+      connections[1].transport.close();
+      await until(() => fountain.connections.size === 1, "two connections closed");
+      assert.equal(fountain.sessionsOf(user).length, 1);
+      connections[2].transport.close();
+      await until(() => fountain.connections.size === 0, "the last connection closed");
+      assert.deepEqual(fountain.sessionsOf(user), []);
+      assert.equal(fountain.sessions.has(user), false);
     });
 
     it("refuses the connection when no user is made for the identity", async function () {

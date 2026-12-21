@@ -6,7 +6,7 @@
 import { createServer } from "node:http";
 import { MemoryStore } from "@liquefy/aquifer";
 import { open, registerClasses, Synchronized, synchronized, Index } from "@liquefy/deepwell";
-import { createFountain, Session } from "@liquefy/fountain";
+import { createFountain, RemoteError, Session } from "@liquefy/fountain";
 import { serveWebSockets } from "@liquefy/fountain/websocket";
 import { createClientStore } from "@liquefy/fountain/client";
 import { connectWebSocket } from "@liquefy/fountain/client/websocket";
@@ -56,6 +56,12 @@ export class BoardSession extends inspectable(Session) {
   mayEdit() { return super.mayInspect(); }
   mayValidate() { return super.mayInspect(); }
   isAnn() { return this.user !== null && this.user !== undefined && this.user.name === "ann"; }
+  // One method that only reads, which a tool that may change nothing may call (liquefy_ask)
+  inspectReadingMethods() { return Object.freeze(["countCards"]); }
+  countCards(prefix = "") {
+    if (!this.mayInspect()) throw new RemoteError("Only who may inspect counts the cards.");
+    return this.fountain.well.root.board.cards.filter((card) => card.text.startsWith(prefix)).length;
+  }
 }
 
 export async function until(condition, what, ms = 5000) {

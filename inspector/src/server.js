@@ -75,6 +75,18 @@ export function inspectable(Base) {
       return this.mayInspect();
     }
 
+    /**
+     * The names of the session's remote methods that only read, or that only work out what can be
+     * worked out again from what is there and keep it: those that a tool which may change nothing
+     * may still call (the MCP server's liquefy_ask, without `--write`). None by default: an
+     * application's session class lists its own. It is not what protects anything: each method
+     * still decides, at every call, whether this session may have what it asks for. A frozen
+     * array, as every value a remote method returns.
+     */
+    inspectReadingMethods() {
+      return Object.freeze([]);
+    }
+
     /** The persistent root, which the explorer starts from. */
     inspectRoot() {
       allowed(this);

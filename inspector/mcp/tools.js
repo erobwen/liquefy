@@ -268,6 +268,20 @@ export function createTools(link, { timeout = 10000, write = false } = {}) {
     if (typeof(session.mayEdit) !== "function" || (await session.mayEdit()) !== true) {
       throw new ToolError("This session may look and not change: its mayEdit() says no. Sign the tools in as a user who may edit.");
     }
+    return acting(store, session, action);
+  }
+
+  /**
+   * Runs a tool that calls a method the application says only reads: of a session that may look,
+   * whether or not it may edit. Not tried again when the connection is lost, as a write is not:
+   * the method may keep what it worked out.
+   */
+  async function asking(action) {
+    const store = await link.ready();
+    return acting(store, store.session, action);
+  }
+
+  async function acting(store, session, action) {
     const read = new Reading(store, timeout);
     try {
       return await action(read, store, session);
@@ -538,6 +552,22 @@ export function createTools(link, { timeout = 10000, write = false } = {}) {
       }),
     },
     {
+      name: "liquefy_ask",
+      description: "Calls one of the session's remote methods that the application says only read, or only work out and keep what can be worked out again (its session's inspectReadingMethods(): liquefy_session lists them as readingMethods), such as one that has the details of something made on request. Gives what the method returned; an object it returned is a reference, which liquefy_object reads. Work that takes time is often only asked for here: read the object it returned again until it says it is done.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          method: { type: "string", description: "The method's name: one of liquefy_session's readingMethods." },
+          arguments: { type: "array", description: "Its arguments, in order, each as JSON: {\"$ref\": id} for an object, {\"$date\": text} for a date; any other object or array is a frozen plain value." },
+        },
+        required: ["method"],
+      },
+      run: (args) => asking(async (read, store, session) => {
+        const reads = await readingMethods(session);
+        return called(read, store, session, args, reads, "The application does not say that \"" + String(args.method) + "\" only reads. The methods it says only read: " + (reads.join(", ") || "none") + ".");
+      }),
+    },
+    {
       name: "liquefy_session",
       description: "Who this tool is to the application: the server it is connected to, the user it is signed in as, what that user may do in the inspector, the session's remote methods and the session's own fields (what the application gives each user to start from).",
       inputSchema: { type: "object", properties: {} },
@@ -567,6 +597,7 @@ export function createTools(link, { timeout = 10000, write = false } = {}) {
           mayManageUsers: await asked("mayManageUsers"),
           session: { id: read.idOf(session), fields },
           methods: store.methods ? [...store.methods] : methods,
+          readingMethods: await readingMethods(session),
         };
       }),
     },
@@ -650,37 +681,51 @@ export function createTools(link, { timeout = 10000, write = false } = {}) {
           },
           required: ["method"],
         },
-        run: (args) => writing(async (read, store, session) => {
-          const name = args.method;
-          const methods = store.methods ? [...store.methods] : [];
-          if (typeof(name) !== "string" || !methods.includes(name) || typeof(session[name]) !== "function") {
-            throw new ToolError("The session has no remote method \"" + String(name) + "\". Its methods: " + methods.join(", ") + ".");
-          }
-          if (name === "signIn" || name === "signInWith" || name === "signOut") throw new ToolError("The tools' own sign-in is not changed through them: start them as the other user.");
-          const given = args.arguments === undefined || args.arguments === null ? [] : args.arguments;
-          if (!Array.isArray(given)) throw new ToolError("`arguments` is an array: the method's arguments in order.");
-          const values = [];
-          for (const each of given) {
-            if (each !== null && typeof(each) === "object" && !Array.isArray(each) && Object.keys(each).length === 1 && each.$part !== undefined) throw new ToolError("An argument is a value or a reference: not a $part.");
-            values.push(settled(await valueOf(each, store, session), each, store));
-          }
-          let late;
-          const overdue = new Promise((resolve, reject) => {
-            late = setTimeout(() => reject(new ToolError("The server has not answered " + name + "() after " + timeout + " ms. It may still be done: read the objects to see.")), timeout);
-          });
-          let returned;
-          try {
-            returned = await Promise.race([session[name](...values), overdue]);
-          } catch (error) {
-            if (error instanceof ToolError) throw error;
-            if (store.closedWith !== null || !store.open) throw error; // said by writing()
-            throw new ToolError(name + "() failed: " + ((error && error.message) || error));
-          } finally {
-            clearTimeout(late);
-          }
-          return { method: name, returned: returned === undefined ? null : await show(read, returned, { depth: 1 }) };
-        }),
+        run: (args) => writing((read, store, session) => called(read, store, session, args, store.methods ? [...store.methods] : [], null)),
       },
     ];
   }
+
+  /**
+   * Calls a remote method of the session with the arguments a tool was given, one of `allowed`
+   * (else refused with `refusal`, or as no method of the session's): what it returned, shown.
+   */
+  async function called(read, store, session, args, allowed, refusal) {
+    const name = args.method;
+    const methods = store.methods ? [...store.methods] : [];
+    if (typeof(name) !== "string" || !methods.includes(name) || typeof(session[name]) !== "function") {
+      throw new ToolError("The session has no remote method \"" + String(name) + "\". Its methods: " + methods.join(", ") + ".");
+    }
+    if (!allowed.includes(name)) throw new ToolError(refusal);
+    if (name === "signIn" || name === "signInWith" || name === "signOut") throw new ToolError("The tools' own sign-in is not changed through them: start them as the other user.");
+    const given = args.arguments === undefined || args.arguments === null ? [] : args.arguments;
+    if (!Array.isArray(given)) throw new ToolError("`arguments` is an array: the method's arguments in order.");
+    const values = [];
+    for (const each of given) {
+      if (each !== null && typeof(each) === "object" && !Array.isArray(each) && Object.keys(each).length === 1 && each.$part !== undefined) throw new ToolError("An argument is a value or a reference: not a $part.");
+      values.push(settled(await valueOf(each, store, session), each, store));
+    }
+    let late;
+    const overdue = new Promise((resolve, reject) => {
+      late = setTimeout(() => reject(new ToolError("The server has not answered " + name + "() after " + timeout + " ms. It may still be done: read the objects to see.")), timeout);
+    });
+    let returned;
+    try {
+      returned = await Promise.race([session[name](...values), overdue]);
+    } catch (error) {
+      if (error instanceof ToolError) throw error;
+      if (store.closedWith !== null || !store.open) throw error; // said by writing() or asking()
+      throw new ToolError(name + "() failed: " + ((error && error.message) || error));
+    } finally {
+      clearTimeout(late);
+    }
+    return { method: name, returned: returned === undefined ? null : await show(read, returned, { depth: 1 }) };
+  }
+}
+
+/** The session's methods that its application says only read (inspectReadingMethods), or none. */
+async function readingMethods(session) {
+  if (typeof(session.inspectReadingMethods) !== "function") return [];
+  const said = await session.inspectReadingMethods();
+  return Array.isArray(said) ? said.filter((name) => typeof(name) === "string") : [];
 }

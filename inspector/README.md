@@ -9,7 +9,7 @@ Liquefy's logotypes, and has a window of its own that takes the whole screen (`i
 0.3.1 has the drop's new shine; 0.4.0 is also an MCP server, for a coding agent to read the
 application it is building; 0.5.0 lets it write a field and call a session method too, when
 started with `--write`; 0.5.1 gives its token on the WebSocket's upgrade too, for an application
-that lets in only who is signed in; 0.5.2 has a shorter, thicker shine on the drop, and 0.5.3 is the same, released again to be npm's latest.*
+that lets in only who is signed in; 0.5.2 has a shorter, thicker shine on the drop, and 0.5.3 is the same, released again to be npm's latest; 0.6.0 calls, without `--write`, the session methods the application says only read (`liquefy_ask`).*
 
 The inspector of a Liquefy stack: browse and edit the shared objects of a running application,
 from the persistent root, in the application's own page. It is an ordinary Fountain client. It
@@ -325,10 +325,29 @@ process.exit(await runCli(process.argv.slice(2), { url: "ws://localhost:5191/fou
 | `liquefy_status` | the measures of the system page: Aquifer, Deepwell and Fountain |
 | `liquefy_users` | a page of the users, as the users page lists them |
 | `liquefy_validate` | a validation of the server as it is, with its findings; `settle` first for leaks |
-| `liquefy_session` | who the tool is signed in as, what it may do, the session's fields and remote methods |
+| `liquefy_session` | who the tool is signed in as, what it may do, the session's fields and remote methods, and those of them it says only read (`readingMethods`) |
+| `liquefy_ask` | calls one of the session's methods that the application says only read, with `arguments` as JSON, and gives what it returned (below) |
 
 There is no tool that lists all objects of a class: the stack keeps no such list. Objects are
 found from the root, and through the application's indexes.
+
+**Methods that only read: `liquefy_ask`.** An application may have things that are worked out
+only when asked for, such as the details of a difference, made by a job and kept in an object:
+asking for them changes nothing the application holds of its own, and can be done again. Its
+session class lists such methods by name in `inspectReadingMethods()` (none by default; a
+frozen array, as every value a remote method returns), and `liquefy_ask` calls them, and no
+other, without `--write` and for a session whose `mayEdit()` says no. Each method still decides,
+at every call, whether the session may have what it asks for: the list is what the tools offer,
+not what protects anything. Like a write, a call is not tried again when the connection was
+lost meanwhile. A method that only starts work returns the object that will hold its result,
+which `liquefy_object` reads again until it says it is done.
+
+```javascript
+class AppSession extends inspectable(Session) {
+  inspectReadingMethods() { return Object.freeze(["differenceDetails"]); }
+  differenceDetails(pair) { /* the object that will hold them: made, a job queued, returned */ }
+}
+```
 
 **The tools that write: `--write`.** Started with `--write` (`"args": ["mcp.js", "--write"]`
 in `.mcp.json`; `write: true` to `startMcp`, `createTools` and `runCli`'s defaults), it

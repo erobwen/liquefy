@@ -85,7 +85,7 @@ describe("the inspector as an MCP server", function () {
     const { tools } = (await claude.request("tools/list")).result;
     assert.deepEqual(tools.map((tool) => tool.name), [
       "liquefy_object", "liquefy_index", "liquefy_record", "liquefy_why_alive", "liquefy_classes",
-      "liquefy_status", "liquefy_users", "liquefy_validate", "liquefy_session",
+      "liquefy_status", "liquefy_users", "liquefy_validate", "liquefy_ask", "liquefy_session",
     ]);
     for (const tool of tools) {
       assert.equal(tool.inputSchema.type, "object");
@@ -286,6 +286,25 @@ describe("the inspector as an MCP server", function () {
     assert.match(instructions, /liquefy_write writes a field/);
     assert.doesNotMatch(instructions, /They change nothing/);
     assert.equal((await writer.call("liquefy_session")).writeTools, true);
+  });
+
+  it("calls the methods the application says only read, without --write, and no other", async function () {
+    // Offered to a reader, as a tool that reads, with the methods it may call
+    const reader = connect({ user: "ann" });
+    const { tools } = (await reader.request("tools/list")).result;
+    const ask = tools.find((tool) => tool.name === "liquefy_ask");
+    assert.ok(ask);
+    assert.equal(ask.annotations.readOnlyHint, true);
+    const session = await reader.call("liquefy_session");
+    assert.deepEqual([session.readingMethods, session.mayEdit, session.writeTools], [["countCards"], false, false]);
+    // Called, with its arguments: what it returned
+    assert.deepEqual(await reader.call("liquefy_ask", { method: "countCards" }), { method: "countCards", returned: 3 });
+    assert.equal((await reader.call("liquefy_ask", { method: "countCards", arguments: ["t"] })).returned, 2);
+    // Any other method is refused, as is one there is not; a refusal of the method's own is said
+    await assert.rejects(() => reader.call("liquefy_ask", { method: "createUser", arguments: [{ name: "eve", password: PASSWORD }] }), /does not say that "createUser" only reads\. The methods it says only read: countCards/);
+    await assert.rejects(() => reader.call("liquefy_ask", { method: "nothing" }), /no remote method "nothing"/);
+    const ben = connect({ user: "ben" });
+    await assert.rejects(() => ben.call("liquefy_ask", { method: "countCards" }), /Only who may inspect counts the cards/);
   });
 
   it("writes a field, a part and an array, and says what the server refused", async function () {

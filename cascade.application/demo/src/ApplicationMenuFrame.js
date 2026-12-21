@@ -357,21 +357,31 @@ class MenuList extends Component {
       items.push(this.groupHeader(group));
       if (frame.groupIsOpen(group)) items.push(...pages.map((page) => this.pageLink(page, false, true)));
     });
-    // Scrolling, when it's taller than the window - with an indicator of
-    // where it is, rather than a scroll bar (see indicatedScroll()).
-    return indicatedScroll({
-      style: { boxSizing: "border-box", background: themeColor.chrome, color: themeColor.onChrome, ...this.style },
-      child: div(
-        { style: { boxSizing: "border-box", padding: "16px" } },
-        logo(frame),
-        partOfLiquefy(),
-        // Animated: a group opening, the rest of the menu makes room for
-        // its pages, and closing, closes the gap after them. The menu's
-        // height changes at once, as laid out - so the scroll indicator
-        // (see indicatedScroll()) follows it, measuring that.
-        animationContainer(...items),
-      ),
-    });
+    // The menu: its links, scrolling when they're taller than the window -
+    // with an indicator of where they are, rather than a scroll bar (see
+    // indicatedScroll()) - and, at the bottom, always in view, that Cascade
+    // is a part of Liquefy (see partOfLiquefy()).
+    return div(
+      { style: {
+        display: "flex", flexDirection: "column", boxSizing: "border-box",
+        background: themeColor.chrome, color: themeColor.onChrome, ...this.style,
+      } },
+      indicatedScroll({
+        style: { flex: "1 1 auto", minHeight: 0 },
+        child: div(
+          // Room at the end for the fade above the bottom (see
+          // partOfLiquefy()): scrolled all the way, nothing is faded.
+          { style: { boxSizing: "border-box", padding: "16px 16px " + (16 + FADE_HEIGHT) + "px 16px" } },
+          logo(frame),
+          // Animated: a group opening, the rest of the menu makes room for
+          // its pages, and closing, closes the gap after them. The menu's
+          // height changes at once, as laid out - so the scroll indicator
+          // (see indicatedScroll()) follows it, measuring that.
+          animationContainer(...items),
+        ),
+      }),
+      partOfLiquefy(),
+    );
   }
 
   // A group's header in the menu: small, and quieter than the pages under
@@ -490,23 +500,33 @@ function logo(frame) {
 }
 
 // Cascade is a part of Liquefy: a link to Liquefy's own page, with its drop,
-// under the logotype. Its public address, so that it leads there wherever the
-// demo is served from.
+// at the bottom of the menu. Its public address, so that it leads there
+// wherever the demo is served from.
 const LIQUEFY_PAGE = "https://erobwen.github.io/liquefy/";
+const FADE_HEIGHT = 24;
 
+// Below the menu's links, never scrolled away: where they're taller than the
+// window, they scroll out under it, through a fade into the menu's color
+// rather than cut off at an edge.
 function partOfLiquefy() {
-  return a(
-    {
-      key: "partOfLiquefy",
-      href: LIQUEFY_PAGE,
-      title: "Liquefy, the stack Cascade is a part of",
-      style: {
-        display: "flex", alignItems: "center", gap: "8px", padding: "0 12px", margin: "-4px 0 16px 0",
-        fontSize: "13px", color: "inherit", textDecoration: "none", opacity: 0.75,
+  return div(
+    { key: "partOfLiquefy", style: { position: "relative", flex: "none", padding: "6px 16px 14px 16px", background: themeColor.chrome } },
+    div({ style: {
+      position: "absolute", left: 0, right: 0, bottom: "100%", height: FADE_HEIGHT + "px", pointerEvents: "none",
+      background: `linear-gradient(to bottom, color-mix(in srgb, ${themeColor.chrome} 0%, transparent), ${themeColor.chrome})`,
+    } }),
+    a(
+      {
+        href: LIQUEFY_PAGE,
+        title: "Liquefy, the stack Cascade is a part of",
+        style: {
+          display: "flex", alignItems: "center", gap: "8px", padding: "4px 12px",
+          fontSize: "13px", color: "inherit", textDecoration: "none", opacity: 0.75,
+        },
       },
-    },
-    img({ src: liquefyIcon, alt: "", style: { display: "block", width: "22px", height: "22px", flex: "none" } }),
-    span(text("A part of Liquefy")),
+      img({ src: liquefyIcon, alt: "", style: { display: "block", width: "22px", height: "22px", flex: "none" } }),
+      span(text("A part of Liquefy")),
+    ),
   );
 }
 

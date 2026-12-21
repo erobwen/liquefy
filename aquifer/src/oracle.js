@@ -65,7 +65,7 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
   };
 
   // Dead objects: members of a cohort that is being reclaimed, over several steps (§10.3).
-  // They are proven unreachable and on their way out; the tree, flags and counts around them
+  // They are proven unreachable and on their way out; the tree, possible references and counts around them
   // are no longer kept up, so the checks below pass over them.
   const reclaiming = new Set([...cohorts.values()].filter((cohort) => !cohort.mergedInto && cohort.state === "reclaiming").map((cohort) => cohort.id));
   const clusterRecords = new Map(store.range("r/").map(([key, record]) => [key.slice(2), record]));
@@ -282,8 +282,8 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
     if (!store.has(keys.treeOutKey(from, to))) problems.push(`A2: stale ${key}`);
   }
 
-  // G2: every strong edge is covered by an entry flag at every level where the clusters of its
-  // ends differ: the target's cluster at that level has a flag naming the source's cluster at
+  // G2: every strong edge is covered by a possible reference at every level where the clusters of its
+  // ends differ: the target's cluster at that level has a possible reference naming the source's cluster at
   // that level, or one of its containers.
   for (const source of objectIds) {
     if (dead.has(source)) continue;
@@ -291,32 +291,32 @@ export function checkIntegrity(store, { quiescent = false } = {}) {
     for (const target of strongReferences(store.get(keys.objectKey(source)) ?? {}).keys()) {
       const to = chainOf(store.get(keys.metaKey(target))?.region);
       for (let level = 0; level < Math.min(from.length, to.length) && from[level] !== to[level]; level++) {
-        if (!from.slice(level).some((cluster) => store.has(keys.flagKey(to[level], cluster)))) {
-          problems.push(`G2: edge ${source} → ${target} from ${from[level]} into ${to[level]} (level ${level}) has no flag`);
+        if (!from.slice(level).some((cluster) => store.has(keys.possibleReferenceKey(to[level], cluster)))) {
+          problems.push(`G2: edge ${source} → ${target} from ${from[level]} into ${to[level]} (level ${level}) has no possible reference`);
         }
       }
     }
   }
 
-  // A4: every cluster's record counts the flags on it.
-  const flagCounts = new Map();
+  // A4: every cluster's record counts the possible references on it.
+  const possibleCounts = new Map();
   for (const key of store.keys("e/")) {
     const target = key.split("/")[1];
-    flagCounts.set(target, (flagCounts.get(target) ?? 0) + 1);
-    if (!clusters.has(target)) problems.push(`A4: flag ${key} on a missing cluster`);
+    possibleCounts.set(target, (possibleCounts.get(target) ?? 0) + 1);
+    if (!clusters.has(target)) problems.push(`A4: possible reference ${key} on a missing cluster`);
   }
   for (const [id, record] of clusters) {
-    if (record.flags !== (flagCounts.get(id) ?? 0)) problems.push(`A4: ${id} says ${record.flags} flags, has ${flagCounts.get(id) ?? 0}`);
+    if (record.flags !== (possibleCounts.get(id) ?? 0)) problems.push(`A4: ${id} says ${record.flags} possible references, has ${possibleCounts.get(id) ?? 0}`);
   }
 
-  // G5: a flag whose source is a meta-region has its E/ mirror, and every mirror its flag.
+  // G5: a possible reference whose source is a meta-region has its E/ mirror, and every mirror its possible reference.
   for (const key of store.keys("e/")) {
     const [, target, source] = key.split("/");
-    if (clusters.get(source)?.level > 0 && !store.has(keys.mirrorKey(source, target))) problems.push(`G5: flag ${key} has no mirror`);
+    if (clusters.get(source)?.level > 0 && !store.has(keys.mirrorKey(source, target))) problems.push(`G5: possible reference ${key} has no mirror`);
   }
   for (const key of store.keys("E/")) {
     const [, source, target] = key.split("/");
-    if (!store.has(keys.flagKey(target, source))) problems.push(`G5: stale mirror ${key}`);
+    if (!store.has(keys.possibleReferenceKey(target, source))) problems.push(`G5: stale mirror ${key}`);
   }
 
   // W2: an object with more than one strong referrer has the shared bit.

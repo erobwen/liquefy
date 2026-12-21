@@ -210,8 +210,8 @@ export function seedOptions(rng, now) {
   options.stepBudget = rng.pick([1, 3, 20, 200]);
   // Half with the edge index (§5.5 B), half reading edges from the records (A).
   options.edgeIndex = rng.next() < 0.5;
-  // A low flag cap pins objects that a few regions reference.
-  options.flagCap = rng.pick([2, 4, 32]);
+  // A low possible reference cap pins objects that a few regions reference.
+  options.possibleReferenceCap = rng.pick([2, 4, 32]);
   return options;
 }
 
@@ -227,8 +227,8 @@ export function runSeed(seed, { transactions = 300, maxSteps = 4, integrityEvery
   const rng = random(seed);
   let time = 0;
   const options = seedOptions(rng, () => time);
-  // The background sweep of entry flags (G8), from a sequence of its own, as the holds below:
-  // short intervals, so that rounds run between the transactions of a seed, and flags are
+  // The background sweep of possible references (G8), from a sequence of its own, as the holds below:
+  // short intervals, so that rounds run between the transactions of a seed, and possible references are
   // deleted while others are written.
   options.sweepInterval = random(seed * 7919 + 2).pick([1, 5, 50]);
   const clipboard = [];

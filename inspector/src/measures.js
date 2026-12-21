@@ -24,9 +24,9 @@ function aquiferMeasures(db) {
       cohorts: backlog.cohorts, // cohorts of candidates being traced
       items: backlog.items, // items waiting in them: to expand, mark or check
       structureTasks: backlog.structureTasks, // region and structure work waiting
-      scrubs: backlog.scrubs, // of those: regions whose unverified entry flags are to be checked (an Aquifer before 0.4: undefined)
+      scrubs: backlog.scrubs, // of those: regions whose unverified possible references are to be checked (an Aquifer before 0.4: undefined)
       deferrals: backlog.deferrals, // cuts deferred, in case what was cut is attached again
-      // The background sweep of entry flags, done when nothing else is: { underWay, after,
+      // The background sweep of possible references, done when nothing else is: { underWay, after,
       // lastEnded }, null before its first round (an Aquifer before 0.4: undefined).
       sweep: backlog.sweep,
     },

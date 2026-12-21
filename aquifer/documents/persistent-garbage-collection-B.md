@@ -22,11 +22,11 @@ The reasoning: a region is about 100 objects and a few KB of edges. Tracing it c
 | intactness counters, materialize | keep regions usable as units | gone; a region is always consistent after its trace |
 | verified walk through objects | prevent object-level tree cycles | kept at region level only |
 
-What stays from A: the store (A §4), weak references (A §4.4), entry flags (A §6.6), the shared-font argument (A §5), cohorts and merging (A §7.2), suspension and resume (A §8), reclaim condition (A §10.3), meta-regions (A §6.9) layered over the region tree, the fuzzer and oracle (A §16).
+What stays from A: the store (A §4), weak references (A §4.4), possible references (A §6.6), the shared-font argument (A §5), cohorts and merging (A §7.2), suspension and resume (A §8), reclaim condition (A §10.3), meta-regions (A §6.9) layered over the region tree, the fuzzer and oracle (A §16).
 
 What B gives up: O(1) handling of a cut inside a region. Every structural change inside a region costs one region trace, O(CAP). Deferral batches those, so the realistic cost is one trace per region per deferral window.
 
-What B gains: much less maintained state. Liveness inside a region is recomputed from scratch by every trace, so object-level metadata cannot drift. Only the region tree, the anchors and the flags are maintained, and those are small and few.
+What B gains: much less maintained state. Liveness inside a region is recomputed from scratch by every trace, so object-level metadata cannot drift. Only the region tree, the anchors and the possible references are maintained, and those are small and few.
 
 ---
 
@@ -56,7 +56,7 @@ Plus these keys:
 
 - `a/<R>/<obj>` → count: the **anchors** of R, the members referenced from `parentRegion`, with the number of such edges. Maintained by the barrier.
 - `k/<P>/<R>`: child index, the inverse of `parentRegion`.
-- `e/<R>/<C>`: entry flags, exactly as in A §6.6.
+- `e/<R>/<C>`: possible references, exactly as in A §6.6.
 - `y/<R>/<src>/<tgt>` or object records, behind `edgesOfRegion(R)` (A §5.5).
 
 The **contracted tree** is the `parentRegion` links. It is the only spanning tree in B. The root region holds ROOT and has no parent.
@@ -114,12 +114,12 @@ When a suspended region S gets back an anchor from a live object in a region tha
 
 ## 4.3 Replacement parent, at region level
 
-Before suspending S, look at `e/S/*`. For each flagged source Q that is not in the cohort and not suspended:
+Before suspending S, look at `e/S/*`. For each possible source Q that is not in the cohort and not suspended:
 
 - read `edgesOfRegion(Q)`, filter for edges into S from live objects of Q;
 - if any exist and Q passes the walk (§4.4), re-parent S under Q: `parentRegion = Q`, rebuild `a/S/*` from those edges, schedule `trace(S)`.
 
-If no flagged source qualifies, suspend. This is the only "search" in B. It reads a few regions.
+If no possible source qualifies, suspend. This is the only "search" in B. It reads a few regions.
 
 ## 4.4 The region walk
 
@@ -133,7 +133,7 @@ The walk is O(region depth), or O(levels) with meta-regions, which may jump over
 
 ## 4.5 Reclamation
 
-As in A §8.3: a suspended region is deleted by range; explicit dead objects of a live region are deleted individually. Nothing outside the region is touched, and flags naming it go stale and are cleaned up lazily.
+As in A §8.3: a suspended region is deleted by range; explicit dead objects of a live region are deleted individually. Nothing outside the region is touched, and possible references naming it go stale and are cleaned up lazily.
 
 ---
 
@@ -147,9 +147,9 @@ Much lighter than A's. At commit, for the net edge diff:
 |---|---|
 | same region | nothing, unless `t` is dead (in a cohort): then push `t` to the cohort's expand list (§6). |
 | `region(s) = parentRegion(region(t))` | increment `a/region(t)/t`; if it was 0, `anchorCount++`. If `t` is dead, push to expand. If `region(t)` is suspended, resume it (§4.2). |
-| other cross-region | ensure flags cover it (A §6.6). If `t` is dead and `s` is live: push `t` to expand after re-parenting `region(t)` under `region(s)` if `region(t)` is suspended, or adding `region(s)` to `extraSources` if it is not. If `s` is dead in another cohort: merge cohorts. |
+| other cross-region | ensure possible references cover it (A §6.6). If `t` is dead and `s` is live: push `t` to expand after re-parenting `region(t)` under `region(s)` if `region(t)` is suspended, or adding `region(s)` to `extraSources` if it is not. If `s` is dead in another cohort: merge cohorts. |
 
-No tree maintenance, no walk, no shared bit. The flag lookup is the only cross-region cost.
+No tree maintenance, no walk, no shared bit. The possible reference lookup is the only cross-region cost.
 
 ## 5.2 Removed edge `s → t`
 
@@ -185,11 +185,11 @@ function step(c) {
 | **expand** on object `o` | trace within `region(o)` from `o` alone: dead members it reaches become live and are removed from the cohort; edges it finds into child regions re-add anchors there, which may resume them. |
 | **expand** on region R | R just resumed: `trace(R)`. |
 | **trace** on region R | `trace(R)` (§3). Replaces marking: the dead set is computed, not propagated edge by edge. |
-| **check** on R's dead batch | as A §10.2: read `edgesOfRegion(C)` for each flag `e/R/C` whose source is not in the cohort; a live referrer rescues its target (push to expand); a referrer in another active cohort merges. A complete scan that found nothing deletes the flag. |
-| **check** on suspended R | §4.3 again with the full flag list, then skip sources suspended in the same cohort. |
+| **check** on R's dead batch | as A §10.2: read `edgesOfRegion(C)` for each possible reference `e/R/C` whose source is not in the cohort; a live referrer rescues its target (push to expand); a referrer in another active cohort merges. A complete scan that found nothing deletes the possible reference. |
+| **check** on suspended R | §4.3 again with the full possible reference list, then skip sources suspended in the same cohort. |
 | **reclaim** | §4.5. |
 
-The reclaim condition is A §10.3 unchanged: all lists empty means every dead object's referrers were found to be in the cohort, local ones by the trace, external ones by the flag scans.
+The reclaim condition is A §10.3 unchanged: all lists empty means every dead object's referrers were found to be in the cohort, local ones by the trace, external ones by the possible reference scans.
 
 Structure tasks (split, merge, coarsen) obey the same locking as A §10.1: not on suspended regions, not on regions with dead members, not on sources of an in-progress scan.
 
@@ -198,7 +198,7 @@ Structure tasks (split, merge, coarsen) obey the same locking as A §10.1: not o
 # 7. Regions: placement, split, merge
 
 - **Placement:** a new object goes into the region of the object that references it, as in A §6.3. If that region is full it still goes there; a split is scheduled.
-- **Split:** `trace(R)` yields a BFS tree from the anchors. Find the centroid in that tree and move a subtree, exactly as A §6.4. The moved subtree's anchors are the edges from the centroid into it, so `R′.parentRegion = R` and `a/R′/*` is known from the trace. Edges into the moved set from elsewhere in R become... nothing special: R is R′'s parent, so those are anchor edges too. Flags are copied as in A §6.6.
+- **Split:** `trace(R)` yields a BFS tree from the anchors. Find the centroid in that tree and move a subtree, exactly as A §6.4. The moved subtree's anchors are the edges from the centroid into it, so `R′.parentRegion = R` and `a/R′/*` is known from the trace. Edges into the moved set from elsewhere in R become... nothing special: R is R′'s parent, so those are anchor edges too. Possible references are copied as in A §6.6.
 - **Merge:** as A §6.5; anchors of the absorbed region become local edges.
 - **Re-home:** not needed. There is no object-level tree to keep regions aligned with. A region whose members are referenced from several regions simply has `extraSources`; a split may later separate them.
 
@@ -208,21 +208,21 @@ Weight, `CAP`, chunking of large collections and the `y/` index are as in A §5.
 
 # 8. Meta-regions
 
-Layered over the contracted tree exactly as A §6.9, with the same per-level flags and the same copying rules on splits. The meta level is unchanged by the choice of B, because A's meta level never looked at objects either. The region walk (§4.4) jumps intact meta-regions. The one thing that simplifies: the aggregated intactness counters of A §6.8 reduce to "no member has `pendingTrace` set and none is suspended".
+Layered over the contracted tree exactly as A §6.9, with the same per-level possible references and the same copying rules on splits. The meta level is unchanged by the choice of B, because A's meta level never looked at objects either. The region walk (§4.4) jumps intact meta-regions. The one thing that simplifies: the aggregated intactness counters of A §6.8 reduce to "no member has `pendingTrace` set and none is suspended".
 
 ---
 
 # 9. Worked examples
 
-**Queue as a linked list.** `root → n1 → n2 → …`, with `n1..n100` in region R. Dequeue adds `root → n2` and removes `root → n1`. Barrier: `a/R/n2` becomes 1, `a/R/n1` becomes 0, `anchorCount` stays positive, a trace of R is deferred. At the deadline, one trace reads R's edges, finds `n1` dead, pushes it to check; the check finds no flags, `n1` is reclaimed. Cost per dequeue: one region trace, amortized over all dequeues in the window. A did this in O(1) with the replacement-parent search; B does it in O(CAP) with no search.
+**Queue as a linked list.** `root → n1 → n2 → …`, with `n1..n100` in region R. Dequeue adds `root → n2` and removes `root → n1`. Barrier: `a/R/n2` becomes 1, `a/R/n1` becomes 0, `anchorCount` stays positive, a trace of R is deferred. At the deadline, one trace reads R's edges, finds `n1` dead, pushes it to check; the check finds no possible references, `n1` is reclaimed. Cost per dequeue: one region trace, amortized over all dequeues in the window. A did this in O(1) with the replacement-parent search; B does it in O(CAP) with no search.
 
-**Moving a paragraph between chapters.** Add `ch2 → para`, remove `ch1 → para`. If `ch1` and `ch2` are in the same region as `para`: one deferred trace that finds nothing dead. If `ch2` is in another region: a flag, and the trace finds `para` unreachable from R's anchors; its check finds `ch2` live, `para` is rescued and `region(ch2)` is added to `extraSources` of R. No re-home exists in B; a later split may put `para` in its own region under `region(ch2)`.
+**Moving a paragraph between chapters.** Add `ch2 → para`, remove `ch1 → para`. If `ch1` and `ch2` are in the same region as `para`: one deferred trace that finds nothing dead. If `ch2` is in another region: a possible reference, and the trace finds `para` unreachable from R's anchors; its check finds `ch2` live, `para` is rescued and `region(ch2)` is added to `extraSources` of R. No re-home exists in B; a later split may put `para` in its own region under `region(ch2)`.
 
-**Deleting a large document.** `root → Doc` removed; `Doc` was the only anchor of R0. `anchorCount` hits 0; deferred; at the deadline §4.3 finds no replacement, R0 is suspended, and suspension cascades through `k/` over the document's regions, O(regions) without reading objects. Checks on each suspended region read the flagged sources that are not in the cohort, typically the parent region only. Reclaim deletes by range. Identical to A.
+**Deleting a large document.** `root → Doc` removed; `Doc` was the only anchor of R0. `anchorCount` hits 0; deferred; at the deadline §4.3 finds no replacement, R0 is suspended, and suspension cascades through `k/` over the document's regions, O(regions) without reading objects. Checks on each suspended region read the possible sources that are not in the cohort, typically the parent region only. Reclaim deletes by range. Identical to A.
 
 **Relinking a huge structure later.** Removal: `anchorCount` of the top region hits 0, trace deferred. Addition from `newFolder`: the top region is re-parented under `region(newFolder)` after a region walk, anchors rebuilt from that one edge, trace scheduled. The trace of the top region finds everything live and changes no child anchors, so nothing propagates. A handful of key writes plus one region trace.
 
-**The shared font.** As A §12.4: flags on F, no incoming keys anywhere, a split of F copies flags. If `fontCollection → fontA` is removed: a deferred trace of F finds `fontA` dead, its check scans the first flagged source, finds a live referrer, rescues it, and `extraSources` of F gains that region.
+**The shared font.** As A §12.4: possible references on F, no incoming keys anywhere, a split of F copies possible references. If `fontCollection → fontA` is removed: a deferred trace of F finds `fontA` dead, its check scans the first possible source, finds a live referrer, rescues it, and `extraSources` of F gains that region.
 
 ---
 
@@ -232,10 +232,10 @@ Layered over the contracted tree exactly as A §6.9, with the same per-level fla
 |---|---|---|
 | Certificate of reachability | tree parent per object | contracted tree over regions + last trace per region |
 | Metadata per object | `g/` with region, treeParent, cohort, shared; `t/` key | `g/` with region, cohort |
-| Metadata per region | record + flags + `T/` counts + intactness counters | record + flags + anchors `a/` + child index `k/` |
+| Metadata per region | record + possible references + `T/` counts + intactness counters | record + possible references + anchors `a/` + child index `k/` |
 | Cost of a cut inside a region | O(tree children), plus bounded searches | one region trace, O(CAP), batched by deferral |
 | Cost of a big deletion | O(regions), O(boundary) with meta | same |
-| Barrier | tree maintenance, walks, counters, flags | anchor counts, flags, scheduling |
+| Barrier | tree maintenance, walks, counters, possible references | anchor counts, possible references, scheduling |
 | Searches that need a budget | quick swap, replacement parent, object walk | none at object level; region walk only |
 | Self-correction | none; metadata drift is permanent | liveness inside a region is recomputed by every trace |
 | Worst case | re-marking a subtree repeatedly | re-tracing a region repeatedly, bounded by CAP each |
@@ -260,8 +260,8 @@ The honest summary: B keeps every part of A that operates on regions, which is w
 
 Steps 1–2 of A §16.3 are shared. Then:
 
-3. Regions with anchors and deferred traces, no flags: cuts, rescues and cohorts within and between regions with a parent-only reference pattern.
-4. Flags, external checks, region-level replacement parent and the region walk.
+3. Regions with anchors and deferred traces, no possible references: cuts, rescues and cohorts within and between regions with a parent-only reference pattern.
+4. Possible references, external checks, region-level replacement parent and the region walk.
 5. Suspension cascade, resume, whole-region reclaim.
 6. Split by trace-tree centroid, merge.
 7. Meta-regions, if needed, as in A.

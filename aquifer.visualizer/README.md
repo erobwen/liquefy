@@ -39,7 +39,7 @@ Every **frame** is one committed store transaction: a user transaction, or one c
   [bubblesets](https://github.com/upsetjs/cytoscape.js-bubblesets) plugin. All cohorts share one
   color until "Cohort colors" is turned on, which gives each cohort its own.
 - **Edges**: the spanning tree is bold, other strong references thin, weak references dotted,
-  and entry flags between regions dashed orange.
+  and possible references between regions dashed orange.
 - **Tree layout** (on by default) draws the spanning tree as a strict tree, top to bottom from
   the root, with every other edge across it. An object that the collector has cut from the tree
   stays where it hung, with what hangs from it, joined to its former parent by a faint dashed
@@ -53,12 +53,12 @@ Every **frame** is one committed store transaction: a user transaction, or one c
   with their expand, mark and check lists, the deferred cuts and the pending structure tasks.
   **Legend** has an entry for every look the graph can give an element. Click a node or any id
   to select it. Click a region or meta-region box to see its record: its counters, the tree
-  edges into and out of it, and its entry flags.
-- **Entry flags** are drawn for the selected cluster only (or the selected object's region), and
-  for all regions when nothing is selected. Flags between meta-regions are many and coarse:
-  "Meta flags" shows them. A dotted flag is unverified: it was copied in a move, or an edge under
-  it went, and a scrub will keep it or remove it (the "Flags" scenario shows this, and the
-  background sweep of every flag, whose progress is under "Cohorts").
+  edges into and out of it, and its possible references.
+- **Possible references** are drawn for the selected cluster only (or the selected object's region), and
+  for all regions when nothing is selected. Possible references between meta-regions are many and coarse:
+  "Meta possible references" shows them. A dotted possible reference is unverified: it was copied in a move, or an edge under
+  it went, and a scrub will keep it or remove it (the "Possible references" scenario shows this, and the
+  background sweep of every possible reference, whose progress is under "Cohorts").
 - **Ticks** under the timeline slider are the application transactions; between them is
   collector work.
 

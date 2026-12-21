@@ -200,8 +200,8 @@ export const scenarios = [
 
   {
     key: "regions",
-    title: "Regions: split, flags and merge",
-    description: "With a region cap of 10, a new document is placed in regions of subtrees as it is added. Cross-region edges get entry flags (orange). References added later make a region too heavy, and it splits. Emptied sections make light regions merge back, and deleting the document deletes its regions.",
+    title: "Regions: split, possible references and merge",
+    description: "With a region cap of 10, a new document is placed in regions of subtrees as it is added. Cross-region edges get possible references (orange). References added later make a region too heavy, and it splits. Emptied sections make light regions merge back, and deleting the document deletes its regions.",
     options: { deferral: 0, regionCap: 10 },
     run(session) {
       let font, doc;
@@ -234,9 +234,9 @@ export const scenarios = [
   },
 
   {
-    key: "flags",
-    title: "Flags: cleaned up as references go",
-    description: "Entry flags may be stale, but stale ones cost scans. When a reference between regions is removed, its flag is marked unverified (dotted), and a scrub checks it against its source region: it stays if something else there still refers into the region, and is removed otherwise. Now and then, when there is nothing else to do, a sweep goes through every flag, for those nothing marked.",
+    key: "possible-references",
+    title: "Possible references: cleaned up as references go",
+    description: "Possible references may be stale, but stale ones cost scans. When a reference between regions is removed, its possible reference is marked unverified (dotted), and a scrub checks it against its source region: it stays if something else there still refers into the region, and is removed otherwise. Now and then, when there is nothing else to do, a sweep goes through every possible reference, for those nothing marked.",
     options: { deferral: 0, regionCap: 10, sweepInterval: 4 },
     run(session) {
       let doc;
@@ -246,7 +246,7 @@ export const scenarios = [
         tx.set(ROOT, "doc", ref(doc));
       });
       session.collect();
-      session.explain("The first paragraph of each later section quotes the first section's first paragraph, and the second paragraph of the second section quotes it too. Each new reference between regions gets an entry flag on the first section's region (orange, dashed).");
+      session.explain("The first paragraph of each later section quotes the first section's first paragraph, and the second paragraph of the second section quotes it too. Each new reference between regions gets a possible reference on the first section's region (orange, dashed).");
       session.transaction("Quote the first paragraph", (tx) => {
         const sections = tx.get(doc).sections.map((item) => tx.get(item.$ref).paragraphs.map((p) => p.$ref));
         const quoted = sections[0][0];
@@ -254,14 +254,14 @@ export const scenarios = [
         tx.set(sections[1][1], "quotes", ref(quoted));
       });
       session.collect();
-      session.explain("The quotes are taken out again, all but the second section's second. The barrier marks each flag under a removed reference as unverified (dotted), and schedules a scrub of the first section's region.");
+      session.explain("The quotes are taken out again, all but the second section's second. The barrier marks each possible reference under a removed reference as unverified (dotted), and schedules a scrub of the first section's region.");
       session.transaction("Remove the quotes", (tx) => {
         const sections = tx.get(doc).sections.map((item) => tx.get(item.$ref).paragraphs.map((p) => p.$ref));
         for (const paragraphs of sections.slice(1)) tx.delete(paragraphs[0], "quotes");
       });
-      session.explain("The scrub checks one flag a step against its source region: the second section's flag stays, since a quote is left there, and the others are removed.");
+      session.explain("The scrub checks one possible reference a step against its source region: the second section's possible reference stays, since a quote is left there, and the others are removed.");
       session.collect();
-      session.explain("Some transactions later, with nothing else to do, a round of the sweep goes through every flag, one a step. It finds the flags that nothing marked: those left on a region that a referenced object moved out of, for example.");
+      session.explain("Some transactions later, with nothing else to do, a round of the sweep goes through every possible reference, one a step. It finds the possible references that nothing marked: those left on a region that a referenced object moved out of, for example.");
       session.transaction("Rename the document", (tx) => tx.set(doc, "title", "Renamed"));
       session.collect();
     },
@@ -344,7 +344,7 @@ export const scenarios = [
       });
       session.explain("Marking pops the document. The highest cluster around it whose counters show that everything in it is condemned (no tree edge enters it, nothing deferred, no other cohort) is suspended whole, and the tree edges that leave it are cut, found by descending only along its tree-edge counts.");
       session.stepUntil((step) => step.kind === "mark" && step.suspended && (session.store.get(`r/${step.suspended}`)?.level ?? 0) > 0);
-      session.explain("The meta-region's check looks only at sources flagged on it at its own level, and narrows them level by level. Then the cohort is reclaimed: the meta-region is deleted whole, with every region in it.");
+      session.explain("The meta-region's check looks only at the sources of possible references into it at its own level, and narrows them level by level. Then the cohort is reclaimed: the meta-region is deleted whole, with every region in it.");
       session.collect();
     },
   },

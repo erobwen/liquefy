@@ -90,13 +90,13 @@ function section(title, ...children) {
   );
 }
 
-/** Where the background sweep of entry flags is (Aquifer's G8), from its key. */
+/** Where the background sweep of possible references is (Aquifer's G8), from its key. */
 function sweepText(view) {
   const sweep = view.sweep;
   if (sweep === null) return "No round yet: one begins when the collector has nothing else to do, after enough transactions.";
   if (sweep.after === null) return `Between rounds: the last ended at transaction ${sweep.ended}.`;
   const [, target, source] = sweep.after.split("/");
-  return `A round is under way, run when nothing else is to be done: the flag verified last is ${source} → ${target}.`;
+  return `A round is under way, run when nothing else is to be done: the possible reference verified last is ${source} → ${target}.`;
 }
 
 function badge(frame) {
@@ -172,15 +172,15 @@ function legend(view, cohortColors) {
     regionItem({ border: `2px dashed ${colors.structure}` }, "structure task pending"),
     regionItem({ background: `${unstable}1a`, border: `3px solid ${unstable}` }, `suspended: everything in it is unstable as a unit${cohortNote}`),
     regionItem({ border: `1px solid ${colors.regionBorder}`, boxShadow: `0 0 0 4px ${colors.subject}` }, "this step's region or meta-region"),
-    regionItem({ border: `1px solid ${colors.regionBorder}`, outline: `3px solid ${colors.selected}`, outlineOffset: "1px" }, "selected (click a box): its record is in the Step tab, and only its flags are drawn"),
+    regionItem({ border: `1px solid ${colors.regionBorder}`, outline: `3px solid ${colors.selected}`, outlineOffset: "1px" }, "selected (click a box): its record is in the Step tab, and only its possible references are drawn"),
     regionItem({ border: `1px dotted ${colors.regionBorder}`, opacity: 0.5 }, "deleted, still shown"),
     legendHeading("Edges"),
     edgeItem({ borderTop: `3px solid ${colors.tree}` }, "spanning tree"),
     edgeItem({ borderTop: `2px dashed ${colors.tree}`, opacity: 0.4 }, "where a cut object hung (tree layout: it stays in place)"),
     edgeItem({ borderTop: `1px solid ${colors.edge}` }, "reference"),
     edgeItem({ borderTop: `2px dotted ${colors.weak}` }, "weak reference"),
-    edgeItem({ borderTop: `2px dashed ${colors.flag}` }, "entry flag (regions)"),
-    edgeItem({ borderTop: `2px dotted ${colors.flag}`, opacity: 0.6 }, "entry flag not verified since it was copied in a move, or an edge under it went: it may be stale, and is scrubbed"),
+    edgeItem({ borderTop: `2px dashed ${colors.possible}` }, "possible reference between regions"),
+    edgeItem({ borderTop: `2px dotted ${colors.possible}`, opacity: 0.6 }, "possible reference not verified since it was copied in a move, or an edge under it went: it may be stale, and is scrubbed"),
     edgeItem({ borderTop: `2px solid ${colors.selected}` }, "selected's edges (others fade)"),
   );
 }
@@ -239,8 +239,8 @@ export class VisualizerApp extends Component {
                 recordingId: recording.id,
                 selected: model.selected,
                 onSelect: callback("select", select$),
-                showFlags: model.showFlags,
-                metaFlags: model.metaFlags,
+                showPossible: model.showPossible,
+                metaPossible: model.metaPossible,
                 showWeak: model.showWeak,
                 cohortColors: model.cohortColors,
                 cohortOutlines: model.cohortOutlines,
@@ -349,7 +349,7 @@ export class VisualizerApp extends Component {
       model.selected ? this.selection(view) : null,
       section(
         "Database",
-        muted(`${objects.length} objects · ${view.regions.filter((r) => !r.ghost && r.level === 0).length} regions · ${view.regions.filter((r) => r.level > 0).length} meta-regions · ${view.flags.length} entry flags · ${view.edges.length} edges`),
+        muted(`${objects.length} objects · ${view.regions.filter((r) => !r.ghost && r.level === 0).length} regions · ${view.regions.filter((r) => r.level > 0).length} meta-regions · ${view.possibleReferences.length} possible references · ${view.edges.length} edges`),
       ),
     ];
   }
@@ -361,7 +361,7 @@ export class VisualizerApp extends Component {
         ? view.deferrals.map((d) => div(chip(d.id, { color: d.kind === "ms" ? colors.held : colors.deferred }), muted(`until ${d.deadline}`)))
         : [muted("None.")])),
       section("Structure tasks", muted(view.structureTasks.length > 0 ? `Clusters to re-check: ${view.structureTasks.join(", ")}` : "None."), view.rehomeTasks.length > 0 ? div(muted(`To re-home or scrub (when nothing else is pending): ${view.rehomeTasks.join(", ")}`)) : null),
-      section("Sweep of entry flags", muted(sweepText(view))),
+      section("Sweep of possible references", muted(sweepText(view))),
     ];
   }
 
@@ -411,8 +411,8 @@ export class VisualizerApp extends Component {
       cluster.level > 0 ? list("holds", inside.map((region) => clusterChip(region.id))) : null,
       list("tree edges into it, from", cluster.entries.map((entry) => clusterChip(entry.cluster, `×${entry.count}`))),
       list("tree edges out of it, to", cluster.exits.map((exit) => clusterChip(exit.cluster, `×${exit.count}`))),
-      list(`entry flags on it (${cluster.flagsOn.length}): may be referenced from`, cluster.flagsOn.map((flag) => clusterChip(flag.source, flag.copied ? "copy" : ""))),
-      list("flagged on: may reference into", cluster.flagsFrom.map((target) => clusterChip(target))),
+      list(`possible references on it (${cluster.possibleFrom.length}): may be referenced from`, cluster.possibleFrom.map((possible) => clusterChip(possible.source, possible.copied ? "copy" : ""))),
+      list("possible references from it: may reference into", cluster.possibleInto.map((target) => clusterChip(target))),
       div({ style: { marginTop: "6px" } }, muted("A cluster can be suspended when no tree edge enters it, nothing in it is deferred, and everything explicitly unstable in it is in one cohort.")),
     );
   }
@@ -479,8 +479,8 @@ export class VisualizerApp extends Component {
           ...[1, 2, 4, 8, 16, 30].map((speed) => option({ value: String(speed), selected: speed === model.speed }, text(`${speed}/s`))),
         ),
       ),
-      checkbox({ label: "Flags", checked: model.showFlags, onChange: callback("flags", (checked) => { model.showFlags = checked; }) }),
-      checkbox({ label: "Meta flags", checked: model.metaFlags, onChange: callback("metaFlags", (checked) => { model.metaFlags = checked; }) }),
+      checkbox({ label: "Possible references", checked: model.showPossible, onChange: callback("possible", (checked) => { model.showPossible = checked; }) }),
+      checkbox({ label: "Between meta-regions too", checked: model.metaPossible, onChange: callback("metaPossible", (checked) => { model.metaPossible = checked; }) }),
       checkbox({ label: "Cohort outlines", checked: model.cohortOutlines, onChange: callback("cohortOutlines", (checked) => { model.cohortOutlines = checked; }) }),
       checkbox({ label: "Cohort colors", checked: model.cohortColors, onChange: callback("cohortColors", (checked) => { model.cohortColors = checked; }) }),
       checkbox({ label: "Weak", checked: model.showWeak, onChange: callback("weak", (checked) => { model.showWeak = checked; }) }),

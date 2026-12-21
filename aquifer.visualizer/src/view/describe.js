@@ -148,10 +148,10 @@ const STRUCTURE_OUTCOMES = {
   "re-homed": "re-homed: the part of it that hangs from another cluster moved there, so that each cluster stays one branch of the spanning tree",
   "at home": "checked where it hangs from: all of it hangs from one place (or what does not cannot move now)",
   "re-home skipped": "re-home skipped: it is inside a suspended or expanding cluster",
-  pinned: "it has more entry flags than the flag cap, so the object that drew most of them moved, with its subtree, to a region of its own; its former neighbours no longer share its referrers",
-  "flag verified": "scrub: one unverified entry flag (copied in a move, or an edge under it went) checked against its source region; the source does reference into the region, so the flag stays",
-  "flag removed": "scrub: one unverified entry flag (copied in a move, or an edge under it went) checked against its source region; nothing there references into the region, so the flag is removed",
-  "flags verified": "scrub: no unverified flags left to verify",
+  pinned: "it has more possible references than the possible reference cap, so the object that drew most of them moved, with its subtree, to a region of its own; its former neighbours no longer share its referrers",
+  "possible reference verified": "scrub: one unverified possible reference (copied in a move, or an edge under it went) checked against its source region; the source does reference into the region, so the possible reference stays",
+  "possible reference removed": "scrub: one unverified possible reference (copied in a move, or an edge under it went) checked against its source region; nothing there references into the region, so the possible reference is removed",
+  "possible references verified": "scrub: no unverified possible references left to verify",
   settling: "skipped: it is inside a materialized cluster that is still settling",
   suspended: "skipped: it is inside a suspended cluster",
   expanding: "skipped: it is inside a resumed cluster whose expansion is pending",
@@ -161,12 +161,12 @@ const STRUCTURE_OUTCOMES = {
   gone: "already gone",
 };
 
-/** The outcomes of a step of the background sweep of entry flags (Aquifer's invariant G8). */
+/** The outcomes of a step of the background sweep of possible references (Aquifer's invariant G8). */
 const SWEEP_OUTCOMES = {
-  "flag verified": "the next entry flag checked against its source region; the source does reference into the region, so the flag stays",
-  "flag removed": "the next entry flag checked against its source region; nothing there references into the region (or a region is gone), so the flag is removed",
-  "flag passed over": "the next entry flag names a meta-region as its source, too big to scan in a step, so it is passed over",
-  "round ended": "past the last flag: the round has ended, and the next begins after enough transactions",
+  "possible reference verified": "the next possible reference checked against its source region; the source does reference into the region, so the possible reference stays",
+  "possible reference removed": "the next possible reference checked against its source region; nothing there references into the region (or a region is gone), so the possible reference is removed",
+  "possible reference passed over": "the next possible reference names a meta-region as its source, too big to scan in a step, so it is passed over",
+  "round ended": "past the last possible reference: the round has ended, and the next begins after enough transactions",
 };
 
 /** One sentence for what a frame did. */
@@ -206,17 +206,17 @@ function summarize(frame, state, previous) {
       const items = [];
       if (frame.ids.length) items.push(`${frame.ids.length} object${frame.ids.length === 1 ? "" : "s"}`);
       if (frame.regions?.length) items.push(`suspended cluster${frame.regions.length === 1 ? "" : "s"} ${frame.regions.join(", ")}`);
-      const what = `Check ${items.join(" and ")} of ${frame.cohort}: look for a stable referrer of each, in its region and the regions flagged on it (for a suspended cluster: only from outside it, through the flags at its own level).`;
+      const what = `Check ${items.join(" and ")} of ${frame.cohort}: look for a stable referrer of each, in its region and the regions with possible references into it (for a suspended cluster: only from outside it, through the possible references at its own level).`;
       if (!frame.reclaimed) return what;
       return `${what} None found and nothing left to do, so the cohort is closed under "is referenced by": ${reclaimedText(deleted, frame)} in the same step.`;
     }
     case "reclaim":
       return `Reclaim ${frame.cohort}: closed under "is referenced by", so ${reclaimedText(deleted, frame)}.${frame.more ? " More of it is left for the next step: a step deletes at most its budget." : ""}`;
     case "sweep": {
-      // The flag the step took is where the sweep now is (meta/sweep).
+      // The possible reference the step took is where the sweep now is (meta/sweep).
       const at = state.get("meta/sweep")?.after;
-      const flag = at && frame.outcome !== "round ended" ? ` (${flagText(at)})` : "";
-      return `Sweep, when nothing else is to be done: ${SWEEP_OUTCOMES[frame.outcome] ?? frame.outcome}${flag}.`;
+      const named = at && frame.outcome !== "round ended" ? ` (${possibleReferenceText(at)})` : "";
+      return `Sweep, when nothing else is to be done: ${SWEEP_OUTCOMES[frame.outcome] ?? frame.outcome}${named}.`;
     }
     default:
       return frame.label ?? frame.kind;
@@ -284,18 +284,18 @@ function changesBetween(previousObjects, objects, previous, state) {
       const record = state.get(key);
       changes.push(record.level > 0 ? `meta-region ${after(key, "r/")} created at level ${record.level}` : `region ${after(key, "r/")} created`);
     }
-    if (key.startsWith("e/") && !previous.has(key)) changes.push(`flag ${flagText(key)} added${state.get(key) === "copy" ? ", copied in a move: unverified" : ""}`);
-    else if (key.startsWith("e/") && previous.get(key) === true && state.get(key) === "copy") changes.push(`flag ${flagText(key)} marked unverified: it may be stale, and is scrubbed`);
-    else if (key.startsWith("e/") && previous.get(key) === "copy" && state.get(key) === true) changes.push(`flag ${flagText(key)} verified`);
+    if (key.startsWith("e/") && !previous.has(key)) changes.push(`possible reference ${possibleReferenceText(key)} added${state.get(key) === "copy" ? ", copied in a move: unverified" : ""}`);
+    else if (key.startsWith("e/") && previous.get(key) === true && state.get(key) === "copy") changes.push(`possible reference ${possibleReferenceText(key)} marked unverified: it may be stale, and is scrubbed`);
+    else if (key.startsWith("e/") && previous.get(key) === "copy" && state.get(key) === true) changes.push(`possible reference ${possibleReferenceText(key)} verified`);
   }
   for (const key of previous.keys()) {
     if (key.startsWith("r/") && !state.has(key)) changes.push(`${kindOf(previous, after(key, "r/"))} ${after(key, "r/")} deleted`);
-    if (key.startsWith("e/") && !state.has(key)) changes.push(`flag ${flagText(key)} removed`);
+    if (key.startsWith("e/") && !state.has(key)) changes.push(`possible reference ${possibleReferenceText(key)} removed`);
   }
   return changes;
 }
 
-function flagText(key) {
+function possibleReferenceText(key) {
   const [, target, source] = key.split("/");
   return `${source} → ${target}`;
 }
@@ -338,8 +338,8 @@ export function describe(state, previous = new Map(), frame = null) {
       record,
       entries: [], // tree edges into it: { cluster, count }, from its P/ keys
       exits: [], // tree edges out of it, from its T/ keys
-      flagsOn: [], // entry flags on it: { source, copied }
-      flagsFrom: [], // clusters it is flagged on
+      possibleFrom: [], // possible references on it: { source, copied }
+      possibleInto: [], // clusters it has possible references into
     });
   }
   for (const [key, value] of state) {
@@ -352,7 +352,7 @@ export function describe(state, previous = new Map(), frame = null) {
   for (const object of shown.values()) {
     if (!object.region) continue;
     if (!regions.has(object.region)) {
-      regions.set(object.region, { id: object.region, level: 0, container: null, members: 0, objects: 0, pending: false, ghost: true, suspended: null, record: null, entries: [], exits: [], flagsOn: [], flagsFrom: [] });
+      regions.set(object.region, { id: object.region, level: 0, container: null, members: 0, objects: 0, pending: false, ghost: true, suspended: null, record: null, entries: [], exits: [], possibleFrom: [], possibleInto: [] });
     }
     if (object.display !== "reclaimed") regions.get(object.region).members++;
   }
@@ -360,13 +360,13 @@ export function describe(state, previous = new Map(), frame = null) {
     if (region.level > 0) region.members = [...regions.values()].filter((other) => other.container === region.id).length;
   }
 
-  const flags = entries(state, "e/").map(([key, value]) => {
+  const possibleReferences = entries(state, "e/").map(([key, value]) => {
     const [target, source] = key.split("/");
-    return { id: `flag:${source}>${target}`, source, target, copied: value === "copy", level: state.get(`r/${target}`)?.level ?? 0 };
-  }).filter((flag) => regions.has(flag.source) && regions.has(flag.target));
-  for (const flag of flags) {
-    regions.get(flag.target).flagsOn.push({ source: flag.source, copied: flag.copied });
-    regions.get(flag.source).flagsFrom.push(flag.target);
+    return { id: `possible:${source}>${target}`, source, target, copied: value === "copy", level: state.get(`r/${target}`)?.level ?? 0 };
+  }).filter((possible) => regions.has(possible.source) && regions.has(possible.target));
+  for (const possible of possibleReferences) {
+    regions.get(possible.target).possibleFrom.push({ source: possible.source, copied: possible.copied });
+    regions.get(possible.source).possibleInto.push(possible.target);
   }
 
   const activeCohorts = [...cohorts.values()]
@@ -396,12 +396,12 @@ export function describe(state, previous = new Map(), frame = null) {
     objects: [...shown.values()],
     edges: edgesOf(shown),
     regions: [...regions.values()],
-    flags,
+    possibleReferences,
     cohorts: activeCohorts,
     deferrals,
     structureTasks: entries(state, "s/").map(([id]) => id),
     rehomeTasks: [...entries(state, "x/"), ...entries(state, "z/")].map(([id]) => id),
-    // The background sweep of entry flags: the flag it verified last, null between rounds.
+    // The background sweep of possible references: the possible reference it verified last, null between rounds.
     sweep: state.get("meta/sweep") ?? null,
     clock: state.get("meta/clock") ?? 0,
     highlight: {

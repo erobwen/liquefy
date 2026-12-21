@@ -100,18 +100,18 @@ const style = [
   // Where a cut object used to hang: not an edge of the database, only of the picture.
   { selector: "edge.former", style: { width: 1.5, "line-style": "dashed", "line-dash-pattern": [3, 4], "line-color": colors.tree, "target-arrow-color": colors.tree, "curve-style": "straight", opacity: 0.4 } },
   { selector: "edge.weak", style: { "line-style": "dotted", "line-color": colors.weak, "target-arrow-color": colors.weak } },
-  { selector: "edge.flag", style: { width: 1.5, "line-style": "dashed", "line-color": colors.flag, "target-arrow-color": colors.flag, opacity: 0.8 } },
-  { selector: "edge.flag.copied", style: { "line-style": "dotted", opacity: 0.45 } },
-  { selector: "edge.flag.meta", style: { width: 1, "line-style": "dashed", opacity: 0.45 } },
+  { selector: "edge.possible", style: { width: 1.5, "line-style": "dashed", "line-color": colors.possible, "target-arrow-color": colors.possible, opacity: 0.8 } },
+  { selector: "edge.possible.copied", style: { "line-style": "dotted", opacity: 0.45 } },
+  { selector: "edge.possible.meta", style: { width: 1, "line-style": "dashed", opacity: 0.45 } },
   { selector: "edge.dimmed", style: { opacity: 0.25 } },
   { selector: "edge.selected", style: { "line-color": colors.selected, "target-arrow-color": colors.selected, opacity: 1, label: "data(label)", "font-size": 8, "text-background-color": "#ffffff", "text-background-opacity": 0.8 } },
 ];
 
 /** The Cytoscape elements for a view, as a Map from id to { group, data, classes }. */
-function elementsOf(view, { selected, showFlags, metaFlags, showWeak, cohortColors, strictTree }) {
+function elementsOf(view, { selected, showPossible, metaPossible, showWeak, cohortColors, strictTree }) {
   const elements = new Map();
   const { highlight } = view;
-  // A selected cluster, or the region of a selected object: only its flags are shown.
+  // A selected cluster, or the region of a selected object: only its possible references are shown.
   const selectedCluster = selected?.startsWith("R:") ? selected.slice(2) : null;
   const focus = selected === null ? null : selectedCluster ?? view.objects.find((object) => object.id === selected)?.region ?? null;
   for (const region of view.regions) {
@@ -176,19 +176,19 @@ function elementsOf(view, { selected, showFlags, metaFlags, showWeak, cohortColo
     if (selected !== null && selectedCluster === null) classes.push(edge.source === selected || edge.target === selected ? "selected" : "dimmed");
     elements.set(edge.id, { group: "edges", data: { id: edge.id, source: edge.source, target: edge.target, label: edge.label }, classes: classes.join(" ") });
   }
-  if (showFlags) {
-    for (const flag of view.flags) {
-      const touches = focus !== null && (flag.source === focus || flag.target === focus);
+  if (showPossible) {
+    for (const possible of view.possibleReferences) {
+      const touches = focus !== null && (possible.source === focus || possible.target === focus);
       if (focus !== null && !touches) continue;
-      if (flag.level > 0 && !metaFlags && !touches) continue;
-      elements.set(flag.id, { group: "edges", data: { id: flag.id, source: `R:${flag.source}`, target: `R:${flag.target}` }, classes: `flag${flag.level > 0 ? " meta" : ""}${flag.copied ? " copied" : ""}` });
+      if (possible.level > 0 && !metaPossible && !touches) continue;
+      elements.set(possible.id, { group: "edges", data: { id: possible.id, source: `R:${possible.source}`, target: `R:${possible.target}` }, classes: `possible${possible.level > 0 ? " meta" : ""}${possible.copied ? " copied" : ""}` });
     }
   }
   return elements;
 }
 
 export class GraphView extends DOMNodeComponent {
-  setProperties({ view, recordingId, selected = null, onSelect = null, showFlags = true, metaFlags = false, showWeak = true, cohortColors = false, cohortOutlines = true, treeLayout = false, fitRequest = 0 }) {
+  setProperties({ view, recordingId, selected = null, onSelect = null, showPossible = true, metaPossible = false, showWeak = true, cohortColors = false, cohortOutlines = true, treeLayout = false, fitRequest = 0 }) {
     this.treeLayout = treeLayout;
     this.cohortColors = cohortColors;
     this.cohortOutlines = cohortOutlines;
@@ -196,8 +196,8 @@ export class GraphView extends DOMNodeComponent {
     this.recordingId = recordingId;
     this.selected = selected;
     this.onSelect = onSelect;
-    this.showFlags = showFlags;
-    this.metaFlags = metaFlags;
+    this.showPossible = showPossible;
+    this.metaPossible = metaPossible;
     this.showWeak = showWeak;
     this.fitRequest = fitRequest;
   }
@@ -235,7 +235,7 @@ export class GraphView extends DOMNodeComponent {
     const { cy } = u;
     const fresh = u.recordingId !== this.recordingId;
     u.recordingId = this.recordingId;
-    const wanted = elementsOf(this.view, { selected: this.selected, showFlags: this.showFlags, metaFlags: this.metaFlags, showWeak: this.showWeak, cohortColors: this.cohortColors, strictTree: this.treeLayout });
+    const wanted = elementsOf(this.view, { selected: this.selected, showPossible: this.showPossible, metaPossible: this.metaPossible, showWeak: this.showWeak, cohortColors: this.cohortColors, strictTree: this.treeLayout });
     let structureChanged = fresh;
     // The tree, when it is drawn as one: a change of it, such as a new parent, is a change of
     // the layout though no element came or went.

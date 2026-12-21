@@ -66,7 +66,7 @@ export class Collector {
       suspendedMeta: 0,
       regionsReclaimed: 0,
       structure: {},
-      /** The outcomes of the background sweep of entry flags (invariant G8). */
+      /** The outcomes of the background sweep of possible references (invariant G8). */
       sweep: {},
     };
   }
@@ -164,7 +164,7 @@ export class Collector {
    *      same step if the check rescued nothing
    *   2. a due deferral
    *   3. structure tasks and the other cohorts' ladders, alternately (cohorts round-robin)
-   *   4. when there is nothing else, a step of the background sweep of entry flags (G8)
+   *   4. when there is nothing else, a step of the background sweep of possible references (G8)
    *
    * Ready cohorts only come from work done in 2 and 3, so they cannot starve the rest; and
    * alternating keeps structure tasks (pure housekeeping) from delaying marking, and the
@@ -236,7 +236,7 @@ export class Collector {
         return true;
       }
 
-      // Re-home tasks, and then flag scrubs, wait until no other structure task is pending:
+      // Re-home tasks, and then possible reference scrubs, wait until no other structure task is pending:
       // they are the lazy ones.
       const structure = gc.tx.first("s/") ?? gc.tx.first("x/") ?? gc.tx.first("z/");
       const active = gc.hasActiveCohorts();
@@ -249,7 +249,7 @@ export class Collector {
         return true;
       }
 
-      // Nothing else to do: a step of the background sweep of entry flags, if a round is under
+      // Nothing else to do: a step of the background sweep of possible references, if a round is under
       // way or due (G8). It is the lowest priority work there is.
       if (!active) return this.sweepStep(gc);
       // Round robin over the active cohorts, one key read a step (K1).
@@ -261,7 +261,7 @@ export class Collector {
     }
   }
 
-  /** A step of the background sweep of entry flags (invariant G8). False if there is none to take. */
+  /** A step of the background sweep of possible references (invariant G8). False if there is none to take. */
   sweepStep(gc) {
     if (!gc.options.sweep) return false;
     const outcome = runSweepStep(gc);
@@ -571,14 +571,14 @@ export class Collector {
    * Checks a suspended cluster (§10.2, region item): looks for referrers of its implicit
    * objects from outside it. Edges inside it come from the same cohort and are never read.
    *
-   * Edges from outside are covered by the flags on the cluster at its own level (invariant G2).
-   * A flagged source at level k can be as big as the cluster, or much bigger (the top-level
+   * Edges from outside are covered by the possible references on the cluster at its own level (invariant G2).
+   * A possible source at level k can be as big as the cluster, or much bigger (the top-level
    * cluster that holds the parent of a deleted branch), so it is not scanned whole. Instead the
-   * sources are narrowed one level down for each member of the cluster: the member's flags that
+   * sources are narrowed one level down for each member of the cluster: the member's possible references that
    * name clusters inside a source (or one that holds it). A member with none is passed over, and
    * the others are gone into, down to level 0, where the source regions are scanned for edges
    * into the target region. By G2, a pair (target, source) with no narrower pair below it has no
-   * edge at all, and its flag is stale and is deleted, as is a level-0 flag whose scan found
+   * edge at all, and its possible reference is stale and is deleted, as is a level-0 possible reference whose scan found
    * nothing. A source inside a cluster suspended in this cohort is skipped wholesale: everything
    * in it is in the cohort.
    *
@@ -589,7 +589,7 @@ export class Collector {
    * A source region is not read whole: the edge index ordered by target gives the edges into
    * the target region's objects (GcState.referrersIn), one range for each pair of regions.
    *
-   * A step does a budget of this (B1): a member whose flags are read counts for one, and so
+   * A step does a budget of this (B1): a member whose possible references are read counts for one, and so
    * does a source region whose edges into a target are read. When the budget is spent, the
    * check stops after the member it is in, down to one level-0 region; the
    * cluster record keeps how far it came (`checked`: the member finished last, as the path of
@@ -599,7 +599,7 @@ export class Collector {
    * as what changes after a whole check is: an edge added from a stable object materializes the
    * cluster in the barrier, and so does a referrer that is rescued, when it expands (U4); a
    * source that was passed over as suspended and is materialized queues the check again, from
-   * the start (GcState.settle). A flag above level 0 is deleted as stale only by a step that
+   * the start (GcState.settle). A possible reference above level 0 is deleted as stale only by a step that
    * went through all of its target: one that began or ended inside it does not know what the
    * other steps found.
    *
@@ -634,24 +634,24 @@ export class Collector {
     });
 
     /**
-     * The sources to look at for a target: of the clusters flagged on it, those inside one of
-     * `outer`, the sources of its container, and those of `outer` inside one of them (a flag
-     * may name a container of what the level above names). At the top every flag counts. Each
+     * The sources to look at for a target: of the clusters with possible references into it, those inside one of
+     * `outer`, the sources of its container, and those of `outer` inside one of them (a possible reference
+     * may name a container of what the level above names). At the top every possible reference counts. Each
      * comes with the outer sources it stands for, and those that need no look are found at once.
      */
     const sourcesOf = (target, outer, found) => {
       cost++;
       let holders = null; // a cluster → the outer sources inside it
       const sources = new Map();
-      for (const flagged of gc.flagSources(target)) {
-        if (!gc.regionExists(flagged)) {
-          gc.deleteFlag(target, flagged);
+      for (const possibleSource of gc.possibleSources(target)) {
+        if (!gc.regionExists(possibleSource)) {
+          gc.deletePossibleReference(target, possibleSource);
           continue;
         }
         const stands = [];
-        if (outer === null) stands.push([flagged, flagged]);
+        if (outer === null) stands.push([possibleSource, possibleSource]);
         else {
-          for (const above of chainOf(flagged)) if (outer.has(above)) stands.push([flagged, above]);
+          for (const above of chainOf(possibleSource)) if (outer.has(above)) stands.push([possibleSource, above]);
           if (stands.length === 0) {
             if (holders === null) {
               holders = new Map();
@@ -662,7 +662,7 @@ export class Collector {
                 }
               }
             }
-            for (const source of holders.get(flagged) ?? []) stands.push([source, source]);
+            for (const source of holders.get(possibleSource) ?? []) stands.push([source, source]);
           }
         }
         for (const [source, above] of stands) {
@@ -732,7 +732,7 @@ export class Collector {
       }
       for (const [source, above] of sources) {
         if (mine.has(source)) for (const outer of above) found.add(outer);
-        else gc.deleteFlag(target, source);
+        else gc.deletePossibleReference(target, source);
       }
       return undefined;
     };
@@ -824,14 +824,14 @@ export class Collector {
       for (const cohort of cohorts) items += cohort.pending.expand + cohort.pending.mark + cohort.pending.check;
       const count = (prefix) => tx.keys(prefix).length;
       const scrubs = count("z/");
-      // The background sweep of entry flags (G8) is not work that is waiting: it is done when
-      // there is none. Where it is: under way (the flag verified last), or between rounds.
+      // The background sweep of possible references (G8) is not work that is waiting: it is done when
+      // there is none. Where it is: under way (the possible reference verified last), or between rounds.
       const sweep = tx.get(SWEEP_KEY) ?? null;
       return {
         cohorts: cohorts.length,
         items,
         structureTasks: count("s/") + count("x/") + scrubs,
-        scrubs, // of those: regions whose unverified flags are to be scrubbed (G7, G9)
+        scrubs, // of those: regions whose unverified possible references are to be scrubbed (G7, G9)
         deferrals: count("d/") + count("h/"),
         sweep: sweep === null ? null : { underWay: sweep.after !== null, after: sweep.after, lastEnded: sweep.ended },
       };

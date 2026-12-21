@@ -12,7 +12,7 @@
  * same length.
  *
  * A structure task runs as one collector step. It only moves membership and maintains entry
- * flags, counters and tree-edge counts (invariants G1, G2, G4, A1, A2): it never changes a tree
+ * possible references, counters and tree-edge counts (invariants G1, G2, G4, A1, A2): it never changes a tree
  * parent, a cohort or a deferral.
  */
 
@@ -52,7 +52,7 @@ export function runStructureTask(gc, cluster) {
     }
   }
   if (record.level === 0) {
-    if (record.flags > gc.options.flagCap && pin(gc, cluster)) return "pinned";
+    if (record.flags > gc.options.possibleReferenceCap && pin(gc, cluster)) return "pinned";
     const { weight } = record;
     const cap = gc.options.regionCap;
     if (weight > cap) return splitRegion(gc, cluster) ? "split" : "unsplittable";
@@ -66,17 +66,17 @@ export function runStructureTask(gc, cluster) {
   return "kept";
 }
 
-/** Deletes an empty cluster, with its flags and the flags its mirrors list. */
+/** Deletes an empty cluster, with its possible references and the possible references its mirrors list. */
 function deleteCluster(gc, cluster) {
   const { container } = gc.cluster(cluster);
-  gc.dropFlags(cluster);
+  gc.dropPossibleReferences(cluster);
   // An empty cluster has no tree edges; these are only cleared for safety.
   gc.settleCounts();
   for (const key of gc.tx.keys(keys.treeOutPrefix(cluster))) gc.tx.delete(key);
   for (const key of gc.tx.keys(keys.treeInPrefix(cluster))) gc.tx.delete(key);
   gc.deleteClusterRecord(cluster);
   gc.detachCluster(cluster, container);
-  // Flags elsewhere that name a deleted level-0 region are now stale; lookups delete them (G2).
+  // Possible references elsewhere that name a deleted level-0 region are now stale; lookups delete them (G2).
 }
 
 /** Puts every top-level cluster into one new cluster, one level up. */
@@ -93,7 +93,7 @@ function addLevel(gc, tops, level) {
     gc.tx.put(keys.regionMemberKey(top, id), true);
   }
   gc.putCluster(record);
-  // The new level has a single cluster: no flags or tree-edge counts are needed at it.
+  // The new level has a single cluster: no possible references or tree-edge counts are needed at it.
 }
 
 /** The top level is a single meta-region: its members become the top level. */
@@ -104,7 +104,7 @@ function removeLevel(gc, top) {
     gc.tx.put(keys.topKey(id), true);
     gc.scheduleStructure(id);
   }
-  gc.dropFlags(top);
+  gc.dropPossibleReferences(top);
   gc.deleteClusterRecord(top);
   gc.tx.delete(keys.topKey(top));
 }
@@ -178,50 +178,50 @@ function mergeRegion(gc, region, weight) {
 }
 
 /**
- * Moves `moved` (a subset of the loaded region `from`) into region `to`, keeping flag coverage
+ * Moves `moved` (a subset of the loaded region `from`) into region `to`, keeping possible reference coverage
  * (invariant G2). A split or merge stays in one container, and then nothing changes above level
  * 0; a re-home may cross meta-regions, and then the same holds at every level where the two
- * regions' containers differ (copyFlags for the target side, coverEdge for the edges):
- *   - target side: edges into the moved objects from other regions were covered by flags on
+ * regions' containers differ (copyPossibleReferences for the target side, coverEdge for the edges):
+ *   - target side: edges into the moved objects from other regions were covered by possible references on
  *     `from`; `to` gets copies of all of them (conservative);
  *   - edges between the moved objects and the rest of `from` become cross-region;
  *   - the moved objects' edges to other regions now come from `to`.
  * Counters and tree-edge counts follow in GcState.updateMeta.
  */
 function moveObjects(gc, loaded, moved, to, from) {
-  copyFlags(gc, from, to, false);
+  copyPossibleReferences(gc, from, to, false);
 
   for (const id of moved) gc.setRegion(id, to, loaded.weight.get(id));
 
   for (const id of loaded.members) {
     for (const target of loaded.targets.get(id)) gc.coverEdge(id, target);
   }
-  // The edges of what moved have left `from`: the flags that name `from` for them may be stale
+  // The edges of what moved have left `from`: the possible references that name `from` for them may be stale
   // now (G9). Their targets' metadata was read by coverEdge just above.
   for (const id of moved) {
     for (const target of loaded.targets.get(id)) {
       const meta = gc.meta(target);
-      if (meta) gc.suspectFlag(meta.region, from);
+      if (meta) gc.suspectPossibleReference(meta.region, from);
     }
   }
 }
 
 /**
- * Pinning (§14). A region with more flags than flagCap is referenced from many regions, usually
+ * Pinning (§14). A region with more possible references than possibleReferenceCap is referenced from many regions, usually
  * because of one object in it: a font, a style, a user. Every check of anything else in the
  * region then scans all those referrers. So the object that drew the most source regions
- * (`attracts` in its metadata, counted when a flag is first written for an edge to it), if it
+ * (`attracts` in its metadata, counted when a possible reference is first written for an edge to it), if it
  * drew at least half the cap, moves with its internal subtree to a region of its own, marked
- * `pinned`: nothing merges into it and it merges into nothing. New referrers then flag that
+ * `pinned`: nothing merges into it and it merges into nothing. New referrers then possible reference that
  * region only.
  *
- * Both regions keep all the flags, and it is not known which are still true of which. They are
+ * Both regions keep all the possible references, and it is not known which are still true of which. They are
  * marked as copies and scrubbed (runScrubTask).
  */
 function pin(gc, region) {
   const loaded = loadRegion(gc, region);
   let popular = null;
-  let most = gc.options.flagCap / 2;
+  let most = gc.options.possibleReferenceCap / 2;
   for (const id of loaded.members) {
     const attracts = gc.meta(id).attracts ?? 0;
     if (attracts >= most) {
@@ -244,72 +244,72 @@ function pin(gc, region) {
   const to = gc.newCluster(0, gc.cluster(region).container);
   gc.patchCluster(to, { pinned: true });
   moveObjects(gc, loaded, moved, to, region);
-  for (const source of gc.flagSources(region)) gc.tx.put(keys.flagKey(region, source), "copy");
+  for (const source of gc.possibleSources(region)) gc.tx.put(keys.possibleReferenceKey(region, source), "copy");
   gc.scheduleScrub(region);
   gc.scheduleScrub(to);
   return true;
 }
 
 /**
- * Verifies one copied flag on a region: scans its source region for an edge into the region,
- * and keeps the flag as true or deletes it. Flags may be stale and are cleaned up by the checks
+ * Verifies one copied possible reference on a region: scans its source region for an edge into the region,
+ * and keeps the possible reference as true or deletes it. Possible references may be stale and are cleaned up by the checks
  * that meet them (invariant G2); this does it ahead of time, one source region a step, where
  * many are known to be stale: after a pin.
  */
 export function runScrubTask(gc, region) {
   gc.unschedule(keys.scrubKey(region));
   if (!gc.regionExists(region)) return "gone";
-  const prefix = keys.flagPrefix(region);
+  const prefix = keys.possibleReferencePrefix(region);
   let members = null;
   for (const [key, value] of gc.tx.range(prefix)) {
     if (value !== "copy") continue;
     const source = key.slice(prefix.length);
     if (!gc.regionExists(source)) {
-      gc.deleteFlag(region, source);
+      gc.deletePossibleReference(region, source);
       continue;
     }
     if (gc.cluster(source).level > 0) {
-      gc.tx.put(key, true); // a meta-region is too big to scan here: the flag stays
+      gc.tx.put(key, true); // a meta-region is too big to scan here: the possible reference stays
       continue;
     }
     members ??= new Set(gc.regionMembers(region));
-    const real = isFlagReal(gc, source, members);
+    const real = isPossibleReferenceReal(gc, source, members);
     if (real) gc.tx.put(key, true);
-    else gc.deleteFlag(region, source);
+    else gc.deletePossibleReference(region, source);
     gc.scheduleScrub(region);
-    return real ? "flag verified" : "flag removed";
+    return real ? "possible reference verified" : "possible reference removed";
   }
-  return "flags verified";
+  return "possible references verified";
 }
 
 /**
  * Whether anything in a level-0 region references an object of a set, the members of another
  * level-0 region: a complete scan of the source for edges into them, in one transaction, as a
- * flag's deletion needs (invariant G2). With the edge index, the edges into each member are read,
+ * possible reference's deletion needs (invariant G2). With the edge index, the edges into each member are read,
  * not all of the source's (Y2).
  */
-function isFlagReal(gc, source, members) {
+function isPossibleReferenceReal(gc, source, members) {
   return gc.options.edgeIndex
     ? [...members].some((member) => gc.referencedFrom(source, member))
     : gc.edgesOfRegion(source).some((edge) => members.has(edge.target));
 }
 
-/** Where the background sweep of entry flags is: { after, ended } (runSweepStep). */
+/** Where the background sweep of possible references is: { after, ended } (runSweepStep). */
 export const SWEEP_KEY = "meta/sweep";
 
 /**
- * One step of the background sweep of entry flags (invariant G8). The checks and scrubs clean up
- * the stale flags they meet (G2, G7); a flag that nothing meets stays: on a region that is never
- * checked, such as one left with flags by a long chain of references across the database that
- * was later removed. The sweep goes through all flags in key order, one a step, and verifies it
+ * One step of the background sweep of possible references (invariant G8). The checks and scrubs clean up
+ * the stale possible references they meet (G2, G7); a possible reference that nothing meets stays: on a region that is never
+ * checked, such as one left with possible references by a long chain of references across the database that
+ * was later removed. The sweep goes through all possible references in key order, one a step, and verifies it
  * as a scrub does: it is kept as true or deleted.
  *
  * It is the lowest priority work there is: the collector runs it only when it has nothing else
- * to do (Collector.stepWith). A round, from the first flag to the last, begins once `sweepInterval`
- * application transactions have committed since the last one ended: flags only go stale through
+ * to do (Collector.stepWith). A round, from the first possible reference to the last, begins once `sweepInterval`
+ * application transactions have committed since the last one ended: possible references only go stale through
  * transactions, and a sweep that began again at once would keep the collector from being idle.
  *
- * A flag whose source is a meta-region is passed over: verifying it would scan every region
+ * A possible reference whose source is a meta-region is passed over: verifying it would scan every region
  * inside the source, more than a step should take. Returns the outcome, or null if no round is
  * under way and none is due.
  */
@@ -331,17 +331,17 @@ export function runSweepStep(gc) {
   gc.tx.put(SWEEP_KEY, { after: key, ended: state.ended });
   const [, target, source] = key.split("/");
   if (!gc.regionExists(target) || !gc.regionExists(source)) {
-    gc.deleteFlag(target, source);
-    return "flag removed";
+    gc.deletePossibleReference(target, source);
+    return "possible reference removed";
   }
-  if (gc.cluster(target).level > 0 || gc.cluster(source).level > 0) return "flag passed over";
-  const real = isFlagReal(gc, source, new Set(gc.regionMembers(target)));
+  if (gc.cluster(target).level > 0 || gc.cluster(source).level > 0) return "possible reference passed over";
+  const real = isPossibleReferenceReal(gc, source, new Set(gc.regionMembers(target)));
   if (!real) {
-    gc.deleteFlag(target, source);
-    return "flag removed";
+    gc.deletePossibleReference(target, source);
+    return "possible reference removed";
   }
   if (gc.tx.get(key) !== true) gc.tx.put(key, true);
-  return "flag verified";
+  return "possible reference verified";
 }
 
 // ---- Level k ≥ 1 ----
@@ -399,35 +399,35 @@ function mergeCluster(gc, cluster, members) {
 
 /**
  * Moves member clusters from meta-region `from` to `to`. Nothing below the moved members is
- * read: flags are copied (copyFlags), and counters and tree-edge counts come from the members'
+ * read: possible references are copied (copyPossibleReferences), and counters and tree-edge counts come from the members'
  * own records and T/ and P/ keys.
  */
 function moveClusters(gc, moved, from, to) {
-  copyFlags(gc, from, to, true);
+  copyPossibleReferences(gc, from, to, true);
   for (const id of moved) moveCluster(gc, id, from, to);
   gc.scheduleStructure(from);
   gc.scheduleStructure(to);
 }
 
 /**
- * Keeps flag coverage (invariant G2) when members move from `from` to `to`, by copying
+ * Keeps possible reference coverage (invariant G2) when members move from `from` to `to`, by copying
  * instead of recomputing (§6.6). At their level, and at every level above where their
  * containers still differ (a move across meta-regions):
- *   - target side: `to` gets copies of the flags on `from`, and a flag naming `from`;
+ *   - target side: `to` gets copies of the possible references on `from`, and a possible reference naming `from`;
  *   - source side (cluster moves; object moves cover their edges one by one instead): every
- *     flag naming `from`, found through its E/ mirrors, gets a copy naming `to`, and since
- *     edges between the two may now cross, each gets a flag naming the other.
+ *     possible reference naming `from`, found through its E/ mirrors, gets a copy naming `to`, and since
+ *     edges between the two may now cross, each gets a possible reference naming the other.
  */
-function copyFlags(gc, from, to, sourceSide) {
+function copyPossibleReferences(gc, from, to, sourceSide) {
   while (from !== to && from !== null && to !== null) {
-    for (const source of gc.flagSources(from)) if (source !== to) gc.ensureFlag(to, source, true);
+    for (const source of gc.possibleSources(from)) if (source !== to) gc.ensurePossibleReference(to, source, true);
     // What stays in `from` may reference what moved: that edge crosses now. (Found by the
     // fuzzer, for a re-home across meta-regions: the referrer was in another region of the
     // old meta-region, so nothing at level 0 changed for it.)
-    gc.ensureFlag(to, from, true);
+    gc.ensurePossibleReference(to, from, true);
     if (sourceSide) {
-      for (const target of gc.mirrorTargets(from)) if (target !== to) gc.ensureFlag(target, to, true);
-      gc.ensureFlag(from, to, true);
+      for (const target of gc.mirrorTargets(from)) if (target !== to) gc.ensurePossibleReference(target, to, true);
+      gc.ensurePossibleReference(from, to, true);
     }
     from = gc.cluster(from).container;
     to = gc.cluster(to).container;

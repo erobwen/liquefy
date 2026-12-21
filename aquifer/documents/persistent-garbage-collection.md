@@ -100,7 +100,7 @@ It avoids most global work. However, garbage cycles that span partitions still r
 3. **Edges are keyed by source only, and the reverse direction is abstract.**
    - A region's edges, local and outgoing, are read through one function, `edgesOfRegion(R)`. It either reads the members' object records, or a range of an optional index `y/<region(a)>/<a>/<b>` (§5.5).
    - There is no per-edge reverse index, not even inside a region. Local incoming references are computed in memory from that range read.
-   - The target side keeps only conservative **entry flags**: *"region or meta-region C may reference into me."* When a region has too many flags, they are coarsened to meta-region level.
+   - The target side keeps only conservative **possible references**: *"region or meta-region C may reference into me."* When a region has too many possible references, they are coarsened to meta-region level.
    - Moving a target object never rewrites any key that points at it.
 
 4. **The spanning tree certifies reachability; regions only make it cheaper.** There are no entry-to-exit reachability summaries (original proposal §12.6). Region-level reasoning is used only where a whole region shares one state: an entire region becomes unstable at once (*suspension*), comes back at once (*resume*), or is deleted at once.
@@ -135,8 +135,8 @@ It avoids most global work. However, garbage cycles that span partitions still r
 | `r/<region>` | region record (§6.10) | Region and meta-region bookkeeping, at every level |
 | `m/<region>/<member>` | — | Membership: objects in a region, or regions in a meta-region |
 | `y/<srcR>/<src>/<tgt>` | count | Reference edges, keyed by source only. The count covers several fields of `src` that point at `tgt`. This is an optional index of the references in the object records (§5.5). |
-| `E/<srcM>/<tgtC>` | — | Mirror of each entry flag whose source is a *meta-region*, so that splitting that meta-region can find the flags naming it (§6.6) |
-| `e/<tgtC>/<srcC>` | `{refining}` | **Entry flag:** "something in srcC *may* reference into tgtC". Conservative, and kept at every level of the target (§6.6). |
+| `E/<srcM>/<tgtC>` | — | Mirror of each possible reference whose source is a *meta-region*, so that splitting that meta-region can find the possible references naming it (§6.6) |
+| `e/<tgtC>/<srcC>` | `{refining}` | **Possible reference:** "something in srcC *may* reference into tgtC". Conservative, and kept at every level of the target (§6.6). |
 | `t/<parent>/<child>` | — | Spanning-tree child edges |
 | `T/<parentR>/<childR>` | count | Tree edges between regions, at every level |
 | `c/<cohort>` | cohort record and worklists | Collector state |
@@ -154,7 +154,7 @@ Useful queries are then single range scans:
 - Which regions or meta-regions may reference into R: prefix `e/R/`
 - Tree children of `p`: prefix `t/p/`
 
-"Who references `b`?" is answered by reading `y/region(b)/` for local referrers, plus `y/` of every source named by a flag in `e/region(b)/`, and filtering for `b` (§5).
+"Who references `b`?" is answered by reading `y/region(b)/` for local referrers, plus `y/` of every source named by a possible reference in `e/region(b)/`, and filtering for `b` (§5).
 
 ## 4.3 Reference counts per object pair
 
@@ -165,12 +165,12 @@ An edge key carries a count of how many fields of `src` point at `tgt`. A tree e
 Not every reference should keep its target alive. Indexes, caches, "recently used" lists, activity logs and backlink tables reference objects that are owned elsewhere. If those references were strong:
 
 - the object could never be collected until every index entry had been removed, and
-- the entry flags of every indexed region would name the index. A **hub** source like a full-text index references so many regions that its flags on any target get coarsened, and a check of a dying target would then scan the whole index (§5.3).
+- the possible references of every indexed region would name the index. A **hub** source like a full-text index references so many regions that its possible references on any target get coarsened, and a check of a dying target would then scan the whole index (§5.3).
 
 So the object model distinguishes **weak references**. A weak reference:
 
 - is stored in the object record like any other field, and is included in `y/` with a `weak` marker, or kept out of `y/` entirely;
-- is ignored by the collector: it creates no entry flag, never rescues, never counts as a referrer in a check, and is never a tree edge;
+- is ignored by the collector: it creates no possible reference, never rescues, never counts as a referrer in a check, and is never a tree edge;
 - may dangle after its target is reclaimed. Resolving a dangling weak reference yields `null`, and the holder is expected to drop or repair the entry. Reclamation writes no tombstone unless the layer above asks for one (the `tombstone` hook, [backlog](backlog.md), "The interface upward"); an id that does not resolve is simply gone.
 
 Indexes maintained as ordinary persistent structures (whitepaper §5) should hold their entries weakly and tolerate dangling entries, which is how database indexes behave anyway. (Deepwell's secondary indexes do, and take the entries of reclaimed members out with the index's own code; its primary indexes, the collections that own their members, hold them strongly: its [indexes](../../deepwell/documents/indexes.md), section 9.) Whether a field is weak is declared by the application class.
@@ -184,17 +184,17 @@ The original proposal's scalability concern (§11) is a single object, the defau
 ## 5.1 What is stored, and what is not
 
 - **Edges are stored once, on the source side**, as `y/<srcRegion>/<src>/<tgt>`. A million documents referencing the font produce a million keys spread over the documents' own regions. No record grows with the font's popularity.
-- **No reverse reference is stored per edge.** The font's side has only **entry flags**: `e/F/X` means "something in X may reference into region F", where X is a region or a meta-region.
-- **Flags are coarsened.** When F has more than `K` flags (for example 32), flags from regions in the same meta-region are replaced by a single flag naming that meta-region (§6.6). The number of flags per region is therefore bounded, independently of popularity.
+- **No reverse reference is stored per edge.** The font's side has only **possible references**: `e/F/X` means "something in X may reference into region F", where X is a region or a meta-region.
+- **Possible references are coarsened.** When F has more than `K` possible references (for example 32), possible references from regions in the same meta-region are replaced by a single possible reference naming that meta-region (§6.6). The number of possible references per region is therefore bounded, independently of popularity.
 
-Take a font collection `fontCollection` with the children `fontA` and `fontB`, all in region F. It is referenced from 10,000 document regions. F then carries a few flags such as "meta-region M7 may reference into me". Nothing on the target side says *which* object in F is referenced, or how often.
+Take a font collection `fontCollection` with the children `fontA` and `fontB`, all in region F. It is referenced from 10,000 document regions. F then carries a few possible references such as "meta-region M7 may reference into me". Nothing on the target side says *which* object in F is referenced, or how often.
 
 ## 5.2 What it costs
 
-- **Adding a reference** writes one `y/` key, and makes sure a covering flag exists on the target's region at each level (§9.1). Usually it already exists, so that is a point lookup. A new flag is written only the first time some region references into F.
-- **Removing a reference** deletes or decrements one `y/` key. When the last reference between the two objects goes and they are in different regions, the flag under it is marked for a scrub, which deletes it if nothing else in the source region references into the target region (§6.6).
-- **Moving a target object** rewrites no edge key at all, because no key mentions the target's region. When `fontA` moves, its region's flags are copied to the region it moves into. That is conservative, and costs at most `K` per level.
-- **Finding the referrers of `fontA`** requires a scan. Read `y/F/` for local referrers. For each flag, read the `y/` range of the flagged region, or of each region in a flagged meta-region, and filter for `fontA`. This only happens when `fontA` has become **unstable**, and a rescue needs only *one* stable referrer, so the scan stops early. A full scan of every flagged source happens only when proving that something is really garbage.
+- **Adding a reference** writes one `y/` key, and makes sure a covering possible reference exists on the target's region at each level (§9.1). Usually it already exists, so that is a point lookup. A new possible reference is written only the first time some region references into F.
+- **Removing a reference** deletes or decrements one `y/` key. When the last reference between the two objects goes and they are in different regions, the possible reference under it is marked for a scrub, which deletes it if nothing else in the source region references into the target region (§6.6).
+- **Moving a target object** rewrites no edge key at all, because no key mentions the target's region. When `fontA` moves, its region's possible references are copied to the region it moves into. That is conservative, and costs at most `K` per level.
+- **Finding the referrers of `fontA`** requires a scan. Read `y/F/` for local referrers. For each possible reference, read the `y/` range of the region it names, or of each region in a meta-region it names, and filter for `fontA`. This only happens when `fontA` has become **unstable**, and a rescue needs only *one* stable referrer, so the scan stops early. A full scan of every possible source happens only when proving that something is really garbage.
 
 ## 5.3 The trade-off
 
@@ -205,7 +205,7 @@ Compared with a complete per-edge reverse index, this design:
 
 Mutations happen all the time. Checks only happen for objects that have actually become unstable. The design goal is that GC follows the changes (§2.2), so this is the right side to pay on.
 
-**The hazard.** The cost of a check is the total size of the flagged sources. A source whose references fan out across the whole database, such as a full-text index, makes the flags on every target it references coarse, and a check of any such target that becomes unstable scans the whole hub. Hubs of that kind must reference their targets **weakly** (§4.4). With that rule, the sources flagged on an ordinary region are the few regions that genuinely own or link to it, and a check reads a handful of regions.
+**The hazard.** The cost of a check is the total size of the possible sources. A source whose references fan out across the whole database, such as a full-text index, makes the possible references on every target it references coarse, and a check of any such target that becomes unstable scans the whole hub. Hubs of that kind must reference their targets **weakly** (§4.4). With that rule, the possible sources of an ordinary region are the few regions that genuinely own or link to it, and a check reads a handful of regions.
 
 ## 5.4 No local reverse index either
 
@@ -296,11 +296,11 @@ The result is a guaranteed balance: both parts end up between `|R|/3` and `2|R|/
 | `g/` region field and `m/` membership keys of M | Membership changed |
 | `y/` keys of edges going *out of* M | Key contains the source region |
 | Edges *into* M | **Nothing.** No key mentions the target's region. |
-| `e/` flags on R′ | R′ copies R's flags, which is conservative (§6.6). Edges that become cross-region through the split get new flags: M → R, R → M, and M's outgoing edges, all known from the `y/R/` read. |
+| `e/` possible references on R′ | R′ copies R's possible references, which is conservative (§6.6). Edges that become cross-region through the split get new possible references: M → R, R → M, and M's outgoing edges, all known from the `y/R/` read. |
 | `T/` counts | Tree edges between R and R′, and from both to child regions |
 | `parentRegion` of child regions anchored in M | Their anchors' parents moved |
 
-That is O(|M| + out-degree of M + flags of R). No incoming edge is ever rewritten, so a popular object costs no more to move than any other.
+That is O(|M| + out-degree of M + possible references of R). No incoming edge is ever rewritten, so a popular object costs no more to move than any other.
 
 **Amortized cost.** After a split, both parts weigh at most `2·CAP/3`, so at least `CAP/3` more weight must be added before either one splits again. As in a B-tree, the cost per inserted object or edge is constant on average.
 
@@ -316,27 +316,29 @@ When deletions shrink a region R below `CAP/4`, a merge is scheduled:
 
 The gap between the split threshold (`CAP`), the merge threshold (`CAP/4`) and the target size after a merge (`2·CAP/3`) keeps a region from splitting and merging back and forth.
 
-## 6.6 Entry flags: coverage, coarsening and clean-up
+## 6.6 Possible references: coverage, coarsening and clean-up
 
-Entry flags are the only incoming-reference information. They are kept at **every level of the target**: on the target's region, on its meta-region, and so on. That is what lets region checks at any level find their entry sources (§10.2).
+A **possible reference** from cluster S to cluster T says that something in S *may* reference something in T. It is a reference between regions, not between objects, and it may be stale: the references under it may all be gone. The possible references into a region are what region-based collectors, such as G1 on the JVM, call its *remembered set*. (They were called *entry flags* before. The stored names keep that spelling, since changing them would leave existing stores unreadable: the key prefix `e/`, for entry, and the `flags` count in a cluster record.)
 
-**Coverage invariant.** Take an edge `a → b` and a level k where a's and b's level-k clusters differ; call b's cluster `B_k` and a's cluster `A_k`. Then `B_k` has a flag naming `A_k` or one of `A_k`'s containers. A flag may be stale, but a real edge is never uncovered. Safety rests entirely on this invariant (§11).
+Possible references are the only incoming-reference information. They are kept at **every level of the target**: on the target's region, on its meta-region, and so on. That is what lets region checks at any level find their entry sources (§10.2).
 
-**Adding an edge** `a → b`: for each level where the clusters differ, look for a covering flag, either `e/B_k/A_k` or `e/B_k/<container of A_k>` and so on up. If there is none, write `e/B_k/A_k`. The container chain is short and mostly cached, so this is O(levels) point lookups, and usually no write.
+**Coverage invariant.** Take an edge `a → b` and a level k where a's and b's level-k clusters differ; call b's cluster `B_k` and a's cluster `A_k`. Then `B_k` has a possible reference naming `A_k` or one of `A_k`'s containers. A possible reference may be stale, but a real edge is never uncovered. Safety rests entirely on this invariant (§11).
 
-**Removing an edge:** the flag is not removed, since another edge may still be under it. It is marked as unverified, and its target region scheduled for a scrub, which verifies it in the background. The same happens when an edge's source is reclaimed, or moves to another region. (Invariant G9.)
+**Adding an edge** `a → b`: for each level where the clusters differ, look for a covering possible reference, either `e/B_k/A_k` or `e/B_k/<container of A_k>` and so on up. If there is none, write `e/B_k/A_k`. The container chain is short and mostly cached, so this is O(levels) point lookups, and usually no write.
 
-**Coarsening.** When a cluster has more than `K` flags, a structure task replaces the flags whose sources share a meta-region with a single flag naming that meta-region. The number of flags per cluster therefore stays at about `K`, however popular its objects are. Coarse flags cost precision: a check has to scan the whole flagged meta-region instead of one region.
+**Removing an edge:** the possible reference is not removed, since another edge may still be under it. It is marked as unverified, and its target region scheduled for a scrub, which verifies it in the background. The same happens when an edge's source is reclaimed, or moves to another region. (Invariant G9.)
 
-**Clean-up is lazy.** When a check scans source C completely for edges into T and finds none, it deletes `e/T/C`. A flag whose source cluster no longer exists is deleted when it is encountered. Reclaiming a region therefore leaves stale flags elsewhere, and does no target-side work.
+**Coarsening.** When a cluster has more than `K` possible references, a structure task replaces the possible references whose sources share a meta-region with a single possible reference naming that meta-region. The number of possible references per cluster therefore stays at about `K`, however popular its objects are. Coarse possible references cost precision: a check has to scan the whole meta-region a coarse possible reference names instead of one region.
 
-**Background sweep.** A stale flag that is not marked as its edge goes, and that no check comes across, would stay forever, for example on a region that is never checked after a long chain of references across the database was removed. When the collector has nothing else to do, it sweeps through all flags, one a step, and verifies each flag between two regions as a check would: it keeps the flag or deletes it. A round begins only after a number of application transactions since the last one ended, so that the collector still becomes idle. Flags whose source is a meta-region are not swept. (Invariant G8.)
+**Clean-up is lazy.** When a check scans source C completely for edges into T and finds none, it deletes `e/T/C`. A possible reference whose source cluster no longer exists is deleted when it is encountered. Reclaiming a region therefore leaves stale possible references elsewhere, and does no target-side work.
 
-**Refining a coarse flag.** Scanning a big meta-region C takes several collector steps. During that time, an edge could be added from an already-scanned part of C into T. The barrier would see the coarse flag, consider the edge covered, and write nothing, and then the scan would delete the coarse flag. To prevent this:
+**Background sweep.** A stale possible reference that is not marked as its edge goes, and that no check comes across, would stay forever, for example on a region that is never checked after a long chain of references across the database was removed. When the collector has nothing else to do, it sweeps through all possible references, one a step, and verifies each possible reference between two regions as a check would: it keeps the possible reference or deletes it. A round begins only after a number of application transactions since the last one ended, so that the collector still becomes idle. Possible references whose source is a meta-region are not swept. (Invariant G8.)
 
-- The scan sets `refining: true` on the flag and writes fine-grained flags for the members of C where it finds edges.
-- While a flag is refining, the barrier also writes the fine-grained flag for any edge it covers.
-- At the end of the scan, the coarse flag is deleted.
+**Refining a coarse possible reference.** Scanning a big meta-region C takes several collector steps. During that time, an edge could be added from an already-scanned part of C into T. The barrier would see the coarse possible reference, consider the edge covered, and write nothing, and then the scan would delete the coarse possible reference. To prevent this:
+
+- The scan sets `refining: true` on the possible reference and writes fine-grained possible references for the members of C where it finds edges.
+- While a possible reference is refining, the barrier also writes the fine-grained possible reference for any edge it covers.
+- At the end of the scan, the coarse possible reference is deleted.
 
 Single-region scans run in one transaction and need no such state.
 
@@ -344,20 +346,20 @@ Single-region scans run in one transaction and need no such state.
 
 | Move | What restores coverage |
 |---|---|
-| Objects move from region R to R′ (split, merge, re-home) | Copy R's flags to R′. Add flags for edges that the move turned cross-region; these are known from the `y/R/` read. Re-check coverage of the moved objects' outgoing edges, which is O(out-degree × levels) lookups. |
-| Meta-region M splits into M and M′ (members move from M to M′) | **Source side:** for every mirror key `E/M/T`, add the flag `e/T/M′` and the mirror `E/M′/T`. Edges from M′'s members that were covered by "M may reference T" are now covered by "M′ may reference T". **Target side:** M′ copies M's own incoming flags, about `K` of them. **Nothing below M is read.** |
-| Meta-region re-home or merge | Same rule: the receiving cluster takes copies of the flags that name the cluster its members left, found through `E/`, and the union of the incoming flags. |
-| Merge | Union of the flags |
+| Objects move from region R to R′ (split, merge, re-home) | Copy R's possible references to R′. Add possible references for edges that the move turned cross-region; these are known from the `y/R/` read. Re-check coverage of the moved objects' outgoing edges, which is O(out-degree × levels) lookups. |
+| Meta-region M splits into M and M′ (members move from M to M′) | **Source side:** for every mirror key `E/M/T`, add the possible reference `e/T/M′` and the mirror `E/M′/T`. Edges from M′'s members that were covered by "M may reference T" are now covered by "M′ may reference T". **Target side:** M′ copies M's own incoming possible references, about `K` of them. **Nothing below M is read.** |
+| Meta-region re-home or merge | Same rule: the receiving cluster takes copies of the possible references that name the cluster its members left, found through `E/`, and the union of the incoming possible references. |
+| Merge | Union of the possible references |
 
-At level 0 the cost is bounded by one region's edges plus about `K` flags. At level k ≥ 1, it is O(fan-out + flags naming M + K). It never depends on how much data lies inside M (§6.9).
+At level 0 the cost is bounded by one region's edges plus about `K` possible references. At level k ≥ 1, it is O(fan-out + possible references naming M + K). It never depends on how much data lies inside M (§6.9).
 
-**Why copy and not re-check.** An earlier version re-checked the coverage of every outgoing edge of every region that changed meta-region. A split at level k moves about 50 level-(k−1) clusters, which can hold a large share of the database, so that re-check would read all of their regions. This does not average out over many insertions the way it does in a B-tree. Clusters fill between a quarter and full, so a level-k split can cost up to about 4^k times more than the insertions that paid for it. Copying flags is conservative: some copies are stale, and lazy clean-up removes them. But its cost is independent of the data below.
+**Why copy and not re-check.** An earlier version re-checked the coverage of every outgoing edge of every region that changed meta-region. A split at level k moves about 50 level-(k−1) clusters, which can hold a large share of the database, so that re-check would read all of their regions. This does not average out over many insertions the way it does in a B-tree. Clusters fill between a quarter and full, so a level-k split can cost up to about 4^k times more than the insertions that paid for it. Copying possible references is conservative: some copies are stale, and lazy clean-up removes them. But its cost is independent of the data below.
 
-**Mirror keys stay few.** `E/` keys exist only for flags whose source is a meta-region. Those are created only by coarsening. The flags naming a level-0 region need no mirror, because a level-0 split already reads the region's edges.
+**Mirror keys stay few.** `E/` keys exist only for possible references whose source is a meta-region. Those are created only by coarsening. The possible references naming a level-0 region need no mirror, because a level-0 split already reads the region's edges.
 
-**Lazier alternative, not chosen.** Instead of copying, a flag naming M could cover "M and everything split off from M since", kept as a list on M, and checks would scan the whole family. Splits would then cost nothing for flags, but scans grow wider and the lists need their own clean-up. Copying is simpler to reason about.
+**Lazier alternative, not chosen.** Instead of copying, a possible reference naming M could cover "M and everything split off from M since", kept as a list on M, and checks would scan the whole family. Splits would then cost nothing for possible references, but scans grow wider and the lists need their own clean-up. Copying is simpler to reason about.
 
-**The `shared` bit.** Pinning every object that has several referrers, as an earlier draft did, is gone. (The prototype pins only the one object that draws the most flags to a region over its cap, invariant P1; and a pin of the application's, which keeps an object alive, is another thing, invariant R4.) What remains is a sticky bit in `g/` meaning "has had more than one referrer", set by the barrier (§9.1). It is the filter for the replacement-parent search (§10.2).
+**The `shared` bit.** Pinning every object that has several referrers, as an earlier draft did, is gone. (The prototype pins only the one object that draws the most possible references to a region over its cap, invariant P1; and a pin of the application's, which keeps an object alive, is another thing, invariant R4.) What remains is a sticky bit in `g/` meaning "has had more than one referrer", set by the barrier (§9.1). It is the filter for the replacement-parent search (§10.2).
 
 ## 6.7 Re-homing: keeping regions branches when data moves
 
@@ -393,7 +395,7 @@ Intactness is maintained with counters, not by checking:
 
 With splitting, merging and re-homing, non-intactness is a **temporary state** that scheduled work repairs. Without them, it would accumulate as the data is rearranged.
 
-At meta level the same counters, and `stableAnchors`, are **aggregates** over the members: a meta-region is intact only if no region inside it has pending work or a foreign parent. Every change to one of these counters is therefore propagated up the container chain, which is O(levels) writes. The same holds for `T/` counts whenever an object is re-parented. Together with the flag lookups of §6.6, these are the only O(levels) costs on the mutation path.
+At meta level the same counters, and `stableAnchors`, are **aggregates** over the members: a meta-region is intact only if no region inside it has pending work or a foreign parent. Every change to one of these counters is therefore propagated up the container chain, which is O(levels) writes. The same holds for `T/` counts whenever an object is re-parented. Together with the possible reference lookups of §6.6, these are the only O(levels) costs on the mutation path.
 
 ## 6.9 Meta-regions: the same structure, one level up
 
@@ -409,11 +411,11 @@ When there are more than `CAP` regions, they are grouped into **meta-regions**, 
 
 - the container fields of the moved clusters, O(fan-out);
 - `T/` counts between the affected clusters, bounded by the tree edges between them, which are few because clusters are branches;
-- entry flags, copied rather than recomputed (§6.6), O(flags naming the cluster + K).
+- possible references, copied rather than recomputed (§6.6), O(possible references naming the cluster + K).
 
 None of this depends on the amount of data inside the cluster. Splits at level k are about `CAP/3` times rarer than at level k−1, so the total restructuring cost per insertion is O(1) per level, as in a B-tree.
 
-**Per-level information.** Entry flags (§6.6) and `T/` tree-edge counts are kept at every level where the two endpoints lie in *different* clusters, up to the level where they first share one.
+**Per-level information.** Possible references (§6.6) and `T/` tree-edge counts are kept at every level where the two endpoints lie in *different* clusters, up to the level where they first share one.
 
 What the levels buy:
 
@@ -422,7 +424,7 @@ What the levels buy:
 | Suspending or resuming a huge branch | O(regions in it) | O(clusters along its boundary), about O(log n) for a whole branch |
 | Proving a huge branch dead (§10.3) | O(regions in it) | about O(boundary) |
 | Verified walk (§9.5) | O(region depth) | jumps a whole meta-region at a time, about O(log n) |
-| Widely shared target, entry flags | one flag per source region, unbounded | about `K` flags, coarsened to meta-regions (§6.6) |
+| Widely shared target, possible references | one possible reference per source region, unbounded | about `K` possible references, coarsened to meta-regions (§6.6) |
 
 Deleting the storage of a dead branch still costs one range delete per region. Proving it dead does not need to touch them one by one.
 
@@ -439,7 +441,7 @@ The same record is used at every level:
   anchors,                 // members whose tree parent is outside this region
   stableAnchors,           // anchors currently stable
   weight,                  // objects + outgoing edge keys (level 0)
-  entryFlags,              // number of e/ flags on this region, triggers coarsening above K
+  entryFlags,              // number of e/ possible references on this region, triggers coarsening above K
   foreignParented,         // see 6.8; aggregated at meta level
   pendingMark,             // see 6.8; aggregated at meta level
   pendingAnchorMarks,      // anchors of this region waiting in a mark list (§8.1)
@@ -451,7 +453,7 @@ The same record is used at every level:
 
 The region also has these keys in the store:
 
-- `e/R/<C>`: entry flags. **This is all the incoming-reference information there is: "region or meta-region C may reference into R."** Flags exist at each level. They are conservative and bounded to about `K` per region by coarsening (§6.6).
+- `e/R/<C>`: possible references. **This is all the incoming-reference information there is: "region or meta-region C may reference into R."** Possible references exist at each level. They are conservative and bounded to about `K` per region by coarsening (§6.6).
 - `T/R/<S>`: exact counts of tree edges from R's members into region S, also at each level.
 
 That is all. In particular, there is no table of which entries reach which exits. Reachability is always certified by the spanning tree. A region-level fact only ever says "everything here is in the same state", never "a path exists through here".
@@ -512,7 +514,7 @@ Detaching the pending children eagerly at rescue time does *not* work instead: t
 
 # 8. Region-level operations
 
-These are the three places where the hierarchy pays off. They work the same way **at every level**: a meta-region can be suspended, resumed or reclaimed as a unit, using the per-level `T/` counts and `e/` flags. In the text below, "region" means a region at any level, and "member" means an object or a lower-level region.
+These are the three places where the hierarchy pays off. They work the same way **at every level**: a meta-region can be suspended, resumed or reclaimed as a unit, using the per-level `T/` counts and `e/` possible references. In the text below, "region" means a region at any level, and "member" means an object or a lower-level region.
 
 ## 8.1 Suspension: marking a whole region at once
 
@@ -569,7 +571,7 @@ When cohort C is reclaimed, every region suspended in C, with no explicit member
 delete ranges y/R/, m/R/, e/R/, T/R/, the members' o/, g/ and t/ keys, r/R
 ```
 
-No reachability work is done per object, and **nothing outside R is touched**. Flags in other regions that name R become stale, and are cleaned up lazily when they are next encountered (§6.6). The only per-member cost is deleting the records themselves.
+No reachability work is done per object, and **nothing outside R is touched**. Possible references in other regions that name R become stale, and are cleaned up lazily when they are next encountered (§6.6). The only per-member cost is deleting the records themselves.
 
 A region suspended in C that also holds explicit members of *another* active cohort is not deleted as a unit. Its implicit members are deleted individually, and the foreign members stay where they are; their own cohort decides their fate. This is rare: if such a member were referenced from the region, its check would have merged the two cohorts.
 
@@ -591,7 +593,7 @@ Processing additions first means that a *move* (remove `A → B`, add `C → B`)
 
 | state(s) | state(t) | Action |
 |---|---|---|
-| any | any | write `y/` key; if cross-region, make sure covering `e/` flags exist (§6.6) |
+| any | any | write `y/` key; if cross-region, make sure covering `e/` possible references exist (§6.6) |
 | STABLE | STABLE | — |
 | STABLE | unstable in C | **rescue** t: tree parent s; push t to `C.expand`. If t's region is suspended: resume it if t is its sole anchor, otherwise materialize it first. |
 | STABLE | new object | place t below s, make it stable, push to a global expand list (its own new children) |
@@ -608,12 +610,12 @@ New objects go into their tree parent's region, and a region whose weight exceed
 
 ## 9.2 Removed edge `s → t`
 
-1. Delete or decrement the `y/` key. Flags are left alone (§6.6).
+1. Delete or decrement the `y/` key. Possible references are left alone (§6.6).
 2. If the count for `s → t` is still positive, or `s` is not t's tree parent, stop. It was not a tree edge.
 3. **Quick swap:** look for another referrer `s′` of `t` (local referrers first, then the parent region) that passes the verified walk of §9.5. If found, re-parent `t` under `s′` and schedule a re-home if `s′` is in another region (§6.7). Nothing becomes unstable.
 4. Otherwise **defer the cut** (§9.3). No marking starts yet.
 
-The verified walk (§9.5) is the only place where anything is *proven*, because the operations that use it skip marking. Everywhere else, stale flags are tolerated (§7.3).
+The verified walk (§9.5) is the only place where anything is *proven*, because the operations that use it skip marking. Everywhere else, stale possible references are tolerated (§7.3).
 
 If a suspended region's internal tree edge is removed, the region is materialized first. A removal that touches only non-tree edges in a suspended region just updates the index.
 
@@ -684,7 +686,7 @@ For `anchors` and `stableAnchors` to mean the right thing, an **anchor** is a me
 
 ## 10.1 Structure
 
-The top level is a scheduler over cohorts, plus a queue of **structure tasks**: split, merge, re-home and flag coarsening, at any level. Each cohort runs the original ladder. Every collector step is its own store transaction, so crash consistency comes from the store.
+The top level is a scheduler over cohorts, plus a queue of **structure tasks**: split, merge, re-home and possible reference coarsening, at any level. Each cohort runs the original ladder. Every collector step is its own store transaction, so crash consistency comes from the store.
 
 ```js
 function collect(budget) {
@@ -719,7 +721,7 @@ This answers "what does the main loop look like with a hierarchy of regions". Th
 1. **There are many ladders.** Each cohort has its own, so finishing one does not wait for the others.
 2. **Items come in two sizes.** Each worklist item is either an object or a region, and region items stand in for up to `CAP` objects plus their suspended descendant regions.
 3. **Cohorts merge** when their fates turn out to depend on each other.
-4. **Structure tasks reshape regions between cohort steps.** A structure task does not run on regions that are suspended or have explicitly unstable members. It waits until the cohort that touches them is done. It also does not move objects into or out of a cluster that is currently a **source of an in-progress scan**, and does not split or re-home a meta-region whose coarse flag is being refined. Otherwise a split could move an edge from a not-yet-scanned region into an already-scanned one, and the check would miss a live referrer. A multi-step scan therefore records its cursor and its remaining sources in the cohort record, and holds a `scanning` count on each source cluster until it is done; structure tasks skip clusters with `scanning > 0`.
+4. **Structure tasks reshape regions between cohort steps.** A structure task does not run on regions that are suspended or have explicitly unstable members. It waits until the cohort that touches them is done. It also does not move objects into or out of a cluster that is currently a **source of an in-progress scan**, and does not split or re-home a meta-region whose coarse possible reference is being refined. Otherwise a split could move an edge from a not-yet-scanned region into an already-scanned one, and the check would miss a live referrer. A multi-step scan therefore records its cursor and its remaining sources in the cohort record, and holds a `scanning` count on each source cluster until it is done; structure tasks skip clusters with `scanning > 0`.
 
 ## 10.2 What each step does
 
@@ -727,7 +729,7 @@ This answers "what does the main loop look like with a hierarchy of regions". Th
 |---|---|---|
 | **expand** | For each outgoing edge `o → u` with u unstable: rescue u (tree parent o), push u to expand. A suspended region with u as its sole anchor resumes; otherwise it is materialized. | R just resumed: resume intact child regions suspended in the same cohort. Read `y/R/`. For each edge from R, local or leaving, look up the target's state; the container chain is cached, so this is cheap. Rescue unstable targets, including explicit members of R itself. |
 | **mark** | For each tree child `c` (prefix `t/o/`): clear the edge. If `c` is shared, first try to **find a replacement parent** for it (below); if one is found, re-parent `c` and do not descend. Otherwise make c unstable in this cohort and push it to mark and check. Anchors of intact child regions follow the two-stage rule of §8.1, so that a whole region can be suspended instead of descended into. | `markRegion(R)`, §8.1 |
-| **check** | Checked **in a batch per region**: all of the cohort's unchecked explicit members of R at once. Read `y/R/` for local referrers. Then, for each flag `e/R/C`, read the `y/` range of C, or of each level-0 region inside C if C is a meta-region, and filter for edges into the batch. A STABLE referrer rescues its target. A referrer in another active cohort causes a merge. A target whose referrers are all in this cohort is checked. A complete scan that found no edge into R deletes the flag. | For each flag `e/R/C` at R's level: skip C wholesale if it is suspended in this cohort with no explicit outsiders. Otherwise read the `y/` ranges of C's level-0 regions and filter for edges whose target lies in R. Membership is decided from R's loaded member set, or from `g/` plus the cached container chain. Handle each edge as for an object. A rescued target resumes R (sole anchor) or materializes it. |
+| **check** | Checked **in a batch per region**: all of the cohort's unchecked explicit members of R at once. Read `y/R/` for local referrers. Then, for each possible reference `e/R/C`, read the `y/` range of C, or of each level-0 region inside C if C is a meta-region, and filter for edges into the batch. A STABLE referrer rescues its target. A referrer in another active cohort causes a merge. A target whose referrers are all in this cohort is checked. A complete scan that found no edge into R deletes the possible reference. | For each possible reference `e/R/C` at R's level: skip C wholesale if it is suspended in this cohort with no explicit outsiders. Otherwise read the `y/` ranges of C's level-0 regions and filter for edges whose target lies in R. Membership is decided from R's loaded member set, or from `g/` plus the cached container chain. Handle each edge as for an object. A rescued target resumes R (sole anchor) or materializes it. |
 | **reclaim** | Delete o, its `y/` keys and its `t/` key. | §8.3 |
 
 When a rescue makes an earlier check result outdated (another member counted on the rescued object being unstable), nothing is lost. The rescued object is now in the expand list, and its expansion will rescue those members too. This is why expansion comes first.
@@ -759,7 +761,7 @@ A cohort is reclaimed when its expand, mark and check lists are all empty. At th
 
 So the cohort is closed under "is referenced by", and no member is reachable. The cohort enters `reclaiming`, and deletion then proceeds incrementally. No object in a reclaiming cohort can be referenced again, because nothing reachable points to it.
 
-**What reclaiming an object is.** These are the stages an object passes on its way out, and none can be skipped: *stable*; *unstable*, when the tree edge that held it, or one above it, is cut; *marked*, when its own tree children have been cut loose and made unstable in turn; *checked*, when every referrer of it was found to be in its cohort; *dead*, when its cohort is closed and enters `reclaiming`; and *reclaimed*, when its record is deleted. Up to and including checked, a new reference from a stable object rescues it. A dead object cannot be rescued, and no transaction can read it. Reclaiming deletes the object's record together with everything kept about it: its `g/` record, its membership of its region and its cohort, its tree key, its entries in the edge index, and its share of the counts of its region and of the clusters above. Its outgoing edges go with its record, and need no work on their targets, since no reference count is kept on a target (§5): a target in the same cohort is deleted too, and a target outside it loses, at most, a flag that is cleaned up lazily (§6.6).
+**What reclaiming an object is.** These are the stages an object passes on its way out, and none can be skipped: *stable*; *unstable*, when the tree edge that held it, or one above it, is cut; *marked*, when its own tree children have been cut loose and made unstable in turn; *checked*, when every referrer of it was found to be in its cohort; *dead*, when its cohort is closed and enters `reclaiming`; and *reclaimed*, when its record is deleted. Up to and including checked, a new reference from a stable object rescues it. A dead object cannot be rescued, and no transaction can read it. Reclaiming deletes the object's record together with everything kept about it: its `g/` record, its membership of its region and its cohort, its tree key, its entries in the edge index, and its share of the counts of its region and of the clusters above. Its outgoing edges go with its record, and need no work on their targets, since no reference count is kept on a target (§5): a target in the same cohort is deleted too, and a target outside it loses, at most, a possible reference that is cleaned up lazily (§6.6).
 
 **Tombstones.** Nothing is left of a reclaimed object, with one exception that is not the collector's own. The layer above may pass a hook, `tombstone(id, fields, isDead)`, which is asked as each record is deleted, and what it returns is written under `b/<id>` in the same transaction. A tombstone is a note to that layer of what the object stood for outside the object graph, such as a directory on disk or an entry in a secondary index, which it releases afterwards and then clears. It survives a crash, which a notification in memory would not. The collector does not read tombstones, and they play no part in what is reclaimed (invariant R6).
 
@@ -775,12 +777,12 @@ The invariants of the implemented collector are stated precisely in `invariants.
 
 **Invariant B′ (complete edges, covered entries):**
 - For every pair of objects (a, b), the key `y/region(a)/a/b` exists, with a count equal to the number of fields of a that reference b.
-- Every cross-cluster edge is covered by an entry flag at each level where the clusters differ (§6.6). Flags may be stale; coverage must never be missing.
+- Every cross-cluster edge is covered by a possible reference at each level where the clusters differ (§6.6). Possible references may be stale; coverage must never be missing.
 - Moves by split, merge and re-home restore coverage in the same transaction as the move.
-- A flag is deleted only after a complete scan of its source. For coarse flags that take several steps to scan, the refining protocol of §6.6 keeps coverage intact.
+- A possible reference is deleted only after a complete scan of its source. For coarse possible references that take several steps to scan, the refining protocol of §6.6 keeps coverage intact.
 - While a scan is in progress, no structure task moves an edge between its scanned and unscanned parts (§10.1).
 
-This is what makes checks complete: every referrer of an object lies in its own region or in a flagged source, and all of those are scanned.
+This is what makes checks complete: every referrer of an object lies in its own region or in a possible source, and all of those are scanned.
 
 **Invariant C′ (marking before checking):** a cohort never checks while its own mark list is non-empty.
 
@@ -790,7 +792,7 @@ This is what makes checks complete: every referrer of an object lies in its own 
 
 **Suspension invariant:** a suspended region's members without their own cohort have the same tree edges they had when the region was suspended. Any change to those edges materializes the region first.
 
-**Structure tasks only change membership, never the spanning tree.** Splits, merges, re-homes and flag coarsening move objects between regions or rewrite metadata, but they do not change any tree parent. So they can neither make an object look reachable nor make it look unreachable. They only change which keys the facts are stored under.
+**Structure tasks only change membership, never the spanning tree.** Splits, merges, re-homes and possible reference coarsening move objects between regions or rewrite metadata, but they do not change any tree parent. So they can neither make an object look reachable nor make it look unreachable. They only change which keys the facts are stored under.
 
 **Liveness:** a cohort that is not being mutated finishes in a number of steps bounded by its members plus the edges into it. Unrelated cohorts never block it. A cohort can be held back by mutations that keep touching its members, but that only happens to data that is actually being used.
 
@@ -804,7 +806,7 @@ These are claims to be tested, not proofs. The prototype should check them again
 
 The transaction removes `ch1 → para` and adds `ch2 → para`.
 
-1. The added edge is processed first. `ch2` is stable, so it only gains a `y/` key and possibly a flag.
+1. The added edge is processed first. `ch2` is stable, so it only gains a `y/` key and possibly a possible reference.
 2. The removed edge was the tree edge. Quick swap finds `ch2`. The walk from `ch2` reaches ROOT without meeting `para`, so `para` is re-parented under `ch2`.
 
 No cohort is created. If `ch2` is in another region, a re-home is scheduled (§6.7):
@@ -842,11 +844,11 @@ Everything else is still deleted in bulk.
 
 `fontCollection` is the anchor of region F, with `fontA` and `fontB` below it. Both fonts are referenced from documents all over the database.
 
-- **Adding the millionth reference** to `fontA` costs one `y/` key in the document's region, plus a flag lookup that finds an existing covering flag on F. That is the same as the first reference, apart from the one-time flag write.
-- **F carries about `K` flags**, most of them naming meta-regions, because coarsening has bounded them.
-- **If F splits**, perhaps because `fontB` grew a large subtree of glyph objects, `fontB`'s branch moves to F′. F′ copies F's flags. Not one of the million incoming edges is touched.
-- **If the tree edge `fontCollection → fontA` is cut**, quick swap reads `y/F/` and the `y/` range of the first flagged source, verifies one referrer with a walk, and stops. If quick swap fails, the cut is deferred. Later, the replacement-parent search or a check scans flagged sources until it finds one stable referrer.
-- **Only if `fontA` is really garbage** does every flagged source get scanned completely. By then most document regions referencing it are gone, and their flags are cleaned up on the way.
+- **Adding the millionth reference** to `fontA` costs one `y/` key in the document's region, plus a possible reference lookup that finds an existing covering possible reference on F. That is the same as the first reference, apart from the one-time possible reference write.
+- **F carries about `K` possible references**, most of them naming meta-regions, because coarsening has bounded them.
+- **If F splits**, perhaps because `fontB` grew a large subtree of glyph objects, `fontB`'s branch moves to F′. F′ copies F's possible references. Not one of the million incoming edges is touched.
+- **If the tree edge `fontCollection → fontA` is cut**, quick swap reads `y/F/` and the `y/` range of the first possible source, verifies one referrer with a walk, and stops. If quick swap fails, the cut is deferred. Later, the replacement-parent search or a check scans possible sources until it finds one stable referrer.
+- **Only if `fontA` is really garbage** does every possible source get scanned completely. By then most document regions referencing it are gone, and their possible references are cleaned up on the way.
 
 ## 12.5 A queue stored as a linked list
 
@@ -876,30 +878,30 @@ Without deferral, the collection's top meta-regions would be suspended and then 
 
 | Operation | Cost |
 |---|---|
-| Add a non-tree edge | 1 `y/` write. If cross-region: O(levels) flag lookups, and a flag write only when the edge is not already covered. Plus at most one `shared` bit write per object, ever. |
+| Add a non-tree edge | 1 `y/` write. If cross-region: O(levels) possible reference lookups, and a possible reference write only when the edge is not already covered. Plus at most one `shared` bit write per object, ever. |
 | Remove a non-tree edge | 1 `y/` delete or decrement |
 | Add a new object | as an edge, plus the amortized split cost: O(average edges per object) |
-| Split, merge or re-home a level-0 region | O(moved objects + their out-degree + about `K` flags per level). Incoming edges are never rewritten. |
-| Split, merge or re-home a meta-region | O(fan-out + flags naming it + K). Nothing below it is read. No edge keys are rewritten. |
-| Coarsen a region's flags | O(K) |
+| Split, merge or re-home a level-0 region | O(moved objects + their out-degree + about `K` possible references per level). Incoming edges are never rewritten. |
+| Split, merge or re-home a meta-region | O(fan-out + possible references naming it + K). Nothing below it is read. No edge keys are rewritten. |
+| Coarsen a region's possible references | O(K) |
 | Remove a tree edge, quick swap succeeds | O(referrers tried × walk budget), with walks of about O(levels) |
 | Defer a cut, or cancel a deferred cut | 1 `d/` key; cancelling also costs one walk |
 | Mark an explicit object | O(tree children), plus a bounded replacement-parent search for each shared child |
 | Suspend or resume a region | O(1) plus O(tree exits of the region), at any level |
 | Suspend a whole branch | O(clusters along its boundary in the hierarchy) |
-| Check a batch of objects in one region | one `y/R/` read + one `y/` range read per flagged source region (a coarse flag counts as all regions in its meta-region). Stops early on rescue. |
-| Check a region | one `y/` range read per flagged source region that is not suspended in the same cohort |
+| Check a batch of objects in one region | one `y/R/` read + one `y/` range read per possible source region (a coarse possible reference counts as all regions in its meta-region). Stops early on rescue. |
+| Check a region | one `y/` range read per possible source region that is not suspended in the same cohort |
 | Reclaim a region | storage range deletes only; nothing outside the region |
 | Materialize a region | O(CAP) |
 | Metadata per reference | 1 key |
 | Metadata per object | 1 record, 1 `g/` record, 1 membership key, 1 tree key |
-| Metadata per region | 1 record + about `K` flags per level + `T/` counts |
+| Metadata per region | 1 record + about `K` possible references per level + `T/` counts |
 
 Apart from the O(levels) factor, which is logarithmic and small in practice, none of these costs depends on the total database size. Every row reads only metadata keys, except deleting a record during reclamation. That is the goal of §2.2.
 
 The cost that remains unbounded is an adversarial one, as the impossibility result in §2.2 says there must be. It occurs when a large structure really is detached, has no replacement parent within the search budget, and is later rescued through a far-away referrer. With the hierarchy it costs roughly O(boundary of the structure), not O(objects).
 
-A second unbounded cost is a check of a target whose flags name large coarse sources: it scans all of them. Weak references for hub sources (§4.4) confine this to the case of a genuinely popular object dying, which is rare.
+A second unbounded cost is a check of a target whose possible references name large coarse sources: it scans all of them. Weak references for hub sources (§4.4) confine this to the case of a genuinely popular object dying, which is rare.
 
 ---
 
@@ -909,19 +911,19 @@ A second unbounded cost is a check of a target whose flags name large coarse sou
 
 **Region-prefixed object ids (`o/<region>/<id>`).** These would make region deletion a single range delete. But objects now move between regions, so ids would have to change. Ids stay independent, and the `m/` membership index is used instead.
 
-**An exact per-edge reverse index.** An earlier draft of this design stored every edge as `x/<srcRegion>/<tgtRegion>/<tgt>/<src>`, with exact counts per region pair. That makes "who references `b`?" a direct lookup. But moving a popular object then rewrites all of its incoming keys, which required pinning popular objects as the tops of their own regions, and kept counters that every cross-region mutation had to update. The entry-flag design (§5, §6.6) moves that cost from mutations to checks. Revisit only if measurements show that checks dominate.
+**An exact per-edge reverse index.** An earlier draft of this design stored every edge as `x/<srcRegion>/<tgtRegion>/<tgt>/<src>`, with exact counts per region pair. That makes "who references `b`?" a direct lookup. But moving a popular object then rewrites all of its incoming keys, which required pinning popular objects as the tops of their own regions, and kept counters that every cross-region mutation had to update. The entry-possible reference design (§5, §6.6) moves that cost from mutations to checks. Revisit only if measurements show that checks dominate.
 
-**Pinning popular objects.** Pinning is no longer needed for correctness or for the cost of moves. It might still help *check* performance: a popular object at the top of its own small region keeps the scan of its own region short. Measure before adding it. *Added since, for that reason: a region with more flags than `flagCap` gives the object that drew the most its own region (invariant P1).*
+**Pinning popular objects.** Pinning is no longer needed for correctness or for the cost of moves. It might still help *check* performance: a popular object at the top of its own small region keeps the scan of its own region short. Measure before adding it. *Added since, for that reason: a region with more possible references than `possibleReferenceCap` gives the object that drew the most its own region (invariant P1).*
 
-**Meta-regions and coarsening in the first prototype.** With level-0 regions alone, deleting a structure of N objects costs O(N/CAP) collector steps, and the flags on a popular region are unbounded, one per source region. Both already meet the goal of §2.2: the work is proportional to what changed, and the flags are proportional to the references that exist. Meta-regions turn O(regions) into O(boundary), bound the flags, and shorten walks on deep structures. They are an optimization, and they bring most of the machinery: per-level flags, coarsening, the refining protocol, mirror keys, aggregated counters. The prototype should build level-0 regions first, with unbounded flags and no coarsening, measure, and add meta-regions only where the measurements call for them. The one case where level-0 regions alone may not be enough is the verified walk on very deep structures (§9.5), where region jumps alone give O(region depth).
+**Meta-regions and coarsening in the first prototype.** With level-0 regions alone, deleting a structure of N objects costs O(N/CAP) collector steps, and the possible references on a popular region are unbounded, one per source region. Both already meet the goal of §2.2: the work is proportional to what changed, and the possible references are proportional to the references that exist. Meta-regions turn O(regions) into O(boundary), bound the possible references, and shorten walks on deep structures. They are an optimization, and they bring most of the machinery: per-level possible references, coarsening, the refining protocol, mirror keys, aggregated counters. The prototype should build level-0 regions first, with unbounded possible references and no coarsening, measure, and add meta-regions only where the measurements call for them. The one case where level-0 regions alone may not be enough is the verified walk on very deep structures (§9.5), where region jumps alone give O(region depth).
 
 ---
 
 # 15. Open questions
 
 1. **Resume for multi-anchor regions.** Suspending them is handled by the two-stage rule of §8.1, but resume still materializes them. Is it worth tracking which anchors have been rescued, so that a region whose anchors all came back can resume without materializing?
-2. **Split, merge and flag thresholds.** `CAP` as a weight, and how edges should count against objects in it; the merge threshold `CAP/4`; the target size `2·CAP/3`; and the flag limit `K`. Should the meta-level fan-out differ from `CAP`?
-3. **Flag precision in practice.** How often do checks scan stale or coarse flags? Is lazy clean-up enough, or should a low-priority background task refine coarse flags on regions that are checked often? (A background sweep now verifies the flags between regions, §6.6; flags whose source is a meta-region are still left to the checks.)
+2. **Split, merge and possible reference thresholds.** `CAP` as a weight, and how edges should count against objects in it; the merge threshold `CAP/4`; the target size `2·CAP/3`; and the possible reference limit `K`. Should the meta-level fan-out differ from `CAP`?
+3. **Possible reference precision in practice.** How often do checks scan stale or coarse possible references? Is lazy clean-up enough, or should a low-priority background task refine coarse possible references on regions that are checked often? (A background sweep now verifies the possible references between regions, §6.6; possible references whose source is a meta-region are still left to the checks.)
 4. **How eagerly to re-home.** Re-home right after every re-parent, in batches when the system is idle, or only when a region's `foreignParented` count passes a threshold? Eager re-homing keeps the shortcuts working. Lazy re-homing avoids churn when data is moved back and forth.
 5. **Does splitting on the spanning tree match "what belongs together"?** The spanning tree reflects how objects were reached, which usually matches ownership. Measure how many cross-region edges real documents produce compared with a split based on the type of object or on the order objects were created in.
 6. **Quick-swap budget.** How many alternative referrers and how many walk steps to try before falling back to a cohort? This is a tuning question, and correctness does not depend on it.
@@ -960,8 +962,8 @@ Between transactions it runs random amounts of collector work. It then checks:
 - **Completeness:** once the collector is idle, the set of stored objects equals the reachable set.
 - **Metadata integrity:**
   - when implementation B is used, `y/` keys match the object fields,
-  - every flag whose source is a meta-region has its `E/` mirror,
-  - every cross-cluster edge is covered by an entry flag at every level (stale flags are allowed),
+  - every possible reference whose source is a meta-region has its `E/` mirror,
+  - every cross-cluster edge is covered by a possible reference at every level (stale possible references are allowed),
   - `t/` keys match `treeParent`,
   - region counters match a recount, at every level,
   - suspended regions have unchanged internal trees,
@@ -969,19 +971,19 @@ Between transactions it runs random amounts of collector work. It then checks:
 
 ## 16.3 Steps
 
-Steps 1 to 5, and most of step 6, are implemented in `aquifer/src`, with the fuzzer in `aquifer/src/fuzz`, a seed sweep in `aquifer/tools/sweep.js`, `aquifer/tools/coverage.js` to check that the fuzzer exercises every mechanism, and `aquifer/tools/scale.js` to check that GC work stays flat as the database grows. Step 4 is without re-homing, which moves to step 5 together with the intactness it serves; split and merge are lazy structure tasks that recompute a region's weight from its records. The fuzzer found two flaws in the design, now fixed in §7.3 and §10.2. Step 5 suspends a region when marking reaches an object whose region is entirely condemned to the cohort: the prototype reads the region to decide that (invariant U2), instead of the intactness counters of §6.8, so suspension works without re-homing. Three rules came out of fuzzing step 5, and are in invariants M2, M3 and G4: materializing a region queues its anchors' checks again and re-checks what its members reference, and a resumed region is not restructured before its expansion has run. A cohort never suspends a region it has materialized before. Step 6 adds meta-regions with per-level entry flags and `E/` mirrors, per-level `T/` counts (with `P/` mirrors), and aggregated counters (objects, deferred and explicit members per cohort), so that the suspension test reads counters instead of the region. A cluster at any level can be suspended, marked along its `T/` exits, checked through its own flags, resumed, materialized and reclaimed whole. The prototype differs from §6.9 at the top: the top level is the set of clusters without a container, and a level is added above all of them when there are more than `clusterCap`, and removed when one is left; splits and merges stay inside one container, so every region is at the same depth. Re-homing (§6.7) is implemented as a lazy structure task with its own queue, run only when no other structure task is pending. It needs no stored parent region: a cluster's home is the source with the most tree edges into it (its `P/` keys), and what hangs from any other source moves there, at every level; such a move may cross meta-regions, which splits and merges never do. In a measurement (`tools/fragmentation.js`: 800 random moves of paragraphs between 40 documents, then deleting 10 documents), collector steps per reclaimed object rose from 0.08 to 0.74 without re-homing, and to 0.15 with it. After a review (`backlog.md`), three things changed in how the collector does its work, none in what it decides. Worklists are keys, not arrays in the cohort record, and an object without tree children is not queued for marking: deleting an object with 4,000 leaf children went from 4,097 steps and 68 seconds to 156 steps and 1.3 seconds. Steps are bounded by a budget (invariant B1): checks run in batches, an object with many children is marked a batch at a time, and reclaim is incremental as §10.3 says, with the members of a reclaiming cohort treated as gone meanwhile. And a region keeps its weight as a counter, so an edit that leaves it within bounds schedules no structure task and costs the collector nothing. Step 7, the `y/` edge index, is implemented behind `edgesOfRegion` and on by default (invariant Y1). Measured against A (`tools/edgeindex.js`, 200 documents whose runs carry 300 bytes of text, deleting 10 documents): the collector reads 344 KB instead of 802 KB and no object record at all; with tiny records the two read about the same. The index costs 2 more keys written per small edit (15 against 13) and about half again as many keys written while loading, where splits move objects and their edge keys with them. Step 8, the LMDB backend, is `src/store/LmdbStore.js`, with the interface of the in-memory store. A database closed in the middle of a collection continues it when opened again, since all collector state is in the store. On LMDB (`tools/lmdb.js`), the cost of a change is flat from 5,000 to 80,000 objects: a small edit takes about 1.5 to 2 ms, reads about 100 keys and writes 15; deleting a 50-object document, with its whole collection, takes 11 to 15 ms, reads about 1,200 keys and writes 300. Pinning (§14) is implemented, and turned out to be what the shared-font case needs. Coarsening bounds how many flags a region stores, but a check then scans the whole flagged meta-region, so it reads as much. Pinning moves the object that drew most of a region's flags to a region of its own, so that its former neighbours stop inheriting its referrers; a low-priority scrub then verifies the flags both regions were left with. In a test with a font referenced from 40 document regions, collecting an object that used to share the font's region scans a handful of regions instead of more than 30. Expanding a resumed cluster and settling a materialized one now take one region a step (invariants B1, U6). Flag coarsening, the refining protocol, the intactness counters and walk jumps are not implemented: flags are unbounded and every scan runs in one transaction. One change to §10.2 came out of measuring: a region item's check must not read "the y/ ranges of C's level-0 regions" for a flagged meta-region C, because C can be much bigger than the checked cluster (the parent of a deleted branch usually sits in a big cluster). The prototype narrows each flag one level down through the flags of the checked cluster's members, which by the coverage invariant finds every source region with an edge into it, and proves the rest of the flags stale. The invariants are in `invariants.md`. In step 3, deferral deadlines are counted on a logical clock of application transactions.
+Steps 1 to 5, and most of step 6, are implemented in `aquifer/src`, with the fuzzer in `aquifer/src/fuzz`, a seed sweep in `aquifer/tools/sweep.js`, `aquifer/tools/coverage.js` to check that the fuzzer exercises every mechanism, and `aquifer/tools/scale.js` to check that GC work stays flat as the database grows. Step 4 is without re-homing, which moves to step 5 together with the intactness it serves; split and merge are lazy structure tasks that recompute a region's weight from its records. The fuzzer found two flaws in the design, now fixed in §7.3 and §10.2. Step 5 suspends a region when marking reaches an object whose region is entirely condemned to the cohort: the prototype reads the region to decide that (invariant U2), instead of the intactness counters of §6.8, so suspension works without re-homing. Three rules came out of fuzzing step 5, and are in invariants M2, M3 and G4: materializing a region queues its anchors' checks again and re-checks what its members reference, and a resumed region is not restructured before its expansion has run. A cohort never suspends a region it has materialized before. Step 6 adds meta-regions with per-level possible references and `E/` mirrors, per-level `T/` counts (with `P/` mirrors), and aggregated counters (objects, deferred and explicit members per cohort), so that the suspension test reads counters instead of the region. A cluster at any level can be suspended, marked along its `T/` exits, checked through its own possible references, resumed, materialized and reclaimed whole. The prototype differs from §6.9 at the top: the top level is the set of clusters without a container, and a level is added above all of them when there are more than `clusterCap`, and removed when one is left; splits and merges stay inside one container, so every region is at the same depth. Re-homing (§6.7) is implemented as a lazy structure task with its own queue, run only when no other structure task is pending. It needs no stored parent region: a cluster's home is the source with the most tree edges into it (its `P/` keys), and what hangs from any other source moves there, at every level; such a move may cross meta-regions, which splits and merges never do. In a measurement (`tools/fragmentation.js`: 800 random moves of paragraphs between 40 documents, then deleting 10 documents), collector steps per reclaimed object rose from 0.08 to 0.74 without re-homing, and to 0.15 with it. After a review (`backlog.md`), three things changed in how the collector does its work, none in what it decides. Worklists are keys, not arrays in the cohort record, and an object without tree children is not queued for marking: deleting an object with 4,000 leaf children went from 4,097 steps and 68 seconds to 156 steps and 1.3 seconds. Steps are bounded by a budget (invariant B1): checks run in batches, an object with many children is marked a batch at a time, and reclaim is incremental as §10.3 says, with the members of a reclaiming cohort treated as gone meanwhile. And a region keeps its weight as a counter, so an edit that leaves it within bounds schedules no structure task and costs the collector nothing. Step 7, the `y/` edge index, is implemented behind `edgesOfRegion` and on by default (invariant Y1). Measured against A (`tools/edgeindex.js`, 200 documents whose runs carry 300 bytes of text, deleting 10 documents): the collector reads 344 KB instead of 802 KB and no object record at all; with tiny records the two read about the same. The index costs 2 more keys written per small edit (15 against 13) and about half again as many keys written while loading, where splits move objects and their edge keys with them. Step 8, the LMDB backend, is `src/store/LmdbStore.js`, with the interface of the in-memory store. A database closed in the middle of a collection continues it when opened again, since all collector state is in the store. On LMDB (`tools/lmdb.js`), the cost of a change is flat from 5,000 to 80,000 objects: a small edit takes about 1.5 to 2 ms, reads about 100 keys and writes 15; deleting a 50-object document, with its whole collection, takes 11 to 15 ms, reads about 1,200 keys and writes 300. Pinning (§14) is implemented, and turned out to be what the shared-font case needs. Coarsening bounds how many possible references a region stores, but a check then scans the whole meta-region a coarse possible reference names, so it reads as much. Pinning moves the object that drew most of a region's possible references to a region of its own, so that its former neighbours stop inheriting its referrers; a low-priority scrub then verifies the possible references both regions were left with. In a test with a font referenced from 40 document regions, collecting an object that used to share the font's region scans a handful of regions instead of more than 30. Expanding a resumed cluster and settling a materialized one now take one region a step (invariants B1, U6). Possible reference coarsening, the refining protocol, the intactness counters and walk jumps are not implemented: possible references are unbounded and every scan runs in one transaction. One change to §10.2 came out of measuring: a region item's check must not read "the y/ ranges of C's level-0 regions" for a meta-region C that a possible reference names, because C can be much bigger than the checked cluster (the parent of a deleted branch usually sits in a big cluster). The prototype narrows each possible reference one level down through the possible references of the checked cluster's members, which by the coverage invariant finds every source region with an edge into it, and proves the rest of the possible references stale. The invariants are in `invariants.md`. In step 3, deferral deadlines are counted on a logical clock of application transactions.
 
 1. **Store interface, object model and oracle.** An in-memory ordered KV with transactions, object records, a ROOT, and the full-trace oracle. `edgesOfRegion(R)` uses implementation A (§5.5), reading object records. No GC.
 2. **Basic collector (original proposal §9) with cohorts.** A single region, object items only. Establishes the ladder, merging and the reclaim condition.
 3. **Quick swap, deferred cuts and replacement parents.** These are the mechanisms that avoid needless marking. They are tested in a single region first, so their correctness is separated from regions.
 4. **Level-0 regions without suspension.**
    - placement, centroid split by weight, merge, re-homing;
-   - entry flags with coverage on moves, lazy clean-up, and batched region checks;
+   - possible references with coverage on moves, lazy clean-up, and batched region checks;
    - still object-level marking.
 
    The fuzzer adds random splits and merges at arbitrary moments. They must never change which objects are reclaimed.
 5. **Suspension, resume, materialize, whole-region reclaim.**
-6. **Meta-regions, if the measurements from step 5 call for them (§14).** Per-level flags and `T/` counts, flag coarsening and the refining protocol, aggregated counters, suspension at higher levels, walks that jump across meta-regions.
+6. **Meta-regions, if the measurements from step 5 call for them (§14).** Per-level possible references and `T/` counts, possible reference coarsening and the refining protocol, aggregated counters, suspension at higher levels, walks that jump across meta-regions.
 7. **The `y/` edge index (implementation B, §5.5),** behind the same `edgesOfRegion(R)` interface. Measure it against A: bytes read per check, and writes per mutation and per move.
 8. **LMDB backend and measurements.** The primary metric is **GC key reads and writes per mutation, as a function of database size**. It should stay flat as the database grows. Also measure:
    - bytes per object and per edge,

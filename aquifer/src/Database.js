@@ -34,7 +34,7 @@
  *                                                read of the record brings, and which go with it
  *   db.pathTo(id)                                what keeps an object alive: a path from ROOT
  *   db.collector.backlog()                       how much collector work is pending, and where
- *                                                the background sweep of entry flags is
+ *                                                the background sweep of possible references is
  *   db.identity, db.backup(path)                 which database this is; a copy, which is
  *                                                another database once it is opened
  */

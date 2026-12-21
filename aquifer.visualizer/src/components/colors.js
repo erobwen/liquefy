@@ -22,7 +22,7 @@ export const colors = {
   edge: "#9aa7b4",
   tree: "#2f3d4c",
   weak: "#b9c2cc",
-  flag: "#e07a1f",
+  possible: "#e07a1f",
   subject: "#ffd60a",
   written: "#9be59b",
   read: "#9ccfff",
@@ -49,5 +49,5 @@ export const stepKinds = {
   check: { title: "Check", color: "#2e86ab" },
   checkReclaim: { title: "Check and reclaim", color: colors.reclaimed },
   reclaim: { title: "Reclaim", color: colors.reclaimed },
-  sweep: { title: "Sweep", color: colors.flag },
+  sweep: { title: "Sweep", color: colors.possible },
 };

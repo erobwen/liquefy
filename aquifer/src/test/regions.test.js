@@ -114,7 +114,7 @@ describe("Level-0 regions", () => {
     settle(db);
   });
 
-  it("deletes empty regions, and cleans up flags that name them lazily", () => {
+  it("deletes empty regions, and cleans up possible references that name them lazily", () => {
     const db = setup({ regionCap: 8 });
     let font;
     db.transaction((tx) => {
@@ -131,14 +131,14 @@ describe("Level-0 regions", () => {
     settle(db);
     const fontRegion = regionOf(db, font);
     const before = regions(db).length;
-    assert.ok(db.store.keys(`e/${fontRegion}/`).length > 0, "the font's region is flagged by the document's regions");
+    assert.ok(db.store.keys(`e/${fontRegion}/`).length > 0, "the font's region has possible references from the document's regions");
 
     db.transaction((tx) => tx.delete(ROOT, "doc"));
     settle(db);
     assert.ok(!db.get(doc));
     assert.ok(regions(db).length < before, "the document's regions were deleted");
 
-    // Stale flags on the font's region go away at the next lookup there: cut the font.
+    // Stale possible references on the font's region go away at the next lookup there: cut the font.
     db.transaction((tx) => tx.delete(ROOT, "font"));
     settle(db);
     assert.equal(db.store.keys(`e/${fontRegion}/`).length, 0);

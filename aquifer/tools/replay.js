@@ -36,7 +36,7 @@ db = new Database({
           if (doomed.has(id)) {
             const sm = db.store.get(`g/${source}`), tm = db.store.get(`g/${id}`);
             console.log("EDGE", source, "->", id, "\n  source", show(source), "\n  target", show(id),
-              "\n  flags on target region", db.store.keys(`e/${tm.region}/`), "\n  members of target region", db.store.keys(`m/${tm.region}/`));
+              "\n  possible references into target region", db.store.keys(`e/${tm.region}/`), "\n  members of target region", db.store.keys(`m/${tm.region}/`));
           }
         }
       }
@@ -81,3 +81,4 @@ while (db.collector.step({ flush: true })) {
   }
 }
 console.log("no failure");
+"

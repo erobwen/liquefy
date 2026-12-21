@@ -19,14 +19,15 @@
  *   R/<cluster>             the clusters of the top level, which have no container
  *   S/<cohort>/<cluster>    a cluster suspended in a cohort, under the cohort id it joined
  *   m/<cluster>/<member>    membership: objects in a level-0 region, clusters in a meta-region
- *   e/<target>/<source>     entry flag: something in cluster source may reference into target.
- *                           Its value is true, or "copy" for a flag that was copied when
- *                           objects moved and has not been verified since
- *   z/<region>              pending scrub: verify the copied flags on the region, one a step
- *   meta/sweep              { after, ended }: the background sweep of entry flags, the flag it
+ *   e/<target>/<source>     possible reference: something in cluster source may reference into target
+ *                           (e for entry: they were called entry flags, and stored names keep that).
+ *                           Its value is true, or "copy" for one that is unverified: copied when
+ *                           objects moved, or under an edge that went, and not verified since
+ *   z/<region>              pending scrub: verify the unverified possible references on the region, one a step
+ *   meta/sweep              { after, ended }: the background sweep of possible references, the one it
  *                           verified last (null: no round under way) and the logical clock when
  *                           the last round ended (invariant G8)
- *   E/<source>/<target>     mirror of an entry flag whose source is a meta-region (§6.6)
+ *   E/<source>/<target>     mirror of a possible reference whose source is a meta-region (§6.6)
  *   T/<from>/<to>           number of tree edges from cluster from into cluster to, at the
  *                           level where the two differ (every level up to where they meet)
  *   P/<to>/<from>           mirror of T/<from>/<to>: where cluster to hangs from
@@ -47,12 +48,12 @@
  * Clusters (§6.9): level-0 clusters are regions of objects; a level-k cluster (a meta-region)
  * holds level k-1 clusters. Every level-0 region has a chain of containers of the same length,
  * ending at a top-level cluster. A cluster record is
- *   { id, level, container, objects, deferred, explicit: { cohortId: n }, weight, flags,
+ *   { id, level, container, objects, deferred, explicit: { cohortId: n }, weight, possible references,
  *     suspended, checked, materializedIn, expanding, pinned, sibling }
  * where objects, deferred and explicit count the objects anywhere inside it (aggregated
  * counters, §6.8): all objects, deferred ones, and explicitly unstable ones per cohort id.
  * A level-0 region also keeps its weight: its objects plus their outgoing strong edges (§6.1).
- * `flags` is the number of entry flags on the cluster. `pinned` marks a region made for one
+ * `flags` is the number of possible references on the cluster (stored under the name they had before). `pinned` marks a region made for one
  * heavily referenced object (§14). `sibling` is the region last made to take what is re-homed to this one and does not fit in it
  * (regions.js). `checked` says how far the check of a suspended cluster
  * has come, when it takes several steps (Collector.checkRegion).
@@ -97,8 +98,8 @@ const queuedCount = (cohort) => cohort.pending.expand + cohort.pending.mark + co
 const regionKey = (region) => `r/${region}`;
 const regionMemberKey = (region, id) => `m/${region}/${id}`;
 const regionMemberPrefix = (region) => `m/${region}/`;
-const flagKey = (target, source) => `e/${target}/${source}`;
-const flagPrefix = (target) => `e/${target}/`;
+const possibleReferenceKey = (target, source) => `e/${target}/${source}`;
+const possibleReferencePrefix = (target) => `e/${target}/`;
 const structureKey = (region) => `s/${region}`;
 const suspendedKey = (cohort, region) => `S/${cohort}/${region}`;
 const suspendedPrefix = (cohort) => `S/${cohort}/`;
@@ -119,7 +120,7 @@ const deferralKey = (deferred, id) => `${deferred.kind === "ms" ? "h" : "d"}/${S
 
 export const keys = {
   objectKey, versionKey, contentKey, activeKey, readyKey, tombstoneKey, tombstonePrefix: TOMBSTONE_PREFIX, metaKey, treeKey, treePrefix, cohortKey, memberKey, memberPrefix, deferralKey,
-  regionKey, regionMemberKey, regionMemberPrefix, flagKey, flagPrefix, structureKey,
+  regionKey, regionMemberKey, regionMemberPrefix, possibleReferenceKey, possibleReferencePrefix, structureKey,
   suspendedKey, suspendedPrefix, edgeKey, edgePrefix, reverseKey, reversePrefix, topKey, rehomeKey, scrubKey, workKey, workPrefix, mirrorKey, mirrorPrefix, treeOutKey, treeOutPrefix,
   treeInKey, treeInPrefix,
 };
@@ -177,19 +178,19 @@ export const defaultOptions = {
   stepBudget: 50,
   /**
    * What a suspended cluster counts for in a check batch, in objects. Its check reads the
-   * flags and edges into it: 0.3 to 0.5 ms on LMDB, where an object's takes 0.02. Counted as one,
+   * possible references and edges into it: 0.3 to 0.5 ms on LMDB, where an object's takes 0.02. Counted as one,
    * the batches that held 12 to 18 clusters took 5 to 19 ms (the picture library, 2026-12-04).
    */
   regionCheckCost: 10,
   /**
-   * Whether the collector sweeps the entry flags in the background when it has nothing else to
+   * Whether the collector sweeps the possible references in the background when it has nothing else to
    * do, deleting the stale ones that no check meets (invariant G8, regions.js runSweepStep).
    */
   sweep: true,
   /**
    * Application transactions after a round of the sweep has ended before the next one begins.
-   * Flags only go stale through transactions; a round verifies every flag of the database once.
-   * Most stale flags are marked as an edge goes, and scrubbed (G9); the sweep is for the rest.
+   * Possible references only go stale through transactions; a round verifies every possible reference of the database once.
+   * Most stale possible references are marked as an edge goes, and scrubbed (G9); the sweep is for the rest.
    */
   sweepInterval: 10_000,
   /**
@@ -214,11 +215,11 @@ export const defaultOptions = {
    */
   edgeIndex: true,
   /**
-   * Entry flags on a region above which its most referenced object is pinned: moved, with its
+   * Possible references on a region above which its most referenced object is pinned: moved, with its
    * subtree, to a region of its own (§14). Checks of its former neighbours then no longer scan
    * its many referrers.
    */
-  flagCap: 32,
+  possibleReferenceCap: 32,
 };
 
 /** Adds to a count in a { key: n } map, deleting it at zero. */
@@ -429,11 +430,11 @@ export class GcState {
     if (meta.cohort !== null) this.tx.delete(memberKey(meta.cohort, id));
     const outgoing = this.outgoing(id);
     this.addWeight(meta.region, -1 - outgoing.length);
-    // Its edges into other regions go with it: their flags may be stale now (G9). A target that
+    // Its edges into other regions go with it: their possible references may be stale now (G9). A target that
     // is deleted too, in this cohort, has no metadata once it is.
     for (const target of outgoing) {
       const targetMeta = this.meta(target);
-      if (targetMeta && targetMeta.region !== meta.region) this.suspectFlag(targetMeta.region, meta.region);
+      if (targetMeta && targetMeta.region !== meta.region) this.suspectPossibleReference(targetMeta.region, meta.region);
     }
     if (this.options.edgeIndex) {
       for (const target of outgoing) {
@@ -487,9 +488,9 @@ export class GcState {
    * The strong referrers of each of the given objects, as a Map from id to source ids.
    *
    * Region-local (design §5): for a target in region T, the referrers can only be in T itself
-   * or in a region flagged on T (invariant G2). Those regions are read with edgesOfRegion and
-   * filtered. A flagged source that turns out to have no edge into T at all, or that no longer
-   * exists, has its flag deleted: the scan was complete, in this transaction.
+   * or in a region with a possible reference into T (invariant G2). Those regions are read with edgesOfRegion and
+   * filtered. A possible source that turns out to have no edge into T at all, or that no longer
+   * exists, has its possible reference deleted: the scan was complete, in this transaction.
    */
   referrersOf(ids) {
     if (this.options.edgeIndex) return this.referrersByIndex(ids);
@@ -511,9 +512,9 @@ export class GcState {
 
     for (const [target, targetIds] of targetsByRegion) {
       const targetMembers = new Set(this.regionMembers(target));
-      for (const source of [target, ...this.flagSources(target)]) {
+      for (const source of [target, ...this.possibleSources(target)]) {
         if (source !== target && !this.regionExists(source)) {
-          this.deleteFlag(target, source);
+          this.deletePossibleReference(target, source);
           continue;
         }
         let referencesTarget = false;
@@ -524,7 +525,7 @@ export class GcState {
             if (targetIds.has(edge.target)) referrers.get(edge.target).push(edge.source);
           }
         }
-        if (source !== target && !referencesTarget) this.deleteFlag(target, source);
+        if (source !== target && !referencesTarget) this.deletePossibleReference(target, source);
       }
     }
     return referrers;
@@ -534,12 +535,12 @@ export class GcState {
    * The referrers of objects, with the edge index ordered by target (invariant Y2): for each
    * region that can hold one, only the edges into each object are read, however many other
    * edges the region has. The regions are the same as without it: the target's own, and those
-   * flagged on it (invariant G2).
+   * with a possible reference into it (invariant G2).
    *
-   * A flag under which no referrer of these objects was found may still be real, for another
+   * A possible reference under which no referrer of these objects was found may still be real, for another
    * object of the target's region; that is not known here without reading all the region's
-   * edges, which is what this avoids. Such a flag is marked as unverified instead, and a scrub
-   * verifies it later (regions.js), as it does a flag copied in a move.
+   * edges, which is what this avoids. Such a possible reference is marked as unverified instead, and a scrub
+   * verifies it later (regions.js), as it does a possible reference copied in a move.
    */
   referrersByIndex(ids) {
     const referrers = new Map();
@@ -552,9 +553,9 @@ export class GcState {
       targetsByRegion.get(meta.region).push(id);
     }
     for (const [target, targetIds] of targetsByRegion) {
-      for (const source of [target, ...this.flagSources(target)]) {
+      for (const source of [target, ...this.possibleSources(target)]) {
         if (source !== target && !this.regionExists(source)) {
-          this.deleteFlag(target, source);
+          this.deletePossibleReference(target, source);
           continue;
         }
         let found = false;
@@ -597,29 +598,29 @@ export class GcState {
     return pairs;
   }
 
-  /** Marks a flag as one that may be stale, for a scrub to verify (regions.js). */
+  /** Marks a possible reference as one that may be stale, for a scrub to verify (regions.js). */
   markUnverified(target, source) {
-    const key = flagKey(target, source);
+    const key = possibleReferenceKey(target, source);
     if (this.tx.get(key) !== true) return;
     this.tx.put(key, "copy");
     this.scheduleScrub(target);
   }
 
   /**
-   * A flag that may have gone stale because an edge from `source` into `target`, two level-0
+   * A possible reference that may have gone stale because an edge from `source` into `target`, two level-0
    * regions, is gone: removed by a transaction, deleted with a reclaimed object, or moved with
    * its source to another region (invariant G9). It is marked as unverified, and its target
    * scheduled for a scrub, which keeps it or deletes it (regions.js). Nothing if there is no
-   * such flag: the edge was covered by a flag naming a container of `source`, which a scrub does
+   * such possible reference: the edge was covered by a possible reference naming a container of `source`, which a scrub does
    * not verify.
    */
-  suspectFlag(target, source) {
+  suspectPossibleReference(target, source) {
     if (target === source) return;
-    const key = flagKey(target, source);
+    const key = possibleReferenceKey(target, source);
     const value = this.tx.get(key);
     if (value === undefined) return;
     if (value === true) this.tx.put(key, "copy");
-    // Also for a flag that is a copy already: those copied by a split are not scheduled (G7).
+    // Also for a possible reference that is a copy already: those copied by a split are not scheduled (G7).
     this.scheduleScrub(target);
   }
 
@@ -816,40 +817,40 @@ export class GcState {
     return this.tx.range(treeInPrefix(cluster)).map(([key, count]) => [key.slice(treeInPrefix(cluster).length), count]);
   }
 
-  flagSources(target) {
-    const prefix = flagPrefix(target);
+  possibleSources(target) {
+    const prefix = possibleReferencePrefix(target);
     return this.tx.keys(prefix).map((key) => key.slice(prefix.length));
   }
 
-  /** The targets of the flags that name a meta-region as their source, from the mirrors. */
+  /** The targets of the possible references that name a meta-region as their source, from the mirrors. */
   mirrorTargets(source) {
     const prefix = mirrorPrefix(source);
     return this.tx.keys(prefix).map((key) => key.slice(prefix.length));
   }
 
   /**
-   * Makes sure the flag "source may reference into target" exists (invariant G2), with its
+   * Makes sure the possible reference "source may reference into target" exists (invariant G2), with its
    * mirror if the source is a meta-region (invariant G5).
    */
-  ensureFlag(target, source, copied = false) {
-    if (target === source || this.tx.has(flagKey(target, source))) return false;
+  ensurePossibleReference(target, source, copied = false) {
+    if (target === source || this.tx.has(possibleReferenceKey(target, source))) return false;
     const record = this.cluster(source);
-    if (!record) return false; // a stale flag being copied: its source is gone
-    // A flag written for an edge is true. One copied when objects move (invariant G2) may be
+    if (!record) return false; // a stale possible reference being copied: its source is gone
+    // A possible reference written for an edge is true. One copied when objects move (invariant G2) may be
     // stale from the start: it is marked, so that a scrub can verify it (regions.js).
-    this.tx.put(flagKey(target, source), copied ? "copy" : true);
+    this.tx.put(possibleReferenceKey(target, source), copied ? "copy" : true);
     if (record.level > 0) this.tx.put(mirrorKey(source, target), true);
     const targetRecord = this.cluster(target);
     targetRecord.flags++;
     this.putCluster(targetRecord);
-    // Too many flags on a region: one of its objects may be worth pinning (regions.js).
-    if (targetRecord.level === 0 && targetRecord.flags > this.options.flagCap) this.scheduleStructure(target);
+    // Too many possible references on a region: one of its objects may be worth pinning (regions.js).
+    if (targetRecord.level === 0 && targetRecord.flags > this.options.possibleReferenceCap) this.scheduleStructure(target);
     return true;
   }
 
-  deleteFlag(target, source) {
-    if (!this.tx.has(flagKey(target, source))) return;
-    this.tx.delete(flagKey(target, source));
+  deletePossibleReference(target, source) {
+    if (!this.tx.has(possibleReferenceKey(target, source))) return;
+    this.tx.delete(possibleReferenceKey(target, source));
     this.tx.delete(mirrorKey(source, target));
     const record = this.cluster(target);
     if (record) this.putCluster({ ...record, flags: record.flags - 1 });
@@ -860,17 +861,17 @@ export class GcState {
   }
 
   /**
-   * Deletes the flags on a cluster, and the flags that name it where mirrors list them. Flags
+   * Deletes the possible references on a cluster, and the possible references that name it where mirrors list them. Possible references
    * naming a level-0 region have no mirror and are left stale (lookups delete them, G2).
    */
-  dropFlags(cluster) {
-    for (const source of this.flagSources(cluster)) this.deleteFlag(cluster, source);
-    for (const target of this.mirrorTargets(cluster)) this.deleteFlag(target, cluster);
+  dropPossibleReferences(cluster) {
+    for (const source of this.possibleSources(cluster)) this.deletePossibleReference(cluster, source);
+    for (const target of this.mirrorTargets(cluster)) this.deletePossibleReference(target, cluster);
   }
 
   /**
-   * Covers the edge source → target with flags, at every level where their clusters differ
-   * (invariant G2): the target's cluster at that level needs a flag naming the source's cluster
+   * Covers the edge source → target with possible references, at every level where their clusters differ
+   * (invariant G2): the target's cluster at that level needs a possible reference naming the source's cluster
    * at that level, or one of its containers. O(levels) lookups, usually no write (§6.6).
    */
   coverEdge(source, target) {
@@ -880,7 +881,7 @@ export class GcState {
     const sources = this.chain(sourceMeta.region);
     let to = targetMeta.region;
     for (let level = 0; to !== null && sources[level] !== to; level++) {
-      if (!sources.slice(level).some((from) => this.tx.has(flagKey(to, from))) && this.ensureFlag(to, sources[level]) && level === 0) {
+      if (!sources.slice(level).some((from) => this.tx.has(possibleReferenceKey(to, from))) && this.ensurePossibleReference(to, sources[level]) && level === 0) {
         // The target drew a new source region to its region. Counted only then, so that a
         // popular object costs one write per referring region, not per reference.
         this.putMeta(target, { ...this.meta(target), attracts: (targetMeta.attracts ?? 0) + 1 });
@@ -1631,7 +1632,7 @@ export class GcState {
         }
         this.tx.delete(regionMemberKey(id, member));
       }
-      this.dropFlags(id);
+      this.dropPossibleReferences(id);
       if (level === 0 && this.options.edgeIndex) {
         for (const key of this.tx.keys(edgePrefix(id))) this.tx.delete(key);
         for (const key of this.tx.keys(reversePrefix(id))) this.tx.delete(key);

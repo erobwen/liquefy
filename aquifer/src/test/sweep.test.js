@@ -56,8 +56,8 @@ function grandTour(db, paragraphs) {
 
 const level = (db, cluster) => db.store.get(`r/${cluster}`)?.level;
 
-/** The level-0 entry flags, and those of them under which no edge exists. */
-function flags(db) {
+/** The level-0 possible references, and those of them under which no edge exists. */
+function possibleReferences(db) {
   const all = [];
   const stale = [];
   for (const key of db.store.keys("e/")) {
@@ -72,14 +72,14 @@ function flags(db) {
 
 const regionOf = (db, id) => db.store.get(`g/${id}`).region;
 
-/** Two paragraphs in different regions, with no flag between their regions yet. */
-function unflaggedPair(db, paragraphs) {
+/** Two paragraphs in different regions, with no possible reference between their regions yet. */
+function pairWithoutPossibleReference(db, paragraphs) {
   for (const a of paragraphs) {
     for (const b of paragraphs) {
       const from = regionOf(db, a);
       const to = regionOf(db, b);
       if (from === to) continue;
-      // No flag on `to` naming `from` or one of its containers.
+      // No possible reference on `to` naming `from` or one of its containers.
       const chain = [];
       for (let id = from; id !== null; id = db.store.get(`r/${id}`).container) chain.push(id);
       if (chain.every((source) => db.store.get(`e/${to}/${source}`) === undefined)) return { a, b, from, to };
@@ -88,13 +88,13 @@ function unflaggedPair(db, paragraphs) {
   throw new Error("no such pair");
 }
 
-describe("Flags marked as edges go (G9)", () => {
-  it("scrubs the flag a removed reference leaves", () => {
+describe("Possible references marked as edges go (G9)", () => {
+  it("scrubs the possible reference a removed reference leaves", () => {
     const db = setup({ sweep: false });
-    const { a, b, from, to } = unflaggedPair(db, library(db));
+    const { a, b, from, to } = pairWithoutPossibleReference(db, library(db));
     db.transaction((tx) => tx.set(a, "see", ref(b)));
     settle(db);
-    assert.equal(db.store.get(`e/${to}/${from}`), true, "the reference is flagged");
+    assert.equal(db.store.get(`e/${to}/${from}`), true, "the reference has a possible reference");
     db.transaction((tx) => tx.delete(a, "see"));
     assert.equal(db.store.get(`e/${to}/${from}`), "copy", "marked by the barrier");
     assert.equal(db.store.get(`z/${to}`), true, "and its target scheduled for a scrub");
@@ -102,10 +102,10 @@ describe("Flags marked as edges go (G9)", () => {
     assert.equal(db.store.get(`e/${to}/${from}`), undefined, "deleted by the scrub");
   });
 
-  it("keeps the flag while another reference between the regions is left", () => {
+  it("keeps the possible reference while another reference between the regions is left", () => {
     const db = setup({ sweep: false });
     const paragraphs = library(db);
-    const { a, b, from, to } = unflaggedPair(db, paragraphs);
+    const { a, b, from, to } = pairWithoutPossibleReference(db, paragraphs);
     const other = paragraphs.find((id) => id !== a && regionOf(db, id) === from);
     db.transaction((tx) => {
       tx.set(a, "see", ref(b));
@@ -117,9 +117,9 @@ describe("Flags marked as edges go (G9)", () => {
     assert.equal(db.store.get(`e/${to}/${from}`), true, "verified by the scrub");
   });
 
-  it("scrubs the flag of a reference from a reclaimed object", () => {
+  it("scrubs the possible reference of a reference from a reclaimed object", () => {
     const db = setup({ sweep: false });
-    const { a, b, from, to } = unflaggedPair(db, library(db));
+    const { a, b, from, to } = pairWithoutPossibleReference(db, library(db));
     db.transaction((tx) => tx.set(a, "extra", ref(tx.create({ see: ref(b) }))));
     settle(db);
     const extra = db.get(a).extra.$ref;
@@ -128,35 +128,35 @@ describe("Flags marked as edges go (G9)", () => {
     db.transaction((tx) => tx.delete(a, "extra"));
     settle(db);
     assert.equal(db.get(extra), undefined, "reclaimed");
-    assert.equal(db.store.get(`e/${to}/${from}`), undefined, "and its flag scrubbed");
+    assert.equal(db.store.get(`e/${to}/${from}`), undefined, "and its possible reference scrubbed");
   });
 });
 
-describe("The background sweep of entry flags (G8)", () => {
-  it("deletes the stale flags a removed grand tour leaves, which nothing else meets", () => {
+describe("The background sweep of possible references (G8)", () => {
+  it("deletes the stale possible references a removed grand tour leaves, which nothing else meets", () => {
     const without = setup({ sweep: false });
     grandTour(without, library(without));
     settle(without);
-    const left = flags(without);
-    assert.ok(left.stale.length > 0, "the marking leaves some: the flags on regions that objects moved out of");
+    const left = possibleReferences(without);
+    assert.ok(left.stale.length > 0, "the marking leaves some: the possible references on regions that objects moved out of");
 
     const db = setup();
     grandTour(db, library(db));
     settle(db);
-    const { all, stale } = flags(db);
-    assert.deepEqual(stale, [], "no stale flag is left");
-    assert.ok(all.length < left.all.length, `${all.length} flags with the sweep, ${left.all.length} without`);
-    assert.ok(db.collector.stats.sweep["flag removed"] > 0);
+    const { all, stale } = possibleReferences(db);
+    assert.deepEqual(stale, [], "no stale possible reference is left");
+    assert.ok(all.length < left.all.length, `${all.length} possible references with the sweep, ${left.all.length} without`);
+    assert.ok(db.collector.stats.sweep["possible reference removed"] > 0);
   });
 
-  it("keeps every flag that covers an edge", () => {
+  it("keeps every possible reference that covers an edge", () => {
     const db = setup({ sweepInterval: 1 });
     const paragraphs = library(db);
-    // Every paragraph references the first: flags on its region from every other region.
+    // Every paragraph references the first: possible references on its region from every other region.
     for (const id of paragraphs.slice(1)) db.transaction((tx) => tx.set(id, "see", ref(paragraphs[0])));
     settle(db);
-    assert.ok(db.collector.stats.sweep["flag verified"] > 0);
-    assert.deepEqual(flags(db).stale, []);
+    assert.ok(db.collector.stats.sweep["possible reference verified"] > 0);
+    assert.deepEqual(possibleReferences(db).stale, []);
     // checkIntegrity (in settle) checked that every edge is still covered (G2).
   });
 

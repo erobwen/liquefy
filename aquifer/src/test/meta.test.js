@@ -89,7 +89,7 @@ describe("Meta-regions", () => {
     library(db);
     assert.ok(levels(db) >= 2, "at least two levels of meta-regions");
     assert.ok(db.collector.stats.structure["level added"] > 0);
-    // The integrity check in settle verifies the hierarchy, counters, tree counts and flags.
+    // The integrity check in settle verifies the hierarchy, counters, tree counts and possible references.
   });
 
   it("suspends a deleted document as whole meta-regions, detaching fewer objects than region by region", () => {

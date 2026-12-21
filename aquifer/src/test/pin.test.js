@@ -6,7 +6,7 @@ import { reachableFromRoot, checkIntegrity } from "../oracle.js";
 function setup(options = {}) {
   let db;
   db = new Database({
-    options: { deferral: 0, regionCap: 30, clusterCap: 8, flagCap: 8, ...options },
+    options: { deferral: 0, regionCap: 30, clusterCap: 8, possibleReferenceCap: 8, ...options },
     onReclaim: (ids) => {
       const reachable = reachableFromRoot(db.store);
       for (const id of ids) assert.ok(!reachable.has(id), `reclaimed reachable object ${id}`);
@@ -74,18 +74,18 @@ describe("Pinning", () => {
     assert.ok(db.get(ids.font), "and is still there");
   });
 
-  it("scrubs the flags the font's old region was left with", () => {
+  it("scrubs the possible references the font's old region was left with", () => {
     const db = setup();
     const ids = library(db);
     const old = regionOf(db, ids.note);
-    assert.ok(db.collector.stats.structure["flag removed"] > 0, "stale flags were removed");
-    assert.ok(db.store.get(`r/${old}`).flags <= 8, `${db.store.get(`r/${old}`).flags} flags left on the note's region`);
+    assert.ok(db.collector.stats.structure["possible reference removed"] > 0, "stale possible references were removed");
+    assert.ok(db.store.get(`r/${old}`).flags <= 8, `${db.store.get(`r/${old}`).flags} possible references left on the note's region`);
     assert.equal(db.store.range(`e/${old}/`).filter(([, value]) => value === "copy").length, 0, "none unverified");
-    assert.ok(db.store.get(`r/${regionOf(db, ids.font)}`).flags > 8, "the font's region has the many flags");
+    assert.ok(db.store.get(`r/${regionOf(db, ids.font)}`).flags > 8, "the font's region has the many possible references");
   });
 
   it("makes collecting the font's former neighbour cheap", () => {
-    const without = setup({ flagCap: 1_000_000 });
+    const without = setup({ possibleReferenceCap: 1_000_000 });
     const scannedWithout = regionsScannedToDeleteNote(without, library(without));
     const db = setup();
     const scanned = regionsScannedToDeleteNote(db, library(db));

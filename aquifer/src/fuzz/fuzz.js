@@ -227,6 +227,10 @@ export function runSeed(seed, { transactions = 300, maxSteps = 4, integrityEvery
   const rng = random(seed);
   let time = 0;
   const options = seedOptions(rng, () => time);
+  // The background sweep of entry flags (G8), from a sequence of its own, as the holds below:
+  // short intervals, so that rounds run between the transactions of a seed, and flags are
+  // deleted while others are written.
+  options.sweepInterval = random(seed * 7919 + 2).pick([1, 5, 50]);
   const clipboard = [];
   let reclaimed = 0;
   // Holds by the layer above (lazy pins, invariant H2), from a random sequence of their own, so

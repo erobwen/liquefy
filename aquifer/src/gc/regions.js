@@ -196,6 +196,14 @@ function moveObjects(gc, loaded, moved, to, from) {
   for (const id of loaded.members) {
     for (const target of loaded.targets.get(id)) gc.coverEdge(id, target);
   }
+  // The edges of what moved have left `from`: the flags that name `from` for them may be stale
+  // now (G9). Their targets' metadata was read by coverEdge just above.
+  for (const id of moved) {
+    for (const target of loaded.targets.get(id)) {
+      const meta = gc.meta(target);
+      if (meta) gc.suspectFlag(meta.region, from);
+    }
+  }
 }
 
 /**
@@ -265,16 +273,75 @@ export function runScrubTask(gc, region) {
       continue;
     }
     members ??= new Set(gc.regionMembers(region));
-    // With the edge index, the edges into each member are read, not all of the source's (Y2).
-    const real = gc.options.edgeIndex
-      ? [...members].some((member) => gc.referencedFrom(source, member))
-      : gc.edgesOfRegion(source).some((edge) => members.has(edge.target));
+    const real = isFlagReal(gc, source, members);
     if (real) gc.tx.put(key, true);
     else gc.deleteFlag(region, source);
     gc.scheduleScrub(region);
     return real ? "flag verified" : "flag removed";
   }
   return "flags verified";
+}
+
+/**
+ * Whether anything in a level-0 region references an object of a set, the members of another
+ * level-0 region: a complete scan of the source for edges into them, in one transaction, as a
+ * flag's deletion needs (invariant G2). With the edge index, the edges into each member are read,
+ * not all of the source's (Y2).
+ */
+function isFlagReal(gc, source, members) {
+  return gc.options.edgeIndex
+    ? [...members].some((member) => gc.referencedFrom(source, member))
+    : gc.edgesOfRegion(source).some((edge) => members.has(edge.target));
+}
+
+/** Where the background sweep of entry flags is: { after, ended } (runSweepStep). */
+export const SWEEP_KEY = "meta/sweep";
+
+/**
+ * One step of the background sweep of entry flags (invariant G8). The checks and scrubs clean up
+ * the stale flags they meet (G2, G7); a flag that nothing meets stays: on a region that is never
+ * checked, such as one left with flags by a long chain of references across the database that
+ * was later removed. The sweep goes through all flags in key order, one a step, and verifies it
+ * as a scrub does: it is kept as true or deleted.
+ *
+ * It is the lowest priority work there is: the collector runs it only when it has nothing else
+ * to do (Collector.stepWith). A round, from the first flag to the last, begins once `sweepInterval`
+ * application transactions have committed since the last one ended: flags only go stale through
+ * transactions, and a sweep that began again at once would keep the collector from being idle.
+ *
+ * A flag whose source is a meta-region is passed over: verifying it would scan every region
+ * inside the source, more than a step should take. Returns the outcome, or null if no round is
+ * under way and none is due.
+ */
+export function runSweepStep(gc) {
+  const state = gc.tx.get(SWEEP_KEY) ?? { after: null, ended: 0 };
+  const prefix = "e/";
+  let start;
+  if (state.after === null) {
+    if (gc.clock() - state.ended < gc.options.sweepInterval) return null;
+    start = prefix;
+  } else {
+    start = state.after + "\u0000"; // the first key after the one verified last
+  }
+  const [key] = gc.tx.keysBetween(start, prefix + "\uffff", 1);
+  if (key === undefined) {
+    gc.tx.put(SWEEP_KEY, { after: null, ended: gc.clock() });
+    return "round ended";
+  }
+  gc.tx.put(SWEEP_KEY, { after: key, ended: state.ended });
+  const [, target, source] = key.split("/");
+  if (!gc.regionExists(target) || !gc.regionExists(source)) {
+    gc.deleteFlag(target, source);
+    return "flag removed";
+  }
+  if (gc.cluster(target).level > 0 || gc.cluster(source).level > 0) return "flag passed over";
+  const real = isFlagReal(gc, source, new Set(gc.regionMembers(target)));
+  if (!real) {
+    gc.deleteFlag(target, source);
+    return "flag removed";
+  }
+  if (gc.tx.get(key) !== true) gc.tx.put(key, true);
+  return "flag verified";
 }
 
 // ---- Level k ≥ 1 ----

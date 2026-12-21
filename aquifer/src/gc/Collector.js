@@ -18,7 +18,7 @@
  */
 
 import { GcState, STABLE, keys, isRegionItem, isSettleItem, regionOfItem } from "./GcState.js";
-import { runStructureTask, runRehomeTask, runScrubTask } from "./regions.js";
+import { runStructureTask, runRehomeTask, runScrubTask, runSweepStep } from "./regions.js";
 
 export class Collector {
   /**
@@ -66,6 +66,8 @@ export class Collector {
       suspendedMeta: 0,
       regionsReclaimed: 0,
       structure: {},
+      /** The outcomes of the background sweep of entry flags (invariant G8). */
+      sweep: {},
     };
   }
 
@@ -162,6 +164,7 @@ export class Collector {
    *      same step if the check rescued nothing
    *   2. a due deferral
    *   3. structure tasks and the other cohorts' ladders, alternately (cohorts round-robin)
+   *   4. when there is nothing else, a step of the background sweep of entry flags (G8)
    *
    * Ready cohorts only come from work done in 2 and 3, so they cannot starve the rest; and
    * alternating keeps structure tasks (pure housekeeping) from delaying marking, and the
@@ -246,7 +249,9 @@ export class Collector {
         return true;
       }
 
-      if (!active) return false;
+      // Nothing else to do: a step of the background sweep of entry flags, if a round is under
+      // way or due (G8). It is the lowest priority work there is.
+      if (!active) return this.sweepStep(gc);
       // Round robin over the active cohorts, one key read a step (K1).
       const next = gc.nextActiveCohort(this.lastCohort);
       this.lastCohort = next;
@@ -254,6 +259,17 @@ export class Collector {
       this.ladder(gc, next);
       return true;
     }
+  }
+
+  /** A step of the background sweep of entry flags (invariant G8). False if there is none to take. */
+  sweepStep(gc) {
+    if (!gc.options.sweep) return false;
+    const outcome = runSweepStep(gc);
+    if (outcome === null) return false;
+    this.stats.steps++;
+    this.stats.sweep[outcome] = (this.stats.sweep[outcome] ?? 0) + 1;
+    this.lastStep = { kind: "sweep", outcome };
+    return true;
   }
 
   /**

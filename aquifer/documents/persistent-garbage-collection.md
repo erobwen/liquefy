@@ -192,7 +192,7 @@ Take a font collection `fontCollection` with the children `fontA` and `fontB`, a
 ## 5.2 What it costs
 
 - **Adding a reference** writes one `y/` key, and makes sure a covering flag exists on the target's region at each level (§9.1). Usually it already exists, so that is a point lookup. A new flag is written only the first time some region references into F.
-- **Removing a reference** deletes or decrements one `y/` key. Flags are not touched. A flag that has become stale is cleaned up the next time a check scans that source and finds nothing (§6.6).
+- **Removing a reference** deletes or decrements one `y/` key. When the last reference between the two objects goes and they are in different regions, the flag under it is marked for a scrub, which deletes it if nothing else in the source region references into the target region (§6.6).
 - **Moving a target object** rewrites no edge key at all, because no key mentions the target's region. When `fontA` moves, its region's flags are copied to the region it moves into. That is conservative, and costs at most `K` per level.
 - **Finding the referrers of `fontA`** requires a scan. Read `y/F/` for local referrers. For each flag, read the `y/` range of the flagged region, or of each region in a flagged meta-region, and filter for `fontA`. This only happens when `fontA` has become **unstable**, and a rescue needs only *one* stable referrer, so the scan stops early. A full scan of every flagged source happens only when proving that something is really garbage.
 
@@ -324,11 +324,13 @@ Entry flags are the only incoming-reference information. They are kept at **ever
 
 **Adding an edge** `a → b`: for each level where the clusters differ, look for a covering flag, either `e/B_k/A_k` or `e/B_k/<container of A_k>` and so on up. If there is none, write `e/B_k/A_k`. The container chain is short and mostly cached, so this is O(levels) point lookups, and usually no write.
 
-**Removing an edge:** nothing. Flags are never removed eagerly.
+**Removing an edge:** the flag is not removed, since another edge may still be under it. It is marked as unverified, and its target region scheduled for a scrub, which verifies it in the background. The same happens when an edge's source is reclaimed, or moves to another region. (Invariant G9.)
 
 **Coarsening.** When a cluster has more than `K` flags, a structure task replaces the flags whose sources share a meta-region with a single flag naming that meta-region. The number of flags per cluster therefore stays at about `K`, however popular its objects are. Coarse flags cost precision: a check has to scan the whole flagged meta-region instead of one region.
 
 **Clean-up is lazy.** When a check scans source C completely for edges into T and finds none, it deletes `e/T/C`. A flag whose source cluster no longer exists is deleted when it is encountered. Reclaiming a region therefore leaves stale flags elsewhere, and does no target-side work.
+
+**Background sweep.** A stale flag that is not marked as its edge goes, and that no check comes across, would stay forever, for example on a region that is never checked after a long chain of references across the database was removed. When the collector has nothing else to do, it sweeps through all flags, one a step, and verifies each flag between two regions as a check would: it keeps the flag or deletes it. A round begins only after a number of application transactions since the last one ended, so that the collector still becomes idle. Flags whose source is a meta-region are not swept. (Invariant G8.)
 
 **Refining a coarse flag.** Scanning a big meta-region C takes several collector steps. During that time, an edge could be added from an already-scanned part of C into T. The barrier would see the coarse flag, consider the edge covered, and write nothing, and then the scan would delete the coarse flag. To prevent this:
 
@@ -919,7 +921,7 @@ A second unbounded cost is a check of a target whose flags name large coarse sou
 
 1. **Resume for multi-anchor regions.** Suspending them is handled by the two-stage rule of §8.1, but resume still materializes them. Is it worth tracking which anchors have been rescued, so that a region whose anchors all came back can resume without materializing?
 2. **Split, merge and flag thresholds.** `CAP` as a weight, and how edges should count against objects in it; the merge threshold `CAP/4`; the target size `2·CAP/3`; and the flag limit `K`. Should the meta-level fan-out differ from `CAP`?
-3. **Flag precision in practice.** How often do checks scan stale or coarse flags? Is lazy clean-up enough, or should a low-priority background task refine coarse flags on regions that are checked often?
+3. **Flag precision in practice.** How often do checks scan stale or coarse flags? Is lazy clean-up enough, or should a low-priority background task refine coarse flags on regions that are checked often? (A background sweep now verifies the flags between regions, §6.6; flags whose source is a meta-region are still left to the checks.)
 4. **How eagerly to re-home.** Re-home right after every re-parent, in batches when the system is idle, or only when a region's `foreignParented` count passes a threshold? Eager re-homing keeps the shortcuts working. Lazy re-homing avoids churn when data is moved back and forth.
 5. **Does splitting on the spanning tree match "what belongs together"?** The spanning tree reflects how objects were reached, which usually matches ownership. Measure how many cross-region edges real documents produce compared with a split based on the type of object or on the order objects were created in.
 6. **Quick-swap budget.** How many alternative referrers and how many walk steps to try before falling back to a cohort? This is a tuning question, and correctness does not depend on it.

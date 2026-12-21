@@ -144,6 +144,13 @@ export function applyBarrier(tx, { created, added, removed, counts = [], holds =
   for (const { source, target, count } of counts) {
     if (gc.meta(source)) gc.indexEdge(source, target, count);
   }
+  // A removed edge across regions may have been the last one under its flag: the flag is marked
+  // for a scrub to verify (invariant G9). The target's metadata is read below anyway.
+  for (const { source, target } of removed) {
+    const sourceMeta = gc.meta(source);
+    const targetMeta = gc.meta(target);
+    if (sourceMeta && targetMeta && sourceMeta.region !== targetMeta.region) gc.suspectFlag(targetMeta.region, sourceMeta.region);
+  }
 
   // Removed edges: a removed tree edge is a cut. Try a quick swap; otherwise defer it, for the
   // default delay or for the lifetime of a hold. With deferCuts off, holds are ignored and the

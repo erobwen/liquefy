@@ -23,6 +23,9 @@
  *                           Its value is true, or "copy" for a flag that was copied when
  *                           objects moved and has not been verified since
  *   z/<region>              pending scrub: verify the copied flags on the region, one a step
+ *   meta/sweep              { after, ended }: the background sweep of entry flags, the flag it
+ *                           verified last (null: no round under way) and the logical clock when
+ *                           the last round ended (invariant G8)
  *   E/<source>/<target>     mirror of an entry flag whose source is a meta-region (§6.6)
  *   T/<from>/<to>           number of tree edges from cluster from into cluster to, at the
  *                           level where the two differ (every level up to where they meet)
@@ -178,6 +181,17 @@ export const defaultOptions = {
    * the batches that held 12 to 18 clusters took 5 to 19 ms (the picture library, 2026-12-04).
    */
   regionCheckCost: 10,
+  /**
+   * Whether the collector sweeps the entry flags in the background when it has nothing else to
+   * do, deleting the stale ones that no check meets (invariant G8, regions.js runSweepStep).
+   */
+  sweep: true,
+  /**
+   * Application transactions after a round of the sweep has ended before the next one begins.
+   * Flags only go stale through transactions; a round verifies every flag of the database once.
+   * Most stale flags are marked as an edge goes, and scrubbed (G9); the sweep is for the rest.
+   */
+  sweepInterval: 10_000,
   /**
    * How many due cuts one step resolves. Each is tried for a quick swap, with a search for its
    * referrers: 200 at once took up to 140 ms on LMDB (the picture bench, 2026-12-02). Those of one
@@ -415,6 +429,12 @@ export class GcState {
     if (meta.cohort !== null) this.tx.delete(memberKey(meta.cohort, id));
     const outgoing = this.outgoing(id);
     this.addWeight(meta.region, -1 - outgoing.length);
+    // Its edges into other regions go with it: their flags may be stale now (G9). A target that
+    // is deleted too, in this cohort, has no metadata once it is.
+    for (const target of outgoing) {
+      const targetMeta = this.meta(target);
+      if (targetMeta && targetMeta.region !== meta.region) this.suspectFlag(targetMeta.region, meta.region);
+    }
     if (this.options.edgeIndex) {
       for (const target of outgoing) {
         this.tx.delete(edgeKey(meta.region, id, target));
@@ -582,6 +602,24 @@ export class GcState {
     const key = flagKey(target, source);
     if (this.tx.get(key) !== true) return;
     this.tx.put(key, "copy");
+    this.scheduleScrub(target);
+  }
+
+  /**
+   * A flag that may have gone stale because an edge from `source` into `target`, two level-0
+   * regions, is gone: removed by a transaction, deleted with a reclaimed object, or moved with
+   * its source to another region (invariant G9). It is marked as unverified, and its target
+   * scheduled for a scrub, which keeps it or deletes it (regions.js). Nothing if there is no
+   * such flag: the edge was covered by a flag naming a container of `source`, which a scrub does
+   * not verify.
+   */
+  suspectFlag(target, source) {
+    if (target === source) return;
+    const key = flagKey(target, source);
+    const value = this.tx.get(key);
+    if (value === undefined) return;
+    if (value === true) this.tx.put(key, "copy");
+    // Also for a flag that is a copy already: those copied by a split are not scheduled (G7).
     this.scheduleScrub(target);
   }
 

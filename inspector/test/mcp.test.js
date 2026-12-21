@@ -401,6 +401,22 @@ describe("the inspector as an MCP server", function () {
     assert.match((await run("--write", "tools")).out, /liquefy_call \[method=\] \[arguments=\]/);
   });
 
+  it("gives its token on the upgrade too, to a server that lets in only who is signed in", async function () {
+    // An application whose accept() lets an upgrade in by its Authorization header alone, as a
+    // page's by its session cookie (Fountain's WS8)
+    await server.close();
+    const bearer = (request) => /^Bearer (.+)$/.exec(request.headers.authorization ?? "")?.[1] ?? null;
+    server = await startServer({ accept: (request, fountain) => fountain.userOfToken(bearer(request)) ? true : { status: 401, reason: "Sign in first." } });
+    const { fountain } = server;
+    const token = fountain.signInAs(fountain.createSession(), fountain.superUser);
+    const claude = connect({ user: null, password: null, token });
+    assert.equal((await claude.call("liquefy_session")).user.name, "admin");
+    assert.equal((await claude.call("liquefy_object", { path: "board" })).fields.title, "Ours");
+    // Without one, it is refused before its hello
+    const stranger = connect({ timeout: 500 });
+    await assert.rejects(() => stranger.call("liquefy_object"), /Could not connect/);
+  });
+
   it("says that the server is not there", async function () {
     const claude = connect({ url: "ws://127.0.0.1:1/fountain", timeout: 300 });
     await assert.rejects(() => claude.call("liquefy_object"), /is the application's server running/);

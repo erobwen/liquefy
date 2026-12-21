@@ -8,7 +8,8 @@ moved, and can be looked at without editing (`mayEdit`); 0.3.0 is light on dark 
 Liquefy's logotypes, and has a window of its own that takes the whole screen (`inspectorModal`);
 0.3.1 has the drop's new shine; 0.4.0 is also an MCP server, for a coding agent to read the
 application it is building; 0.5.0 lets it write a field and call a session method too, when
-started with `--write`.*
+started with `--write`; 0.5.1 gives its token on the WebSocket's upgrade too, for an application
+that lets in only who is signed in.*
 
 The inspector of a Liquefy stack: browse and edit the shared objects of a running application,
 from the persistent root, in the application's own page. It is an ordinary Fountain client. It
@@ -301,6 +302,10 @@ process.exit(await runCli(process.argv.slice(2), { url: "ws://localhost:5191/fou
   class's `mayInspect()` allows others. `--user` and `--password`, or `--token`; also
   `LIQUEFY_URL`, `LIQUEFY_USER`, `LIQUEFY_PASSWORD` and `LIQUEFY_TOKEN` in the environment. A
   sign-in it made is ended when it closes.
+- **A token is also given on the upgrade**, as `Authorization: Bearer`, besides in the hello:
+  an application whose `accept()` lets a WebSocket in only for someone signed in (Fountain's
+  WS8), as a page's by its session cookie, can let the MCP server in by its token. Against such
+  an application, give a token: a sign-in by name and password needs a connection first.
 - **It connects when a tool is first called**, and again after the server has restarted, so it
   can be configured before the application runs. A tool called while the server is down says so.
 - **It needs none of the application's classes, and is not told its code version**: an object

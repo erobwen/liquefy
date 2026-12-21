@@ -66,7 +66,7 @@ export async function until(condition, what, ms = 5000) {
   }
 }
 
-export async function startServer({ every = 1000 } = {}) {
+export async function startServer({ every = 1000, accept = null } = {}) {
   const well = open({ store: new MemoryStore() });
   const fountain = createFountain({ well, Session: BoardSession, superUser: { name: "admin", password: PASSWORD }, code: CODE, scrypt: { N: 1 << 10, r: 8, p: 1 } });
   mountInspector(fountain, { every });
@@ -84,7 +84,7 @@ export async function startServer({ every = 1000 } = {}) {
   });
   const work = fountain.startWork();
   const http = createServer((request, response) => { response.writeHead(404); response.end(); });
-  const sockets = serveWebSockets(fountain, { server: http, path: "/fountain" });
+  const sockets = serveWebSockets(fountain, { server: http, path: "/fountain", accept: accept === null ? null : (request) => accept(request, fountain) });
   await new Promise((resolve) => http.listen(0, resolve));
   return {
     well, fountain, work, port: http.address().port,

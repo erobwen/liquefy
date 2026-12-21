@@ -18,6 +18,22 @@ import { registerInspector } from "../src/inspection.js";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * A WebSocket that also gives its token on the upgrade, as `Authorization: Bearer`, besides in
+ * its hello: for an application whose `accept()` lets in only who is signed in (Fountain's
+ * WebSockets, WS8), as a page's upgrade carries the session cookie. A token the store has when
+ * it connects, given or from a sign-in made here, so also after the server restarts. Node's
+ * WebSocket takes headers (undici's second argument), as does the ws package's.
+ */
+export function bearing(WebSocket, tokenOf) {
+  if (typeof(WebSocket) !== "function") return WebSocket; // connectWebSocket says that there is none
+  return function BearingWebSocket(target) {
+    const token = tokenOf();
+    if (typeof(token) !== "string" || token === "") return new WebSocket(target);
+    return new WebSocket(target, { headers: { Authorization: "Bearer " + token } });
+  };
+}
+
 export function connectApplication({ url, user = null, password = null, token = null, code = null, timeout = 10000, WebSocket = globalThis.WebSocket } = {}) {
   if (typeof(url) !== "string" || url === "") throw new Error("connectApplication() needs the address of the application's Fountain, such as ws://localhost:5191/fountain.");
   let store = null;
@@ -29,7 +45,7 @@ export function connectApplication({ url, user = null, password = null, token = 
   function open() {
     store = createClientStore({ code, token });
     registerInspector(store);
-    transport = connectWebSocket(store, url, { WebSocket, minDelay: 100, maxDelay: 2000 });
+    transport = connectWebSocket(store, url, { WebSocket: bearing(WebSocket, () => store.token), minDelay: 100, maxDelay: 2000 });
   }
 
   /** The store states what the server asked for, and connects again; or says why it cannot. */

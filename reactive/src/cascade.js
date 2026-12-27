@@ -5019,6 +5019,7 @@ function createWorld(configuration) {
           // original error - this does not make a throwing repeaterAction
           // recoverable, only contained.
           repeater.isRecording = false;
+          abandonRebuilding(repeater);
           while (state.context !== null && state.context !== contextBeforeThisRun) {
             leaveContext(state.context);
           }
@@ -5347,6 +5348,20 @@ function createWorld(configuration) {
       return reference[objectMetaProperty].establishedOriginal;
     }
     return reference;
+  }
+
+  // A run that threw: what it constructed by key is dropped, not merged -
+  // the established objects keep what they had, without the rebuilt twins
+  // the run gave them - so the next run starts its keys afresh. Left, a
+  // run's keys would be taken for the next run's: one duplicate key, and
+  // every later run of the repeater would throw on its first key.
+  function abandonRebuilding(repeater) {
+    for (let buildId in repeater.newBuildIdObjectMap || {}) {
+      const meta = repeater.newBuildIdObjectMap[buildId][objectMetaProperty];
+      if (meta.rebuildTwin !== null) meta.rebuildTwin = null;
+    }
+    repeater.newBuildIdObjectMap = {};
+    repeater.newIdObjectShapeMap = {};
   }
 
   function finishRebuilding(repeater) {

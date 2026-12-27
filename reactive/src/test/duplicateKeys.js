@@ -20,3 +20,21 @@ describe("duplicate keys in one build", function () {
     data.run = 2;
   });
 });
+
+// A build that threw on a duplicate key keeps no keys: the next run, without
+// the duplicate, builds - its first key not taken for a second one.
+describe("a build that threw on a duplicate key", function () {
+  const { temporal, repeat } = getWorld({ name: "duplicateKeysAfterThrow" });
+
+  it("runs again without the duplicate", function () {
+    const data = temporal({ twice: true });
+    const built = [];
+    assert.throws(() => repeat(() => {
+      built.push(temporal({ label: "first" }, "item"));
+      if (data.twice) temporal({ label: "second" }, "item");
+    }), /Duplicate key "item"/);
+    data.twice = false;
+    assert.equal(built.length, 2);
+    assert.equal(built[1].label, "first");
+  });
+});

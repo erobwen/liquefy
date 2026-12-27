@@ -12,7 +12,7 @@
  * that a crash cut off.
  */
 
-import { validateStore, finding } from "@liquefy/aquifer";
+import { validateStore, finding, ROOT, PINS_FIELD } from "@liquefy/aquifer";
 import { OBJECT_CLASS, ARRAY_CLASS } from "./values.js";
 
 /** Checks that every well runs, by name: added by modules such as blobs.js, for their classes. */
@@ -68,7 +68,10 @@ export function validateWell(well, { quiescent = false, trace = true, memory = t
     if (!records.has(name)) records.set(name, []);
     records.get(name).push(id);
     try {
-      model.decodeRecord(record, asIdentities);
+      // The root's record holds Aquifer's pins too, once a load has held what nothing else did: no
+      // value of the application's.
+      const { [PINS_FIELD]: pins, ...own } = record;
+      model.decodeRecord(id === ROOT && pins !== undefined ? own : record, asIdentities);
       values++;
     } catch (error) {
       add("values", "The record of " + id + " (" + name + ") holds what the data model does not allow: " + error.message, [id]);

@@ -269,35 +269,42 @@ export class RuleLoad {
     this.handle.selection = this.held;
     if (this.onChange !== null && joined.length > 0) this.onChange(joined, []);
 
-    if (walk.size > 0 || needed.size > 0) {
-      let made = [];
-      well.readMany([...walk, ...needed], (arrived) => { made = arrived; }); // at once: the store does not wait
-      this.arrivals.push(...made);
-      for (const id of walk) {
+    // What was not in memory is read together, and what a filter or a rule stopped at has arrived
+    // then: it is applied again. A rule can stop again, at the next object it reads that is not in
+    // memory, and what it gives can be missing too: read in turn, until nothing is. Only the rules
+    // of this slice are applied again, so that it stays a slice (found by Webarch Studio, whose rule
+    // reads several objects of each of thousands of items: the selection was walked whole, at once,
+    // for each object that a rule stopped at after its first).
+    const arrived = (id) => well.inMemory(id) !== undefined || well.gone.has(id);
+    while (walk.size > 0 || needed.size > 0 || growth.retryFilters.length > 0 || growth.retryRules.length > 0) {
+      const walking = [...walk];
+      const ids = [...new Set([...walking, ...needed])];
+      walk.clear();
+      needed.clear();
+      if (ids.length > 0) well.readMany(ids, (made) => { this.arrivals.push(...made); }); // at once: the store does not wait
+      for (const id of walking) {
         const object = well.inMemory(id);
         if (object === undefined) continue;
         const from = pending.get(id) ?? null;
         if (from !== null) this.link(from, object);
         reach(object, from);
       }
-    }
-    // What stopped a filter or a rule may have arrived: it is applied again.
-    const arrived = (id) => well.inMemory(id) !== undefined || well.gone.has(id);
-    for (const object of growth.retryFilters.splice(0)) {
-      const entry = this.entries.get(object);
-      if (entry === undefined || entry.needs === null || !arrived(entry.needs)) continue;
-      this.drop(object);
-      growth.queue.push(object);
-    }
-    for (const application of growth.retryRules.splice(0)) {
-      if (application.needs === null || !arrived(application.needs)) continue;
-      application.retry(this);
-      // Stopped again, at another object not in memory: nothing in a later slice reads it, and the
-      // selection, once grown, is extended, which does not look again at what it holds. A whole
-      // walk reads it, and applies the rule again (found by Webarch Studio: a rule that read two
-      // objects collected meanwhile waited for the second for good, and its selection stayed short).
-      if (application.needs !== null) this.full = true;
-      for (const item of application.selects) follow(application.object, item);
+      for (const object of growth.retryFilters.splice(0)) {
+        const entry = this.entries.get(object);
+        if (entry === undefined || entry.needs === null || !arrived(entry.needs)) continue;
+        this.drop(object);
+        growth.queue.push(object);
+      }
+      for (const application of growth.retryRules.splice(0)) {
+        if (application.needs === null || !arrived(application.needs)) continue;
+        application.retry(this);
+        if (application.needs !== null) {
+          want(application.needs, needed);
+          if (needed.has(application.needs)) growth.retryRules.push(application);
+          else this.full = true; // stopped at what is gone: a whole walk decides, once grown
+        }
+        for (const item of application.selects) follow(application.object, item);
+      }
     }
 
     if (growth.next >= growth.queue.length && growth.retryFilters.length === 0 && growth.retryRules.length === 0 && this.additions.length === 0) {
@@ -365,7 +372,10 @@ export class RuleLoad {
   /**
    * Follows the selected references from the starting object, applying the rule to each object
    * met that has no application yet. Holds what is reached, lets go of what no longer is, and
-   * returns the identities of the objects selected that are not in memory.
+   * returns the identities of the objects selected that are not in memory. From a store that does
+   * not wait those are read as the walk comes to its end, together, and it goes on from the objects
+   * that lacked them: walking all of it again for each read made a selection of tens of thousands,
+   * whose rules stop several times, hold the thread for as many walks (found by Webarch Studio).
    */
   close() {
     this.full = false;
@@ -382,20 +392,24 @@ export class RuleLoad {
     const want = (id) => {
       const object = well.inMemory(id);
       if (object !== undefined) return object;
-      if (!well.gone.has(id)) missing.add(id);
+      if (!well.gone.has(id)) {
+        missing.add(id);
+        lacks = true;
+      }
       return undefined;
     };
+    let lacks = false; // whether the object being walked lacks something not in memory
+    const lacking = []; // the objects that do: walked again once it is read
     const arrived = (id) => id !== null && (well.inMemory(id) !== undefined || well.gone.has(id));
     // Breadth first, so that what is reached is in the order of its distance from the start: the
     // outline of a structure before its details, which is the order a large selection is
     // delivered in (Fountain, whitepaper 8.18).
     const queue = [this.start];
     const parentOf = new Map([[this.start, null]]);
-    for (let next = 0; next < queue.length; next++) {
-      const object = queue[next];
-      if (visited.has(object)) continue;
+    const walkOne = (object) => {
+      if (visited.has(object)) return;
       visited.add(object);
-      if (isReclaimed(well, object)) continue; // gone, though something in memory still refers to it
+      if (isReclaimed(well, object)) return; // gone, though something in memory still refers to it
       let entry = this.entryFor(object);
       if (arrived(entry.needs)) {
         // What stopped the filter has arrived: apply it again.
@@ -404,7 +418,7 @@ export class RuleLoad {
       }
       if (entry.excluded) {
         if (entry.needs !== null) want(entry.needs);
-        continue;
+        return;
       }
       const application = this.applicationOf(entry, object);
       // What stopped the rule has arrived: apply it again.
@@ -419,6 +433,22 @@ export class RuleLoad {
         if (!parentOf.has(selected)) parentOf.set(selected, object);
         queue.push(selected);
       }
+    };
+    for (let next = 0; ; next++) {
+      if (next === queue.length) {
+        // Walked as far as memory goes: what is missing read, and walked on from what lacked it.
+        if (missing.size === 0 || well.wait !== null) break;
+        const ids = [...missing];
+        missing.clear();
+        well.readMany(ids, (made) => { this.arrivals.push(...made); });
+        for (const object of lacking.splice(0)) {
+          visited.delete(object);
+          queue.push(object);
+        }
+      }
+      lacks = false;
+      walkOne(queue[next]);
+      if (lacks) lacking.push(queue[next]);
     }
 
     const joined = [];

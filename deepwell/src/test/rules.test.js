@@ -2,6 +2,7 @@ import assert from "assert";
 import { MemoryStore } from "@liquefy/aquifer";
 import { open, load, transaction, Synchronized, synchronized, model, registerClasses, DataModelError } from "../index.js";
 import { RuleLoad } from "../ruleLoad.js";
+import { validateWell } from "../validate.js";
 
 class Node extends Synchronized {
   key = 0;
@@ -715,6 +716,52 @@ describe("rule loads that grow gradually (design section 3.7)", function () {
     handle.release();
   });
 
+  // A rule that stops three times for each node (its note, then its children), none of them in
+  // memory: how many times the selection is walked whole, and how much a turn walks.
+  const stopping = {
+    RuleNode: (node, selection) => {
+      void node.note?.text;
+      void node.left?.key;
+      void node.right?.key;
+      selection.add(node.left, node.right);
+    },
+  };
+  const countingWalks = (action) => {
+    const close = RuleLoad.prototype.close;
+    let walks = 0;
+    RuleLoad.prototype.close = function () { walks++; return close.call(this); };
+    try { action(); } finally { RuleLoad.prototype.close = close; }
+    return walks;
+  };
+
+  it("stay gradual when their rules stop at one object after another: never walked whole", function () {
+    const well = reopen(withTree(6));
+    const slices = [];
+    let handle;
+    const walks = countingWalks(() => {
+      handle = load(well.root.tree, stopping, { gradual: { batch: 4 }, onChange: (joined) => slices.push(joined.length) });
+      assert.equal(handle.selected, false, "the first slice is a slice");
+      growAll(well);
+    });
+    assert.equal(handle.selected, true);
+    assert.equal(handle.selection.size, 63);
+    assert.ok(slices.every((count) => count <= 4), "a slice walks no more than its batch: " + slices);
+    assert.equal(walks, 0);
+    handle.release();
+  });
+
+  it("not gradual, are walked once, however often their rules stop at what is not in memory", function () {
+    const well = reopen(withTree(6));
+    let handle;
+    assert.equal(countingWalks(() => { handle = load(well.root.tree, stopping); }), 1);
+    assert.equal(handle.selection.size, 63);
+    // And stay right after it: what leaves, leaves.
+    const root = well.root.tree;
+    transaction(() => { root.left = null; });
+    assert.equal(handle.selection.size, 32);
+    handle.release();
+  });
+
   it("let what is reclaimed while they grow stay out", function () {
     const well = openWell();
     transaction(() => {
@@ -739,6 +786,18 @@ describe("rule loads that grow gradually (design section 3.7)", function () {
     growAll(well);
     assert.deepEqual(keys(handle.selection), [1]);
     assert.ok(told.every(({ joined, left }) => !joined.includes("none") && !left.includes("none")), JSON.stringify(told));
+    handle.release();
+  });
+});
+
+describe("a load that holds what nothing else does", function () {
+  it("leaves a store that validates: the pins in the root's record are Aquifer's", function () {
+    const well = withTree(2);
+    const handle = load(well.root.tree, selectTree);
+    transaction(() => { well.root.tree = null; });
+    well.workUntilIdle(); // unreachable, but held: pinned
+    assert.equal(handle.selection.size, 3);
+    assert.deepEqual(validateWell(well).findings, []);
     handle.release();
   });
 });

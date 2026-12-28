@@ -4,7 +4,7 @@ import assert from "assert";
 import { transaction, Synchronized, synchronized, registerClasses, model } from "@liquefy/deepwell";
 import { Session } from "../index.js";
 import { createClientStore } from "../client/store.js";
-import { server, link, pump, newClient, signIn } from "./harness.js";
+import { server, link, pump, cut, newClient, signIn } from "./harness.js";
 
 class Shelf extends Synchronized {
   constructor() {
@@ -203,5 +203,151 @@ describe("gradual delivery (whitepaper 8.18)", function () {
     assert.equal(subscription.progress.whole, true);
     assert.equal(store.session.home.items.length, 30);
     assert.ok(store.session.home.items.every((item) => item.text !== undefined));
+  });
+});
+
+// Resuming (protocol section 11.2): a client that connects again is answered a slice at a time.
+describe("a client resumed gradually (protocol section 11.2)", function () {
+
+  /** A client store that holds a shelf of `count` items, walked 4 at a time; growth is the test's to take. */
+  async function holding(count) {
+    const world = started(count, { threshold: 10, batch: 4, select: 4 });
+    world.well.scheduleGrowth = () => {};
+    transaction(() => { world.well.root.shelf.numbers = synchronized([1, 2, 3]); });
+    const store = createClientStore();
+    class ClientShelf extends store.Synchronized {}
+    class ClientItem extends store.Synchronized {}
+    store.registerClasses({ GradualShelf: ClientShelf, GradualItem: ClientItem });
+    store.resumePart = 7;
+    const all = { world, store, sent: [], channel: null };
+    all.link = () => (all.channel = link(world, store, (_, message) => all.sent.push(message)));
+    all.finish = () => {
+      for (let turn = 0; turn < 1000; turn++) {
+        pump([all.channel]);
+        if (world.well.growing.size === 0 && world.fountain.unsentViews.size === 0) return;
+        world.well.grow();
+        world.fountain.sendUnsent();
+      }
+      assert.fail("never finished");
+    };
+    all.same = () => assert.deepEqual(store.view(), world.fountain.clientView(all.channel.connection));
+    all.link();
+    pump([all.channel]);
+    const signedIn = store.session.signIn("admin", "secret");
+    pump([all.channel]);
+    store.token = await signedIn;
+    store.subscribe(store.session.home, "shelf");
+    all.finish();
+    all.shelf = store.session.home;
+    all.sent.length = 0;
+    all.records = () => all.sent.flatMap((message) => (message.type === "selection" || message.type === "commit" ? message.objects ?? [] : [])).map((record) => record.$id);
+    return all;
+  }
+
+  it("is sent only what changed, in slices, keeps what it had meanwhile, and says what it holds in parts", async function () {
+    const all = await holding(60);
+    const { world, store } = all;
+    const shelf = world.well.root.shelf;
+    const items = [...shelf.items];
+    const [changed, removed, last] = [items[50], items[40], items[59]];
+    cut(all.channel);
+    transaction(() => {
+      changed.text = "changed while away";
+      shelf.items.splice(shelf.items.indexOf(removed), 1);
+      shelf.items.push(new Item("new"));
+    });
+    all.link();
+    assert.ok(all.channel.toServer.filter((message) => message.type === "resume").length > 5, "what it holds is said in parts");
+    assert.deepEqual(all.channel.toServer[0].resume.held, []);
+    pump([all.channel]);
+    assert.ok(world.well.growing.size > 0, "the walk is not done in one turn");
+    assert.equal(store.resuming.size, 1);
+    assert.ok(store.held.has(id(last)) && store.held.has(id(removed)), "nothing leaves before the server has said it all");
+    const commit = store.lastCommit;
+    all.finish();
+    assert.ok(store.lastCommit > commit, "and only then does its commit go on");
+    assert.equal(store.held.has(id(removed)), false);
+    assert.deepEqual(all.records().sort(), [id(changed), id(shelf.items), id(shelf.items.at(-1))].sort());
+    all.same();
+  });
+
+  it("holds what the client sends until its selections are complete, and answers pings", async function () {
+    const all = await holding(60);
+    const { world, store } = all;
+    const last = world.well.root.shelf.items.at(-1);
+    cut(all.channel);
+    all.link();
+    pump([all.channel]);
+    assert.ok(world.well.growing.size > 0);
+    store.world.transaction(() => { store.objects.get(id(last)).text = "written while resumed"; });
+    all.channel.toServer.push({ type: "ping" });
+    pump([all.channel]);
+    assert.equal(last.text, "item 59", "what it names is not reached yet: held, not refused");
+    assert.ok(all.sent.some((message) => message.type === "pong"));
+    all.finish();
+    assert.equal(last.text, "written while resumed");
+    assert.equal(store.pending.length, 0);
+    all.same();
+  });
+
+  it("converges when it is cut off while it is resumed, with changes between", async function () {
+    const all = await holding(60);
+    const { world } = all;
+    const items = [...world.well.root.shelf.items];
+    for (let round = 0; round < 6; round++) {
+      cut(all.channel);
+      transaction(() => { items[59 - round].text = "away " + round; });
+      all.link();
+      pump([all.channel]);
+      for (let turn = 0; turn < round; turn++) {
+        world.well.grow();
+        pump([all.channel]);
+      }
+      transaction(() => { items[round].text = "meanwhile " + round; });
+      pump([all.channel]);
+    }
+    cut(all.channel);
+    all.link();
+    all.finish();
+    all.same();
+  });
+
+  it("places a change by position from the array as it was then, not as it was when the client left", async function () {
+    const all = await holding(60);
+    const { world, store } = all;
+    const numbers = world.well.root.shelf.numbers;
+    // The array is the client's too, by a subscription that is resumed before the long one ends
+    transaction(() => { world.well.root.shelf.items[0].numbers = numbers; });
+    world.fountain.registerSelector("numbers", { GradualShelf: (shelf, selection) => selection.add(shelf.numbers) });
+    store.subscribe(all.shelf, "numbers");
+    all.finish();
+    cut(all.channel);
+    transaction(() => { numbers.unshift(-1, 0); });
+    all.link();
+    pump([all.channel]);
+    assert.ok(store.resuming.size > 0, "still being resumed");
+    assert.deepEqual([...all.shelf.numbers], [-1, 0, 1, 2, 3]);
+    all.shelf.numbers.splice(3, 0, 1.5);
+    all.finish();
+    assert.deepEqual([...numbers], [-1, 0, 1, 1.5, 2, 3]);
+    all.same();
+  });
+
+  it("makes a subscription that starts from what another reaches late", async function () {
+    const all = await holding(60);
+    const { world, store } = all;
+    const last = world.well.root.shelf.items.at(-1);
+    transaction(() => { last.items = synchronized([new Item("under the last")]); });
+    world.fountain.registerSelector("under", { GradualItem: (item, selection) => selection.add(...(item.items ?? [])) });
+    store.subscribe(store.objects.get(id(last)), "under");
+    all.finish();
+    cut(all.channel);
+    all.sent.length = 0;
+    all.link();
+    all.finish();
+    assert.equal(all.sent.some((message) => message.type === "subscribeRefused"), false);
+    assert.equal(store.resuming.size, 0);
+    assert.equal(store.objects.get(id(last.items[0])).text, "under the last");
+    all.same();
   });
 });

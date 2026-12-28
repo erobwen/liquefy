@@ -26,6 +26,8 @@ export const CLIENT_IDENTITY = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_WAITING = 1000;
 /** How many messages of a client wait in its inbox for the scheduler, before the connection is closed (scheduling.md). */
 const MAX_QUEUED = 100000;
+// The most messages a client's list of what it holds may be sent in (section 11.1)
+const MAX_RESUME_PARTS = 1000;
 
 /** The key under which a connection gives its view: see index.js. */
 const VIEW = Symbol.for("fountain.view");
@@ -154,6 +156,7 @@ export class ServerConnection {
     this.waiting = [];
     this.held = []; // messages held while the server is in maintenance, in order (maintenance.md M1)
     this.phase = "hello"; // "hello", "open", "closed"
+    this.resuming = null; // while what a reconnecting client had is taken up: see hello and resume
     this.view = null;
     this.client = null;
     this.stubs = new Set(); // identities the client knows as stubs, as far as this connection told it
@@ -199,7 +202,7 @@ export class ServerConnection {
     scheduler.ready(this);
   }
 
-  /** After maintenance: the messages held are taken up first, in order, before those that came since (M1). */
+  /** After maintenance, or once the client is resumed: the messages held are taken up first, in order, before those that came since (M1). */
   releaseHeld() {
     if (this.phase === "closed" || this.held.length === 0) return;
     this.waiting = [...this.held, ...this.waiting];
@@ -232,6 +235,13 @@ export class ServerConnection {
       this.fountain.heldConnections.add(this);
       return;
     }
+    // While a client is being resumed, too, in the same way: what it sends may name what its
+    // subscriptions have not reached yet (section 11.2).
+    if (this.resuming !== null && !(message !== null && typeof(message) === "object" && (message.type === "ping" || message.type === "resume"))) {
+      if (this.held.length >= MAX_QUEUED) return this.tooMany("Too many messages waiting while the client is resumed.");
+      this.held.push(message);
+      return;
+    }
     if (this.view !== null && this.view !== undefined) this.fountain.usedSession(this.view.session);
     try {
       if (message === null || typeof(message) !== "object" || typeof(message.type) !== "string") throw new ProtocolError("A message is an object with a type.");
@@ -241,6 +251,7 @@ export class ServerConnection {
       }
       switch (message.type) {
         case "ping": return this.send({ type: "pong", commit: this.fountain.well.lastCommit });
+        case "resume": return this.resumePart(message);
         case "subscribe": return this.subscribe(message);
         case "unsubscribe": return this.unsubscribe(message);
         case "call": return this.call(message);
@@ -248,14 +259,19 @@ export class ServerConnection {
         default: throw new ProtocolError("No message of type \"" + String(message.type).slice(0, 64) + "\".");
       }
     } catch (error) {
-      // What the server's own code threw, such as a selector, canRead or maySubscribe, is not
-      // told: only what the protocol, or authorization, means for the client (M3, review of
-      // 2026-12-05).
-      const told = error && error.isPublic === true ? String(error.message) : "The server could not handle the message.";
-      if (error?.isPublic !== true) this.fountain.onError(error, { what: "a message of type " + JSON.stringify(String(message?.type).slice(0, 64)) + " could not be handled" });
-      this.send({ type: "protocolError", message: told });
-      this.close();
+      this.failed(error, message?.type);
     }
+  }
+
+  /** A message could not be handled: said, and the connection is closed. */
+  failed(error, type) {
+    // What the server's own code threw, such as a selector, canRead or maySubscribe, is not
+    // told: only what the protocol, or authorization, means for the client (M3, review of
+    // 2026-12-05).
+    const told = error && error.isPublic === true ? String(error.message) : "The server could not handle the message.";
+    if (error?.isPublic !== true) this.fountain.onError(error, { what: "a message of type " + JSON.stringify(String(type).slice(0, 64)) + " could not be handled" });
+    this.send({ type: "protocolError", message: told });
+    this.close();
   }
 
   close() {
@@ -325,7 +341,7 @@ export class ServerConnection {
     this.lastCommit = fountain.well.lastCommit;
     this.send({ type: "welcome", database, commit: this.lastCommit, session: model.identityOf(session), connection: model.identityOf(this.view.connection), methods: fountain.remoteMethods(session.constructor) });
     fountain.takeDeliveries(this.view); // the session, in a volatile message (protocol section 4.3)
-    if (message.resume) this.resume(message.resume);
+    if (message.resume) this.startResume(message.resume);
   }
 
   /*------------------------------------------------------------------
@@ -487,6 +503,10 @@ export class ServerConnection {
     return object;
   }
 
+  /**
+   * Answers a subscription. `resume`, for one a reconnecting client had: `{ held, commit,
+   * gradual }`. Returns the Fountain's subscription, or undefined if it was refused.
+   */
   subscribe(message, resume = null) {
     const fountain = this.fountain;
     const sub = message.sub;
@@ -509,11 +529,13 @@ export class ServerConnection {
     this.answering = [];
     let subscription;
     let gathered;
+    // Computed gradually, as delivered gradually, unless the client asks for it whole, or
+    // resumes and does not take that gradually (observation D11), or locks it: a lock is had on
+    // all of it or not at all.
+    const gradual = message.whole !== true && (resume === null || resume.gradual) && lock === null;
     try {
-      // Computed gradually, as delivered gradually, unless the client asks for it whole, or
-      // resumes (observation D11), or locks it: a lock is had on all of it or not at all.
       try {
-        subscription = fountain.subscribe(this.view, start, message.selector, { sub, lock, gradual: message.whole !== true && resume === null && lock === null });
+        subscription = fountain.subscribe(this.view, start, message.selector, { sub, lock, gradual });
       } catch (error) {
         if (lock === null || !error || (error.name !== "LockedError" && error.name !== "AuthorizationError")) throw error;
         // The lock cannot be had (L1): there is no subscription, and nothing joined.
@@ -521,9 +543,7 @@ export class ServerConnection {
         this.answering = null;
         return refuse(error.name === "LockedError" ? "locked" : "lock");
       }
-      // Whole when the client asks for it, and when it resumes: what it keeps is decided record
-      // by record below, which needs them all. Otherwise a large selection arrives gradually.
-      fountain.takeDeliveries(this.view, { whole: message.whole === true || resume !== null });
+      fountain.takeDeliveries(this.view, { whole: message.whole === true || (resume !== null && !resume.gradual) });
     } finally {
       gathered = this.answering;
       this.answering = null;
@@ -548,8 +568,6 @@ export class ServerConnection {
         volatileObjects.push({ $id: id, ...record });
         continue;
       }
-      // On resuming, the client keeps what it holds unless it changed while it was away (R1).
-      if (resume !== null && resume.held.has(id) && !(this.fountain.well.db.lastChanged(id) > resume.commit)) continue;
       objects.push({ $id: id, ...record });
     }
     for (const id of members) {
@@ -565,11 +583,20 @@ export class ServerConnection {
     // the server has walked it whole (S1).
     if (!subscription.selected) {
       selection.selecting = true;
-      subscription.onSelected = () => this.send({ type: "selected", sub, commit: this.lastCommit });
+      subscription.onSelected = () => {
+        this.send({ type: "selected", sub, commit: this.lastCommit });
+        if (resume === null) return;
+        try {
+          this.resumeOn();
+        } catch (error) {
+          this.failed(error, "resume");
+        }
+      };
     }
     this.send(selection);
     if (volatileObjects.length > 0) this.send({ type: "volatile", objects: volatileObjects, changes: [], left: [] });
     fountain.tellLocks(); // what is locked of what joined
+    return subscription;
   }
 
   unsubscribe(message) {
@@ -607,10 +634,36 @@ export class ServerConnection {
    *  Reconnecting (protocol section 11)
    *-----------------------------------------------------------------*/
 
+  /**
+   * A client that was connected before says what it has, with hello: the lists of what it holds
+   * and knows in it, or, for many, in `parts` messages of type `resume` that follow.
+   */
+  startResume(resume) {
+    const parts = Number.isSafeInteger(resume.parts) && resume.parts > 0 ? resume.parts : 0;
+    if (parts > MAX_RESUME_PARTS) throw new ProtocolError("What the client holds is said in too many messages.");
+    this.resuming = { resume, parts, held: new Set(), named: new Set(), context: null, waiting: [] };
+    this.takeHeld(resume);
+    if (parts === 0) this.resume(resume);
+  }
+
+  /** The next of the messages that say what a reconnecting client holds. */
+  resumePart(message) {
+    if (this.resuming === null || this.resuming.parts === 0) throw new ProtocolError("No list of what the client holds is expected.");
+    this.takeHeld(message);
+    if (--this.resuming.parts === 0) this.resume(this.resuming.resume);
+  }
+
+  takeHeld({ held, stubs }) {
+    const { resuming } = this;
+    for (const id of Array.isArray(held) ? held : []) {
+      resuming.held.add(id);
+      resuming.named.add(id);
+    }
+    for (const id of Array.isArray(stubs) ? stubs : []) resuming.named.add(id);
+  }
+
   resume(resume) {
-    const held = new Set(Array.isArray(resume.held) ? resume.held : []);
-    const named = [...held, ...(Array.isArray(resume.stubs) ? resume.stubs : [])];
-    const context = { held, commit: typeof(resume.commit) === "number" ? resume.commit : -1 };
+    const { resuming } = this;
     // The client's transactions that were applied, and whose answers it did not get: answered
     // first, in the short form, so that the objects they made are named before records of them
     // arrive in the selections, and fill the client's own objects (R2). Found by the full-stack
@@ -629,24 +682,51 @@ export class ServerConnection {
     }
     // Every other transaction it sent has been answered: their records are not needed (section 10).
     if (Array.isArray(resume.pending)) this.acknowledgeResumed(pending);
-    // What the client knew as stubs it may still name, as far as it knows them; the server
-    // tells it again what it needs.
-    // A locked subscription is taken up with its lock, if that is still to be had (L5).
-    const subscriptions = Array.isArray(resume.subscriptions) ? resume.subscriptions : [];
-    for (const subscription of subscriptions) this.subscribe({ type: "subscribe", ...subscription }, context);
+    // Its subscriptions, made again, gradually if the client takes that. What it holds, and has
+    // as it is now, joins them without its record (makeDelivery).
+    resuming.context = { held: resuming.held, commit: typeof(resume.commit) === "number" ? resume.commit : -1, gradual: resume.gradual === true };
+    this.view.resumed = resuming.context;
+    resuming.waiting = Array.isArray(resume.subscriptions) ? [...resume.subscriptions] : [];
+    this.resumeOn();
+  }
+
+  /**
+   * Makes the subscriptions of a resuming client, in order, each once the one before is
+   * complete: one may start from what an earlier one selects, and the first slices of them all
+   * would otherwise be walked in one turn. After the last, the client is resumed.
+   */
+  resumeOn() {
+    const { resuming } = this;
+    if (resuming === null || this.phase === "closed") return;
+    while (resuming.waiting.length > 0) {
+      // A locked subscription is taken up with its lock, if that is still to be had (L5).
+      const subscription = this.subscribe({ type: "subscribe", ...resuming.waiting.shift() }, resuming.context);
+      if (subscription !== undefined && !subscription.selected) return; // its onSelected goes on
+    }
+    this.resumed();
+  }
+
+  /** A client's subscriptions are all made again, and their selections complete. */
+  resumed() {
+    const { named } = this.resuming;
+    this.resuming = null;
+    this.view.resumed = null;
     // What the client named and does not know of now is gone to it, once its subscriptions are
-    // taken up, which they are whole: what no longer exists, and what exists but is no longer in
-    // its reach. Which of the two is not said: the client chooses what it names, and listing only
-    // what no longer exists told anyone whether an identity exists, behind protected objects too
-    // (user-model.md E1, review of 2026-12-05).
+    // taken up: what no longer exists, and what exists but is no longer in its reach. Which of
+    // the two is not said: the client chooses what it names, and listing only what no longer
+    // exists told anyone whether an identity exists, behind protected objects too
+    // (user-model.md E1, review of 2026-12-05). What it knew as stubs it may still name, as far
+    // as it knows them; the server tells it again what it needs.
     const fountain = this.fountain;
     const knows = (id) => {
       if (this.view.incoming.has(id)) return true;
       const object = fountain.well.inMemory(id);
       return object !== undefined && fountain.knows(this.view, object);
     };
-    const reclaimed = [...new Set(named)].filter((id) => typeof(id) === "string" && !isVolatileId(id) && !knows(id));
+    const reclaimed = [...named].filter((id) => typeof(id) === "string" && !isVolatileId(id) && !knows(id));
     if (reclaimed.length > 0) this.send({ type: "at", commit: this.lastCommit, reclaimed });
+    // What it sent meanwhile, in order
+    this.releaseHeld();
   }
 
   /**

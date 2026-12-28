@@ -28,6 +28,7 @@ describe("the simulation of the whole stack, again where it found bugs", functio
     [151, {}, "a field written while its object left every selection stayed missing"],
     [106, { gradual: true }, "a client cut off after welcome resumed from the welcome's commit"],
     [282, {}, "objects a lost answer would have named were made twice"],
+    [317, { gradual: true }, "an object first named in a refusal's values was made without its class"],
     [364, { gradual: true }, "a selection growing a slice at a time read a reclaimed folder"],
   ];
   for (const [seed, options, what] of found) {

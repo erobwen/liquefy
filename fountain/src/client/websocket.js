@@ -4,6 +4,7 @@
  *
  *   const transport = connectWebSocket(store, "wss://example.com/fountain");
  *   transport.status.state;     // "connecting", "open", "waiting", "reload" or "closed": observable
+ *   transport.check();         // is it still there? asked by itself when the page is shown again
  *   transport.close();
  *
  * It uses the WebSocket of the browser, or of Node 22 and later, or one given.
@@ -27,23 +28,47 @@ export async function forgetSignIn({ path = "/fountain/session", fetch = globalT
   if (!response.ok) throw new Error("The server did not end the sign-in: " + response.status + ".");
 }
 
+/**
+ * Calls `woken` when the page may have been away from its connection: shown again (a hidden
+ * tab's timers are slowed, and a computer that slept has lost its connections), brought back
+ * from the browser's cache, or back on a network. Returns what stops it. Nothing outside a page.
+ */
+function whenWoken(woken) {
+  const { document } = globalThis;
+  if (document === undefined || typeof(globalThis.addEventListener) !== "function") return () => {};
+  const shown = () => { if (document.visibilityState === "visible") woken(); };
+  document.addEventListener("visibilitychange", shown);
+  globalThis.addEventListener("pageshow", woken);
+  globalThis.addEventListener("online", woken);
+  return () => {
+    document.removeEventListener("visibilitychange", shown);
+    globalThis.removeEventListener("pageshow", woken);
+    globalThis.removeEventListener("online", woken);
+  };
+}
+
 export function connectWebSocket(store, url, {
   WebSocket = globalThis.WebSocket,
   reconnect = true,
   minDelay = 250, // the wait before the first attempt to connect again; it doubles, up to maxDelay
   maxDelay = 10000,
   heartbeat = 15000, // how often the client pings (protocol T3)
-  timeout = 2 * heartbeat, // how long it waits to hear anything before it takes the connection as lost
+  timeout = 2 * heartbeat, // how long pings may go unanswered before it takes the connection as lost
+  checkTimeout = 10000, // how long the ping of check() may
   connectTimeout = 10000, // how long an attempt to connect may take before it is given up, and tried again
+  wake = whenWoken, // (woken) => stop: what tells it that the page was away
 } = {}) {
   if (typeof(WebSocket) !== "function") throw new Error("connectWebSocket() needs a WebSocket: this environment has none; give one as { WebSocket }.");
-  const status = store.world.observable({ state: "connecting", attempts: 0, closedWith: null });
+  const status = store.world.observable({ state: "connecting", attempts: 0, closedWith: null, closeCode: null });
   let socket = null;
   let stopped = false;
   let retry = null;
   let beat = null;
   let opening = null;
-  let heard = 0;
+  let heard = 0; // when the server was last heard
+  let asked = 0; // when the first ping it has not answered was sent; 0: none
+  let missed = 0; // how many beats have found it unanswered
+  let checking = null;
 
   function open() {
     retry = null;
@@ -57,27 +82,63 @@ export function connectWebSocket(store, url, {
       if (socket !== current) return;
       clearTimeout(opening);
       opening = null;
-      status.state = "open";
       heard = Date.now();
+      asked = missed = 0;
       store.connect((message) => {
         if (socket === current && current.readyState === 1) current.send(JSON.stringify(message));
       });
+      // Lost when pings go unanswered, not when nothing has been heard for a while: a hidden
+      // tab's timer comes once a minute, and it took a sound connection as lost each time. One
+      // unanswered ping is not enough: the first beat after a sleep finds the last one so.
       beat = setInterval(() => {
-        if (Date.now() - heard > timeout) return lost(current); // nothing heard: the connection is gone
-        if (current.readyState === 1) current.send(JSON.stringify({ type: "ping" }));
+        if (asked !== 0) {
+          missed++;
+          if (missed >= 2 && Date.now() - asked >= timeout) return lost(current);
+        }
+        ping(current);
       }, heartbeat);
     };
     current.onmessage = (event) => {
       if (socket !== current) return;
       heard = Date.now();
+      asked = missed = 0;
       const message = JSON.parse(typeof(event.data) === "string" ? event.data : String(event.data));
       store.receive(message);
       // Connected once the server has welcomed it: a server that takes the socket, and then
       // fails on hello or what it resumes, is tried again later and later, not at once.
-      if (message !== null && message.type === "welcome") status.attempts = 0;
+      if (message !== null && message.type === "welcome") {
+        status.attempts = 0;
+        status.state = "open";
+      }
     };
-    current.onclose = () => lost(current);
+    current.onclose = (event) => {
+      if (socket === current) status.closeCode = event?.code ?? null;
+      lost(current);
+    };
     current.onerror = () => {}; // followed by close
+  }
+
+  function ping(current) {
+    if (current.readyState !== 1) return;
+    if (asked === 0) asked = Date.now();
+    current.send(JSON.stringify({ type: "ping" }));
+  }
+
+  /** Whether the connection is still there, asked now: connected again at once if it is not. */
+  function check() {
+    if (stopped) return;
+    if (retry !== null) {
+      clearTimeout(retry);
+      return open();
+    }
+    const current = socket;
+    if (current === null || current.readyState !== 1 || checking !== null) return;
+    const at = Date.now();
+    ping(current);
+    checking = setTimeout(() => {
+      checking = null;
+      if (socket === current && heard < at) lost(current);
+    }, checkTimeout);
   }
 
   /** The socket is gone, or taken to be: the store is told, and, unless told not to, it connects again. */
@@ -88,6 +149,8 @@ export function connectWebSocket(store, url, {
     beat = null;
     clearTimeout(opening);
     opening = null;
+    clearTimeout(checking);
+    checking = null;
     try {
       current.close();
     } catch (error) {
@@ -113,9 +176,11 @@ export function connectWebSocket(store, url, {
   }
 
   open();
+  const sleep = wake(check);
 
   return {
     status,
+    check,
     /** Connects now, without waiting for the next attempt. */
     retry() {
       if (retry === null || stopped) return;
@@ -125,6 +190,7 @@ export function connectWebSocket(store, url, {
     /** Closes the connection, and does not connect again. */
     close() {
       stopped = true;
+      sleep();
       if (retry !== null) clearTimeout(retry);
       retry = null;
       if (socket !== null) lost(socket);

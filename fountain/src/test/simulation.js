@@ -199,6 +199,7 @@ export async function simulate({ seed, steps = 200, lmdb = false, gradual = fals
 
     for (const [name, password] of [["alice", "a"], ["bob", "b"], ["alice", "a"]]) {
       const store = clientStore();
+      if (gradual) store.resumePart = 3; // what it holds is said in many messages, as with thousands of objects
       pendingStore = store;
       const channel = linked(members.length);
       channels.push(channel);

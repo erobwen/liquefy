@@ -366,6 +366,7 @@ This requires the server to keep the splices of each positional array for a whil
 - `reason`: `gated` (a gated check failed), `authorization` (`canWrite` refused), `value` (a value or class failed the check), `missing` (a written object no longer exists, is not held, or depends on something refused), `locked` (another connection has a written object locked, section 6.4), `forgotten` (the transaction was answered before, and the server has forgotten the answer: it is not applied again, section 10), or `limit`.
 - `at`: the first write that failed: `{ id, field }`, or `{ create, field }` for an object in `create`, without `field` where no field failed.
 - `current`: the server's current values of every field the transaction wrote, for objects the client may still read.
+- `stubs`: the classes of the objects those values refer to that the client has not been told of, as in a commit. Absent for none.
 
 The client, on receiving `refused` for a reason other than `gated`:
 
@@ -559,6 +560,7 @@ When a connection is lost, the client keeps its objects, its pending transaction
 ```json
 "resume": {
   "commit": 18234,
+  "gradual": true,
   "subscriptions": [ { "sub": 7, "selector": "document", "start": "n123", "options": { "gated": true } } ],
   "held": ["n123", "n124", "n130"],
   "stubs": ["n99"],
@@ -572,16 +574,23 @@ When a connection is lost, the client keeps its objects, its pending transaction
 - `stubs`: the identities of the stubs it knows, and of the targets of its weak references.
 - `pending`: the identities of its transactions that were sent and not answered. Every other transaction of the client has been answered: the server forgets their records (O2). A client that does not send `pending` says nothing of them.
 - `refusals`: how many of its refusals it has been told of, as in a transaction (section 7.5). Absent for none.
+- `gradual`: the client takes its resumed selections a slice at a time (section 11.2).
+- `parts`: how many messages follow `hello` that list more of `held` and `stubs`, each `{ "type": "resume", "held": [...], "stubs": [...] }`. The client lists more than ten thousand identities so, ten thousand in each: a transport limits a message's size, and a client whose `hello` was over the limit could never connect again. Absent for none.
+
+A splice written while subscriptions are being resumed may be of an array that is already up to date, while `commit`, and so the transaction's `base`, is still the old one. Such a write has a `base` of its own: the commit the array was as of. The server places the splice from there.
 
 After `welcome`, it sends its pending transactions again, in order, with the same transaction identities and temporary identities.
 
 ## 11.2 What the server does
 
 1. Answers, in the short form, each transaction in `resume.pending` that this client sent and that was applied or refused (O1), before anything else.
-1. Makes the subscriptions in `resume.subscriptions`.
-2. Sends one `selection` message for each, at one commit, with its complete membership. `objects` holds the record of every member that the client does not hold according to `held`, or that has changed since `resume.commit`. This covers an object that joined a selection while the client was away without itself having changed, such as a paragraph moved into the document.
+1. Makes the subscriptions in `resume.subscriptions`, in order.
+2. Sends one `selection` message for each, with its membership. For a client that said `gradual`, a large one is computed a slice at a time, as a new one is (S1): `selecting`, members that join in `commit` messages, and `selected`; the next subscription is made once it is complete. For another, it is complete, at one commit. `objects` holds the record of every member that the client does not hold according to `held`, or that has changed since `resume.commit`. This covers an object that joined a selection while the client was away without itself having changed, such as a paragraph moved into the document.
 3. Lists, in an `at` message after them, under `reclaimed`, the identities in `held` and `stubs` that the client does not know of now (user-model.md S1): those that no longer exist, and those that exist but are no longer in its reach. Which of the two is not said, since the client chooses what it names: listing only what no longer exists would tell anyone whether an identity exists (E1).
-4. Answers resent transactions as usual: from the table of applied transactions (O1), or by applying them.
+4. Takes what the client sent meanwhile, in order: until its subscriptions are made again, only its pings are answered, since what it sends may name what they have not reached yet.
+5. Answers resent transactions as usual: from the table of applied transactions (O1), or by applying them.
+
+A member that the client holds and that has changed is sent with the slice it joins in, never only announced in `pending`: once the selections are complete, the client takes what it holds to be as of the latest commit. The client keeps what it had until a subscription's selection is complete, and then lets go of what the server did not name.
 
 The client applies each `selection`: members it holds are kept or updated, objects it holds that are in none of the new memberships leave, and reclaimed identities are dropped.
 

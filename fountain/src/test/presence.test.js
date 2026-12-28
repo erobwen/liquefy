@@ -2,7 +2,7 @@ import assert from "assert";
 import { Synchronized, synchronized, registerClasses, model } from "@liquefy/deepwell";
 import { Session, Presence } from "../index.js";
 import { createClientStore } from "../client/store.js";
-import { server, link, pump, cut, random } from "./harness.js";
+import { server, link, pump, pumpResumed, cut, random } from "./harness.js";
 
 // The server's classes.
 class Board extends Synchronized {
@@ -284,8 +284,7 @@ describe("presence", function () {
     world = restarted(world);
     alice.channel = link(world, alice.store);
     bob.channel = link(world, bob.store);
-    pump([alice.channel, bob.channel]);
-    pump([alice.channel, bob.channel]);
+    pumpResumed(world, [alice.channel, bob.channel]);
     const again = clientId(alice.store, cursor);
     assert.deepEqual(presenceIn(bob.store), [again]);
     assert.equal(bob.store.objects.get(again).offset, 5);

@@ -3,7 +3,7 @@ import { checkIntegrity } from "@liquefy/aquifer";
 import { transaction, Synchronized, synchronized, registerClasses, model } from "@liquefy/deepwell";
 import { Session } from "../index.js";
 import { createClientStore } from "../client/store.js";
-import { server, link, pump, cut, random } from "./harness.js";
+import { server, link, pump, pumpResumed, cut, random } from "./harness.js";
 
 // The server's classes.
 class Board extends Synchronized {
@@ -389,7 +389,7 @@ describe("the client store: reconnecting", function () {
     world.well.root.board.tags.push("while away");
     world = restarted(world);
     const channel = link(world, alice.store);
-    pump([channel]);
+    pumpResumed(world, [channel]);
     assert.equal(world.well.root.board.cards[2].text, "written while away");
     assert.deepEqual([...alice.board.tags], ["a", "b", "while away"]);
     assert.equal(alice.store.pending.length, 0);
@@ -641,7 +641,7 @@ describe("the client store: the simulator", function () {
           done.turns = (done.turns || 0) + 1;
         }
         if (next() < 0.4) continue; // not quiet: messages stay in flight while the application goes on
-        pump(channels, next);
+        pumpResumed(world, channels, next);
 
         if (gradual && world.well.growing.size > 0) done.checkedGrowing = (done.checkedGrowing || 0) + 1;
         if (gradual && world.fountain.unsentViews.size > 0) done.checkedUnsent = (done.checkedUnsent || 0) + 1;

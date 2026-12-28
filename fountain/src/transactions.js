@@ -6,7 +6,7 @@
  */
 
 import { Synchronized, Index, model, DataModelError, OBJECT_CLASS, ARRAY_CLASS } from "@liquefy/deepwell";
-import { clientRecord } from "./observation.js";
+import { classOf, clientRecord, recordReferences } from "./observation.js";
 
 /** A transaction refused, with the protocol's reason and the first write that failed (section 7.4). */
 export class Refusal extends Error {
@@ -495,17 +495,20 @@ export function applyTransaction(connection, message) {
         }
         if (write.insert || write.remove || write.splice) {
           if (!Array.isArray(target)) throw new Refusal("value", at, "An array change to an object that is not an array.");
+          // The commit the client had the array as of: the transaction's base, or a later one, for
+          // an array that was brought up to date while the client was being resumed (section 11.1).
+          const arrayBase = typeof(write.base) === "number" && write.base > base ? write.base : base;
           changedArrays.add(id);
           // A gated array: refused if anyone else has changed it since the transaction's base (G1).
           if (write.gated === true && !gatedArrays.has(id)) {
             gatedArrays.add(id);
-            if (gatedAt === null && fountain.spliceHistory.changedByOthers(id, well.db.lastChanged(id), client, base)) gatedAt = at;
+            if (gatedAt === null && fountain.spliceHistory.changedByOthers(id, well.db.lastChanged(id), client, arrayBase)) gatedAt = at;
           }
           if (write.splice) {
             if (fountain.refusedSince(client, id, seenRefusals)) throw new Refusal("missing", at, "An earlier transaction that changed this array was refused.");
             arrays.add(id);
             const items = (write.splice.insert || []).map(decode);
-            const moved = fountain.spliceHistory.transform(id, well.db.lastChanged(id), client, base, { at: write.splice.at, remove: write.splice.remove, insert: items.length });
+            const moved = fountain.spliceHistory.transform(id, well.db.lastChanged(id), client, arrayBase, { at: write.splice.at, remove: write.splice.remove, insert: items.length });
             target.splice(Math.min(moved.at, target.length), moved.remove, ...items);
           } else if (write.insert) {
             const elements = write.insert.elements.map(decode);
@@ -545,7 +548,12 @@ export function applyTransaction(connection, message) {
     const refused = { reason, at: where, arrays: [...arrays] };
     if (volatileOnly) fountain.rememberVolatileApplied({ tx, client, commit: null, created: Object.freeze({}), refused: Object.freeze(refused) });
     else fountain.recordApplied(tx, client, null, {}, null, refused, answered);
-    connection.send({ type: "refused", tx, reason, at: where, current: currentValues(connection, written, changedArrays) });
+    const message = { type: "refused", tx, reason, at: where, current: currentValues(connection, written, changedArrays) };
+    // The classes of what the values refer to, as with any other record: a client told of an
+    // object here first made it without its class (found by the full-stack simulation).
+    const stubs = connection.newStubs([...recordReferences(message.current)].map((id) => ({ id, class: classOf(well, id) })));
+    if (Object.keys(stubs).length > 0) message.stubs = stubs;
+    connection.send(message);
     return;
   }
 

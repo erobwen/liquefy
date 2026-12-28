@@ -3,7 +3,7 @@ import { WebSocket as NodeSocket } from "ws";
 import { createServer } from "node:net";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { networkInterfaces } from "node:os";
-import { Synchronized, synchronized, registerClasses, model } from "@liquefy/deepwell";
+import { Synchronized, synchronized, registerClasses, transaction, model } from "@liquefy/deepwell";
 import { Session } from "../index.js";
 import { createClientStore } from "../client/store.js";
 import { connectWebSocket } from "../client/websocket.js";
@@ -191,6 +191,78 @@ describe("the WebSocket transport", function () {
     running.push(async () => transport.close());
     await until(() => held.length >= 3, "three attempts", 3000);
     assert.notEqual(transport.status.state, "open");
+  });
+
+  it("connects again however much it holds, each message within the server's limit", async function () {
+    const errors = [];
+    const world = await listening({ maxMessage: 4000 }, { onError: (error, about) => errors.push([error, about]) });
+    transaction(() => { for (let i = 0; i < 1000; i++) world.well.root.board.cards.push(new Card("card " + i)); });
+    const alice = await member(world, "alice", "a", { transport: { minDelay: 10 } });
+    alice.store.resumePart = 100;
+    await until(() => alice.board.cards.length === 1002 && alice.store.subscriptions.get(1).progress.whole, "every card");
+    for (const socket of world.sockets.sockets.clients) socket.terminate();
+    await until(() => alice.transport.status.state !== "open", "alice to notice");
+    await until(() => alice.transport.status.state === "open" && alice.store.resuming.size === 0, "alice to be resumed");
+    alice.board.cards[1001].text = "written after";
+    await until(() => world.well.root.board.cards[1001].text === "written after", "her write");
+    assert.deepEqual(errors, []);
+    // One over the limit closes the socket, and is said on the server, and to the client by its code
+    alice.board.cards[0].text = "x".repeat(5000);
+    await until(() => errors.length > 0, "the server to say so");
+    assert.equal(errors[0][0].code, "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH");
+    await until(() => alice.transport.status.closeCode === 1009, "the client to know why");
+  });
+
+  /** A WebSocket that is no network: it welcomes, and answers pings while `answers`. */
+  function standIn() {
+    const made = [];
+    class Socket {
+      constructor() {
+        this.readyState = 0;
+        this.answers = true;
+        made.push(this);
+        setTimeout(() => { this.readyState = 1; this.onopen(); }, 0);
+      }
+      send(text) {
+        const { type } = JSON.parse(text);
+        if (type === "hello") this.say({ type: "welcome", commit: 1, session: "v1", connection: "v2", methods: [] });
+        else if (type === "ping" && this.answers) this.say({ type: "pong", commit: 1 });
+      }
+      say(message) { setTimeout(() => { if (this.readyState === 1) this.onmessage({ data: JSON.stringify(message) }); }, 0); }
+      close() { this.readyState = 3; }
+    }
+    return { Socket, made };
+  }
+
+  it("keeps a connection whose pings are answered, however seldom its timer comes", async function () {
+    // A hidden tab's timers come once a minute: the last answer was then always older than the timeout.
+    const { Socket, made } = standIn();
+    const transport = connectWebSocket(clientStore(), "ws://nowhere", { WebSocket: Socket, heartbeat: 50, timeout: 20 });
+    running.push(async () => transport.close());
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(made.length, 1);
+    assert.equal(transport.status.state, "open");
+    made[0].answers = false;
+    await until(() => made.length === 2, "it to connect again");
+  });
+
+  it("asks at once when the page is back whether the connection is there, and does not wait to connect again", async function () {
+    const { Socket, made } = standIn();
+    let woken = null;
+    let stopped = false;
+    const transport = connectWebSocket(clientStore(), "ws://nowhere", { WebSocket: Socket, checkTimeout: 40, minDelay: 60000, maxDelay: 60000, wake: (action) => { woken = action; return () => { stopped = true; }; } });
+    running.push(async () => transport.close());
+    await until(() => transport.status.state === "open", "the first connection");
+    woken();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(transport.status.state, "open", "answered: kept");
+    made[0].answers = false;
+    woken();
+    await until(() => transport.status.state === "waiting", "it to find the connection gone", 1000);
+    woken();
+    await until(() => transport.status.state === "open" && made.length === 2, "it to connect again at once", 1000);
+    transport.close();
+    assert.ok(stopped, "no longer told once closed");
   });
 
   it("takes a connection as lost when it hears nothing, on the client", async function () {

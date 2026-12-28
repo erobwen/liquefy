@@ -221,11 +221,17 @@ export function serveWebSockets(fountain, { server, port, host, path = "/fountai
     });
     socket.on("pong", () => alive.set(socket, true));
     socket.on("close", () => connection.close());
-    socket.on("error", () => connection.close());
+    socket.on("error", (error) => {
+      // What the socket's own protocol refused, such as a message over maxMessage, is said: the
+      // client only sees its socket closed. A connection that was reset is no error of anyone's.
+      if (String(error?.code).startsWith("WS_ERR")) fountain.onError(error, { what: "a WebSocket was closed" });
+      connection.close();
+    });
   });
 
   // Every heartbeat, a socket that did not answer the last ping is closed; the rest are pinged.
-  const beat = setInterval(() => {
+  // After a turn for reading: a server that was busy for long has answers it has not read.
+  const judge = () => {
     for (const socket of sockets.clients) {
       if (alive.get(socket) === false) {
         socket.terminate();
@@ -234,7 +240,8 @@ export function serveWebSockets(fountain, { server, port, host, path = "/fountai
       alive.set(socket, false);
       socket.ping();
     }
-  }, heartbeat);
+  };
+  const beat = setInterval(() => setImmediate(judge), heartbeat);
   if (typeof(beat.unref) === "function") beat.unref();
 
   return {

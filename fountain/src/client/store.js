@@ -24,6 +24,8 @@ import { newWorld } from "@liquefy/reactive";
 import { createDataModel } from "@liquefy/deepwell/dataModel";
 
 const PROTOCOL = 1;
+// How many identities a message lists of what a client that connects again holds (protocol section 11.1)
+const RESUME_PART = 10000;
 const ARRAY_CLASS = "Array";
 const OBJECT_CLASS = "Object";
 let stores = 0;
@@ -253,6 +255,11 @@ export class ClientStore {
     this.open = false;
     this.closedWith = null;
     this.resuming = new Set();
+    // The commit each array brought up to date while subscriptions are being resumed is as of,
+    // by identity: later than lastCommit, which waits for them all (protocol section 11.1).
+    this.arrayCommits = new Map();
+    this.resumePart = RESUME_PART;
+    this.messageCommit = 0; // that of the message being applied
     this.lockStates = new Map(); // identity → "mine" or "other": what is locked of what this client holds (whitepaper 3.12)
     this.releasedMeanwhile = new Set(); // subscriptions released after hello went out with them, before welcome
     this.helloSubs = new Set(); // the subscriptions the last hello took up
@@ -468,12 +475,22 @@ export class ClientStore {
     const hello = { type: "hello", protocol: PROTOCOL, code: this.code, classes: this.signature(), client: this.client };
     if (this.token !== null) hello.token = this.token;
     if (this.database !== null) hello.database = this.database;
+    const parts = [];
     if (this.subscriptions.size > 0 || this.held.size > 0) {
+      const held = [...this.held].filter((id) => !isVolatileId(id));
+      const stubs = [...this.objects.keys()].filter((id) => !this.held.has(id) && !isVolatileId(id));
+      // Many are listed in messages of their own, after hello: in one, a client that holds tens
+      // of thousands of objects sent more than the server takes, and never connected again.
+      if (held.length + stubs.length > this.resumePart) {
+        while (held.length > 0) parts.push({ type: "resume", held: held.splice(0, this.resumePart), stubs: [] });
+        while (stubs.length > 0) parts.push({ type: "resume", held: [], stubs: stubs.splice(0, this.resumePart) });
+      }
       hello.resume = {
+        gradual: true, // it takes its selections gradually, as new ones
         commit: this.lastCommit,
         subscriptions: [...this.subscriptions.values()].map((subscription) => this.subscriptionForm(subscription)),
-        held: [...this.held].filter((id) => !isVolatileId(id)),
-        stubs: [...this.objects.keys()].filter((id) => !this.held.has(id) && !isVolatileId(id)),
+        held,
+        stubs,
         // Its transactions not yet answered: those the server applied are answered before the
         // selections, which may hold records of what they made (protocol R2).
         pending: this.pending.filter((pending) => !pending.unsent && typeof(pending.message.tx) === "string").map((pending) => pending.message.tx),
@@ -482,7 +499,9 @@ export class ClientStore {
       // answers now after them (protocol section 7.3).
       if (this.refusalCount > 0) hello.resume.refusals = this.refusalCount;
     }
+    if (parts.length > 0) hello.resume.parts = parts.length;
     send(hello);
+    for (const part of parts) if (this.send === send) send(part);
   }
 
   disconnected() {
@@ -581,6 +600,7 @@ export class ClientStore {
       force: () => this.force(subscription),
       waiting: 0, // members announced whose records have not arrived
       selecting: false, // the server is still computing the selection: more members are to come
+      confirmed: null, // while it is resumed gradually: the members the server has named so far
       // `locked`: whether the lock is had, observable; `refused`: why the server would not have
       // the subscription ("locked": another client has something of it locked), or null.
       // `outOfSync`: how many of its fields and arrays are out of sync; `unsent`: whether it has a
@@ -778,7 +798,7 @@ export class ClientStore {
   }
 
   newEntry(buffer = newBuffer()) {
-    return { message: { type: "transaction", tx: null, base: this.lastCommit, create: [], writes: [] }, buffer, fields: new Map(), arrays: new Set(), created: [], unsent: false, kept: false, sub: null, bases: null };
+    return { message: { type: "transaction", tx: null, base: this.lastCommit, create: [], writes: [] }, buffer, fields: new Map(), arrays: new Set(), created: [], unsent: false, kept: false, sub: null, bases: null, arrayBases: new Map() };
   }
 
   /**
@@ -829,7 +849,14 @@ export class ClientStore {
         this.notePendingArray(object, source.elementsBefore, entry);
         const copy = [...source.elementsBefore];
         const anchored = this.isAnchored([source.elementsBefore, this.world.withoutRecording(() => [...object]), ...source.ops.map((op) => op.added)]);
-        const push = (write) => message.writes.push(gated ? { ...write, gated: true } : write);
+        // The commit the array was as of, when that is later than the transaction's base: found
+        // the first time, as the message may be made again.
+        if (!entry.arrayBases.has(object)) entry.arrayBases.set(object, this.arrayCommits.get(id));
+        const base = entry.arrayBases.get(object);
+        const push = (write) => {
+          if (base !== undefined && base > message.base) write.base = base;
+          message.writes.push(gated ? { ...write, gated: true } : write);
+        };
         for (const op of source.ops) {
           copy.splice(op.index, op.removed.length, ...op.added);
           if (!anchored) {
@@ -1149,6 +1176,7 @@ export class ClientStore {
     draft.bases = "saved";
     draft.message.tx = this.client + "." + this.nextTx++;
     draft.message.base = this.lastCommit;
+    draft.arrayBases.clear();
     this.applyingDo(() => {
       this.compose(draft);
       for (const [object, fields] of draft.fields) for (const field of fields) this.settleField(object, field);
@@ -1302,10 +1330,13 @@ export class ClientStore {
    * welcome's commit, and the server, taking it to have the changes up to it, did not send them.
    */
   advanceCommit(commit) {
-    if (this.resuming.size === 0) this.lastCommit = Math.max(this.lastCommit, commit);
+    if (this.resuming.size > 0) return;
+    this.lastCommit = Math.max(this.lastCommit, commit);
+    this.arrayCommits.clear();
   }
 
   handle(message) {
+    if (typeof(message.commit) === "number") this.messageCommit = message.commit;
     switch (message.type) {
       case "welcome": {
         this.open = true;
@@ -1346,6 +1377,7 @@ export class ClientStore {
         const made = [];
         for (const [sub, subscription] of this.subscriptions) {
           subscription.answered = false;
+          subscription.confirmed = null;
           if (this.helloSubs.has(sub)) this.resuming.add(sub);
           else made.push(subscription);
         }
@@ -1381,11 +1413,17 @@ export class ClientStore {
         if (subscription === undefined) return;
         this.announce(message.pending);
         this.applyRecords(message.objects || [], message.stubs);
-        this.setMembers(subscription, new Set(message.members));
         subscription.answered = true;
         subscription.progress.locked = message.lock === "write";
         subscription.selecting = message.selecting === true;
-        this.resuming.delete(message.sub);
+        if (subscription.selecting && this.resuming.has(message.sub)) {
+          // Resumed gradually: what it had stays until the server has said all it has now.
+          subscription.confirmed = new Set(message.members);
+          for (const id of message.members) this.addMember(subscription, id);
+        } else {
+          this.setMembers(subscription, new Set(message.members));
+          this.resuming.delete(message.sub);
+        }
         for (const id of message.reclaimed || []) this.drop(id);
         this.advanceCommit(message.commit);
         this.settleMembership();
@@ -1395,7 +1433,16 @@ export class ClientStore {
       case "selected": {
         // The server has computed the selection whole: what is still to come are records.
         const subscription = this.subscriptions.get(message.sub);
-        if (subscription !== undefined) subscription.selecting = false;
+        if (subscription === undefined) return;
+        subscription.selecting = false;
+        if (subscription.confirmed === null) return;
+        // A subscription resumed: what the server did not name has left it.
+        this.setMembers(subscription, subscription.confirmed);
+        subscription.confirmed = null;
+        this.resuming.delete(message.sub);
+        this.advanceCommit(message.commit);
+        this.settleMembership();
+        if (this.lockStates.size > 0) this.settleLocks();
         return;
       }
       case "locks":
@@ -1438,11 +1485,17 @@ export class ClientStore {
         this.applyChanges(message.changes);
         for (const [sub, ids] of Object.entries(message.joined || {})) {
           const subscription = this.subscriptions.get(Number(sub));
-          if (subscription) for (const id of ids) this.addMember(subscription, id);
+          if (subscription) for (const id of ids) {
+            this.addMember(subscription, id);
+            subscription.confirmed?.add(id);
+          }
         }
         for (const [sub, ids] of Object.entries(message.left || {})) {
           const subscription = this.subscriptions.get(Number(sub));
-          if (subscription) for (const id of ids) this.removeMember(subscription, id);
+          if (subscription) for (const id of ids) {
+            this.removeMember(subscription, id);
+            subscription.confirmed?.delete(id);
+          }
         }
         for (const id of message.reclaimed || []) this.drop(id);
         if (message.tx !== undefined) this.confirmed(message);
@@ -1579,6 +1632,7 @@ export class ClientStore {
     const id = record.$id;
     if (Array.isArray(object)) {
       const elements = (record.$elements || []).map((item) => this.decode(item));
+      if (this.resuming.size > 0) this.arrayCommits.set(id, this.messageCommit);
       if (this.savedArrays.has(object)) {
         this.savedArrays.set(object, elements);
         this.rebuildArray(object); // its pending changes, again on what the server has
@@ -1659,6 +1713,7 @@ export class ClientStore {
         continue;
       }
       if (change.insert || change.remove || change.splice) {
+        if (this.resuming.size > 0) this.arrayCommits.set(change.id, this.messageCommit);
         const saved = this.savedArrays.get(object);
         const list = saved !== undefined ? saved : object;
         if (change.insert) list.splice(change.insert.at, 0, ...change.insert.elements.map((item) => this.decode(item)));
@@ -1956,6 +2011,7 @@ export class ClientStore {
 
   /** A refusal: the transaction's writes are taken back (protocol section 7.4). */
   refusedTransaction(message) {
+    this.applyRecords([], message.stubs);
     const index = this.pending.findIndex((pending) => !pending.unsent && pending.message.tx === message.tx);
     if (index === -1) return;
     this.refusalCount++;

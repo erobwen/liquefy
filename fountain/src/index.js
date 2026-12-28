@@ -2192,6 +2192,8 @@ export class Fountain {
       // Objects announced to the client whose records are still to be sent, and the identities of
       // what was announced, until it is sent or has left (whitepaper 8.18).
       unsent: new Set(), announcedIds: new Map(),
+      // What its client said it holds, while it is being resumed: { held, commit } (protocol section 11.2).
+      resumed: null,
       // Which of its subscriptions hold what (selections.md section 4).
       pendingMemberships: new Set(),
       // Its connection's object, and the volatile objects it holds besides its session: the

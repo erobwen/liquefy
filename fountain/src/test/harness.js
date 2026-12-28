@@ -40,6 +40,18 @@ export function pump(channels, next = Math.random) {
   }
 }
 
+/**
+ * Delivers every queued message, and takes the server's turns meanwhile, until each client that
+ * connected again is resumed (protocol section 11.2).
+ */
+export function pumpResumed(world, channels, next = Math.random) {
+  pump(channels, next);
+  while (channels.some((channel) => !channel.cut && channel.connection.phase !== "closed" && channel.connection.resuming !== null)) {
+    world.well.grow();
+    pump(channels, next);
+  }
+}
+
 /** Cuts a channel: what is in flight is lost, and both ends know. */
 export function cut(channel) {
   channel.cut = true;

@@ -162,7 +162,7 @@ export function recordReferences(encoded, into = new Set()) {
 }
 
 /** The class of an object by its identity, without making it: what a stub is given. */
-function classOf(well, id) {
+export function classOf(well, id) {
   const object = well.inMemory(id);
   if (object !== undefined) return model.classNameOf(object);
   const record = well.db.get(id);
@@ -190,6 +190,12 @@ function classOf(well, id) {
  * those to send now.
  *
  *   { ..., announced: [{ id, class }] }
+ *
+ * While its client is being resumed, a view has `resumed`, `{ held, commit }`: the identities of
+ * what the client said it holds, and the commit it holds them as of. A member it holds that has
+ * not changed since joins without its record, and one that has is sent with this delivery, never
+ * announced only: the client takes itself to be up to date once its selections are complete
+ * (protocol section 11.2).
  */
 export function makeDelivery(well, state, commit, eventsByObject, recordOf = (object) => clientRecord(well, object), { gradual = null, unsent = 0 } = {}) {
   const joined = [];
@@ -208,7 +214,13 @@ export function makeDelivery(well, state, commit, eventsByObject, recordOf = (ob
   for (const object of state.pendingJoined) {
     const id = model.identityOf(object);
     if (id === undefined) continue;
-    if (deferring && joined.length >= gradual.batch) {
+    // Taken out as it joins: if it leaves, and joins again, the client no longer holds it.
+    const had = state.resumed !== null && state.resumed.held.delete(id);
+    if (had && !(well.db.lastChanged(id) > state.resumed.commit)) {
+      state.sentIds.set(object, id);
+      continue;
+    }
+    if (deferring && !had && joined.length >= gradual.batch) {
       state.unsent.add(object);
       state.announcedIds.set(object, id);
       announced.push({ id, class: model.classNameOf(object) });

@@ -176,6 +176,24 @@ describe("the WebSocket transport", function () {
     await until(() => world.fountain.connections.size === 0, "the server to close its connection");
   });
 
+  it("keeps a socket that is heard, though it has not answered its pings yet", async function () {
+    // A page that is sent much answers a ping only after what was sent before it; its own pings come meanwhile.
+    const world = await listening({ heartbeat: 50 });
+    const socket = new NodeSocket(world.url, { autoPong: false });
+    await new Promise((resolve) => socket.once("open", resolve));
+    socket.send(JSON.stringify({ type: "hello", protocol: 1, code: "1", classes: clientStore().signature(), client: "slow" }));
+    await until(() => world.fountain.connections.size === 1, "the connection");
+    let closed = false;
+    socket.once("close", () => { closed = true; });
+    const pinging = setInterval(() => socket.send(JSON.stringify({ type: "ping" })), 20);
+    await new Promise((resolve) => setTimeout(resolve, 400)); // eight heartbeats
+    assert.equal(closed, false, "a socket that was heard was closed");
+    assert.equal(world.fountain.connections.size, 1);
+    // Silent, it is closed
+    clearInterval(pinging);
+    await until(() => closed, "the silent socket to be closed");
+  });
+
   it("gives up an attempt to connect that neither opens nor closes, and tries again", async function () {
     // A server that takes the connection and never answers the handshake.
     const silent = createServer(() => {});

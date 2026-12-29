@@ -209,6 +209,10 @@ export function serveWebSockets(fountain, { server, port, host, path = "/fountai
       if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close(1000);
     };
     socket.on("message", (data, isBinary) => {
+      // Heard: it is there, whether or not the last ping is answered yet. A page that is sent much
+      // answers a ping only once it has taken what was sent before it, which can take longer than
+      // a heartbeat; its own pings come meanwhile.
+      alive.set(socket, true);
       let message = null;
       if (!isBinary) {
         try {
@@ -229,7 +233,8 @@ export function serveWebSockets(fountain, { server, port, host, path = "/fountai
     });
   });
 
-  // Every heartbeat, a socket that did not answer the last ping is closed; the rest are pinged.
+  // Every heartbeat, a socket not heard since the last ping - neither its answer nor a message -
+  // is closed; the rest are pinged.
   // After a turn for reading: a server that was busy for long has answers it has not read.
   const judge = () => {
     for (const socket of sockets.clients) {

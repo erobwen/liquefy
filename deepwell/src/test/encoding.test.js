@@ -108,6 +108,17 @@ describe("encoding values (data model 8.2, E2, E3)", function () {
     assert.notStrictEqual(decodeValue(encoded), decodeValue(encoded));
   });
 
+  it("a decoded frozen value is frozen all the way down, and a part of it can be written to a field of its own", () => {
+    const decoded = decodeValue(JSON.parse(JSON.stringify(encodeValue(Object.freeze({ list: Object.freeze([Object.freeze({ n: 1 }), Object.freeze({ n: 2 })]), at: new Date(5) })))));
+    assert.ok(Object.isFrozen(decoded) && Object.isFrozen(decoded.list) && Object.isFrozen(decoded.list[1]));
+    const holder = synchronized({ whole: null, part: null, parts: null });
+    holder.whole = decoded;
+    holder.part = decoded.list[1];
+    holder.parts = Object.freeze([decoded.list[0], decoded.list]);
+    assert.strictEqual(holder.part, decoded.list[1]);
+    assert.deepEqual(encodeValue(holder.parts), [{ n: 1 }, [{ n: 1 }, { n: 2 }]]);
+  });
+
   it("refuses to decode a reference without a way to resolve it, and unknown tags", function () {
     assert.throws(() => decodeValue({ $ref: "n1" }), /resolve/);
     assert.throws(() => decodeValue({ $nope: 1, other: 2 }), /Unknown reserved key/);

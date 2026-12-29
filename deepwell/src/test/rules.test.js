@@ -295,6 +295,33 @@ describe("a store that waits (design section 3.7)", function () {
     for (const object of handle.selection) assert.ok(well.isPinned(object));
   });
 
+  it("tells whoever watches of each whole walk after a load's first, and why (onWholeWalk)", function () {
+    const { well, reads, arrive } = waiting(withTree(3));
+    const told = [];
+    well.onWholeWalk = (walk) => told.push(walk);
+    const handle = load(well.root, selectFromRoot);
+    assert.deepEqual(told, [], "the first walk is the load's own");
+    while (reads.length > 0) arrive();
+    assert.ok(handle.loaded);
+    // What arrived was taken up by whole walks: one for each level read.
+    assert.equal(told.length, 3);
+    for (const walk of told) {
+      assert.match(walk.why, /not in memory/);
+      assert.equal(typeof(walk.needs), "string");
+      assert.strictEqual(walk.rules, selectFromRoot);
+      assert.strictEqual(walk.start, well.root);
+      assert.ok(walk.size >= 1 && walk.ms >= 0);
+    }
+    // A change that is taken up from its object tells nothing, and a watcher that throws breaks nothing.
+    told.length = 0;
+    well.onWholeWalk = () => { throw new Error("watching failed"); };
+    const tree = [...handle.selection].find((object) => object instanceof Node && object.key === 3);
+    transaction(() => { tree.left = null; });
+    assert.equal(handle.selection.size, 1 + 4);
+    assert.deepEqual(told, []);
+    handle.release();
+  });
+
   it("follows no reference to what is not in memory, outside a rule", function () {
     const { well, reads, arrive } = waiting(withTree(2));
     assert.throws(() => well.root.tree, /not loaded/);

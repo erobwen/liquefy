@@ -149,6 +149,8 @@ export class Well {
     // when the read is to arrive. It is how a store on a slow disk, or on another machine, is
     // stood in for. With it, a reference is followed only to what is in memory.
     this.wait = options.wait || null;
+    // (Diagnosis) Told of each whole walk of a load's selection after its first (RuleLoad.closeTold): may be set later.
+    this.onWholeWalk = options.onWholeWalk || null;
     this.inRule = 0; // a rule is running: a reference to what is not in memory reads as a stub
     this.pendingSettles = new Set(); // selections to settle at the end of the transaction under way
     this.flushSteps = []; // what is computed again at the end of each transaction, after the indexes (addFlushStep)

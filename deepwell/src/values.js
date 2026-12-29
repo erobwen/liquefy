@@ -115,15 +115,25 @@ function at(path) {
 }
 
 /**
- * Deep-freezes plain data produced by the decoder (data model E3).
+ * Deep-freezes plain data produced by the decoder (data model E3). The value itself is noted as
+ * checked, not each object and array inside it: a part of it that is written to a field of its
+ * own is checked then, once. Noting every part made the set of checked values as large as all
+ * the frozen data in memory, and a weak set of millions is slow to add to, and slower the
+ * larger it is, since the collector goes through all of it for the new ones: decoding 800,000
+ * parts took 0.4 seconds into an empty set, and over a minute into one of three million (found
+ * by Webarch Studio, whose server was held 12 seconds reading the records of fifty books).
  */
 export function deepFreeze(value) {
-  if (value !== null && typeof(value) === "object" && (Array.isArray(value) || isPlainObject(value))) {
-    for (const key of Object.keys(value)) deepFreeze(value[key]);
-    Object.freeze(value);
-    checkedFrozenValues.add(value);
-  }
+  if (freezeParts(value)) checkedFrozenValues.add(value);
   return value;
+}
+
+/** Freezes plain data all the way down; false if it is not an object or an array. */
+function freezeParts(value) {
+  if (value === null || typeof(value) !== "object" || !(Array.isArray(value) || isPlainObject(value))) return false;
+  for (const key of Object.keys(value)) freezeParts(value[key]);
+  Object.freeze(value);
+  return true;
 }
 
 /**

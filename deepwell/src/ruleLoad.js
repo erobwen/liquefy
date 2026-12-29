@@ -169,6 +169,7 @@ export class RuleLoad {
     // from what rules gave and took away since (`changes`: { source, added, lost }), or, while
     // it grows, from what they added (`additions`: { source, item }).
     this.full = true;
+    this.because = null; // (diagnosis) why it is to be walked whole again: { why, object, needs }, told to well.onWholeWalk
     this.changes = [];
     this.additions = [];
     this.filterChanges = new Set(); // objects whose filter answers otherwise than when they were last walked
@@ -301,7 +302,7 @@ export class RuleLoad {
         if (application.needs !== null) {
           want(application.needs, needed);
           if (needed.has(application.needs)) growth.retryRules.push(application);
-          else this.full = true; // stopped at what is gone: a whole walk decides, once grown
+          else this.whole("a rule stopped at what is gone, while the selection grew", application.object, application.needs); // a whole walk decides, once grown
         }
         for (const item of application.selects) follow(application.object, item);
       }
@@ -336,9 +337,9 @@ export class RuleLoad {
     try {
       for (;;) {
         this.dirty = false;
-        const missing = this.full ? this.close() : this.extend();
+        const missing = this.full ? this.closeTold() : this.extend();
         if (missing.size > 0) {
-          this.full = true; // what arrives is taken up by a whole walk
+          this.whole("objects selected were not in memory, and could not be read at once", null, missing.values().next().value); // what arrives is taken up by a whole walk
           this.handle.loaded = false;
           if (!this.fetch([...missing])) return; // waits
         } else if (!this.dirty) {
@@ -357,6 +358,36 @@ export class RuleLoad {
       // What the action reads is no rule's: it is not recorded by a rule that is running.
       if (this.action) this.world.withoutRecording(() => this.action(this.handle.selection));
     }
+  }
+
+  /** Marks the selection to be walked whole, and notes why, for whoever watches (well.onWholeWalk). */
+  whole(why, object = null, needs = null) {
+    if (!this.full || this.because === null) this.because = { why, object, needs };
+    this.full = true;
+  }
+
+  /**
+   * A whole walk, told to `well.onWholeWalk` if it is not the load's first: `{ why, object, needs,
+   * rules, start, size, ms }` - why the selection was walked whole and not extended, the object
+   * whose rule or filter it was and the identity it was stopped at, if any, the load's rules and
+   * starting object, how many objects it held, and how long the walk took. A selection of tens
+   * of thousands that is walked whole for each transaction holds the thread; this says which.
+   */
+  closeTold() {
+    const because = this.because;
+    this.because = null;
+    const tell = because !== null && typeof(this.well.onWholeWalk) === "function";
+    const began = tell ? performance.now() : 0;
+    const size = this.held.size;
+    const missing = this.close();
+    if (tell) {
+      try {
+        this.well.onWholeWalk({ ...because, rules: this.rules, start: this.start, size, ms: performance.now() - began });
+      } catch (error) {
+        // What watches must not break the load.
+      }
+    }
+    return missing;
   }
 
   /** Asks for the selection to be settled at the end of the transaction under way. */
@@ -786,7 +817,7 @@ export class RuleLoad {
         // An answer that changed is taken up from that object, as what a rule gives and takes
         // away is (extend()). A filter that was stopped, or is now, and one that changes while
         // the selection grows, take a whole walk.
-        if (stopped || this.growth !== null) this.full = true;
+        if (stopped || this.growth !== null) this.whole(stopped ? "a filter was stopped at what is not in memory, or ran to its end" : "a filter changed while the selection grew", object, needs ?? null);
         else this.filterChanges.add(object);
         this.settleLater();
       }
@@ -821,12 +852,13 @@ export class RuleLoad {
     const added = afterItems.filter((item) => !had.has(item));
     const lost = beforeItems.filter((item) => !has.has(item));
     if (before.needs !== application.needs) {
-      this.full = true; // a rule stopped, or ran to its end: walked whole
+      // A rule stopped, or ran to its end: walked whole
+      this.whole(application.needs !== null ? "a rule was stopped at what is not in memory" : "a rule that was stopped ran to its end", object, application.needs ?? before.needs);
     } else if (this.growth !== null) {
       // While it grows, what is added is walked by a later slice; what is taken away waits for
       // a whole walk once it is complete.
       for (const item of added) this.additions.push({ source: object, item });
-      if (lost.length > 0) this.full = true;
+      if (lost.length > 0) this.whole("a rule took something away while the selection grew", object);
     } else {
       this.changes.push({ source: object, added, lost });
     }

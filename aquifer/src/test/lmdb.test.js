@@ -171,4 +171,26 @@ describe("A database on LMDB", () => {
     assert.equal(db.collector.backlog().cohorts, 0);
     assert.equal(reported.length, 31, "the list and its items");
   });
+
+  it("counts its commits and what they took, a batch as one, and tells the database's size in pages", () => {
+    const store = open();
+    store.commitTiming();
+    store.transaction((tx) => { for (let i = 0; i < 50; i++) tx.put("k" + i, { text: "x".repeat(200) }); });
+    store.batch(() => {
+      store.transaction((tx) => tx.put("a", 1));
+      store.transaction((tx) => tx.delete("k0"));
+    });
+    assert.throws(() => store.transaction(() => { throw new Error("no"); }), /no/);
+    const timing = store.commitTiming();
+    assert.equal(timing.commits, 3, "the two, the batch, and the one that threw");
+    assert.equal(timing.puts, 51);
+    assert.equal(timing.deletes, 1);
+    assert.ok(timing.commitMs >= 0 && timing.workMs > 0 && timing.longestMs <= timing.commitMs + 1e-9);
+    assert.ok(timing.ms >= timing.commitMs + timing.workMs - 1e-6);
+    assert.equal(store.commitTiming().commits, 0, "counted anew");
+    const pages = store.pages();
+    assert.equal(pages.pageSize, 4096);
+    assert.ok(pages.entries >= 50, "the 49 left and the one put, and what LMDB keeps of its own");
+    assert.ok(pages.pages >= 4 && pages.depth >= 1 && pages.freeRecords >= 0 && pages.freeListPages >= 0);
+  });
 });

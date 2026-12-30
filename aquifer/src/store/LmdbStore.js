@@ -26,6 +26,7 @@
 import { open } from "lmdb";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { lockDatabase, refuseNetworkFilesystem } from "./lock.js";
 
 export { StoreLockError, LOCK_FILE, networkFilesystem } from "./lock.js";
@@ -63,6 +64,66 @@ export class LmdbStore {
     this.inTransaction = false;
     this.observers = [];
     this.writes = null;
+    this.timing = newTiming();
+  }
+
+  /**
+   * What the commits cost since this was last asked, and counts them anew: { commits, commitMs
+   * (what LMDB took to begin and commit them, their own work not counted), longestMs (the longest
+   * of them), workMs (their own work, inside the transactions), puts, deletes, ms (how long these
+   * were counted) }. A batch is one commit. For a log line every minute or so: commits are
+   * synchronous, so their time is time the thread serves nothing else.
+   */
+  commitTiming() {
+    const { since, ...timing } = this.timing;
+    this.timing = newTiming();
+    return { ...timing, ms: performance.now() - since };
+  }
+
+  /**
+   * The size of the database, in LMDB's pages: { pageSize, pages (the file's, in use or free),
+   * entries, depth, overflowPages (of values larger than a page), readers, freeRecords and
+   * freeListPages (LMDB's list of the pages that commits have freed: its records, one for each
+   * commit that freed some, and the pages that the list itself takes - each holds the numbers of
+   * about pageSize / 8 free pages) }. LMDB reads and rewrites that list at each commit, so a
+   * long one makes every commit slow.
+   */
+  pages() {
+    const stats = this.db.getStats();
+    const free = stats.free ?? {};
+    return {
+      pageSize: stats.pageSize,
+      pages: stats.lastPageNumber + 1,
+      entries: stats.entryCount,
+      depth: stats.treeDepth,
+      overflowPages: stats.overflowPages,
+      readers: stats.numReaders,
+      freeRecords: free.entryCount ?? 0,
+      freeListPages: (free.treeBranchPageCount ?? 0) + (free.treeLeafPageCount ?? 0) + (free.overflowPages ?? 0),
+    };
+  }
+
+  /** `fn` in an LMDB write transaction, timed: the commit's cost is the whole less `fn`'s own. */
+  committed(fn) {
+    const timing = this.timing;
+    const began = performance.now();
+    let work = 0;
+    try {
+      return this.db.transactionSync(() => {
+        const from = performance.now();
+        try {
+          return fn();
+        } finally {
+          work = performance.now() - from;
+        }
+      });
+    } finally {
+      const commit = performance.now() - began - work;
+      timing.commits++;
+      timing.commitMs += commit;
+      timing.workMs += work;
+      if (commit > timing.longestMs) timing.longestMs = commit;
+    }
   }
 
   /** See MemoryStore.observe. */
@@ -147,7 +208,7 @@ export class LmdbStore {
    */
   batch(fn) {
     if (this.batchTransaction !== null || this.inTransaction) return fn();
-    return this.db.transactionSync(() => {
+    return this.committed(() => {
       this.batchTransaction = new Transaction(this);
       this.batchFailed = false;
       try {
@@ -172,7 +233,7 @@ export class LmdbStore {
     this.inTransaction = true;
     this.writes = this.observers.length > 0 ? new Map() : null;
     try {
-      const result = this.db.transactionSync(() => fn(new Transaction(this)));
+      const result = this.committed(() => fn(new Transaction(this)));
       if (this.writes !== null) {
         const writes = [...this.writes];
         for (const observer of this.observers) observer.commit?.(writes);
@@ -241,6 +302,11 @@ export class LmdbStore {
   }
 }
 
+/** The commits' counts, from now (commitTiming()). */
+function newTiming() {
+  return { commits: 0, commitMs: 0, longestMs: 0, workMs: 0, puts: 0, deletes: 0, since: performance.now() };
+}
+
 /** What a read needs of a store, and nothing that writes: for `read(fn)`. */
 function readView(store) {
   const refuse = () => { throw new Error("A read writes nothing: use transaction()."); };
@@ -273,11 +339,13 @@ class Transaction {
   put(key, value) {
     if (value === undefined) throw new Error(`Cannot store undefined under ${key}`);
     this.store.db.putSync(key, value);
+    this.store.timing.puts++;
     this.store.writes?.set(key, value);
   }
 
   delete(key) {
     this.store.db.removeSync(key);
+    this.store.timing.deletes++;
     this.store.writes?.set(key, undefined);
   }
 

@@ -151,6 +151,29 @@ describe("selections: parts come along", function () {
     const selection = fountain.subscribe(session, well.root.book, { SelectedBook: () => {} }).selection;
     assert.equal(selection.size, 5, "the book, its chapters, its settings, the notes, and the note");
   });
+  it("does not read an object of a class that a field refers to, to see that it is no part", function () {
+    const store = new MemoryStore();
+    let well = open({ store });
+    let fountain = createFountain({ well, Session, superUser: { name: "admin", password: "secret" }, scrypt: SCRYPT });
+    const book = well.root.book = new Book(null, "One");
+    book.author = new Writer("Ann");
+    const author = model.identityOf(book.author);
+    fountain.close();
+    well.close();
+    const walks = [];
+    well = open({ store, onWholeWalk: (walk) => walks.push(walk.why) });
+    fountain = createFountain({ well, Session, scrypt: SCRYPT });
+    opened.push({ well, fountain });
+    const session = fountain.sessionFor(fountain.superUser);
+    session.home = well.root.book;
+    const selection = fountain.subscribe(session, well.root.book, { SelectedBook: () => {} }).selection;
+    assert.equal(selection.size, 4, "the book, its chapters, its settings and the notes");
+    assert.equal(well.inMemory(author), undefined, "the author is not selected, and was not read");
+    // The rule runs again, with the author still not in memory: it is not stopped there
+    transaction(() => { well.root.book.title = "Two"; });
+    assert.equal(well.inMemory(author), undefined);
+    assert.deepEqual(walks, [], "and the selection is not walked whole again");
+  });
 });
 
 describe("selections: which subscriptions hold what", function () {

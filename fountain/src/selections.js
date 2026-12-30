@@ -25,14 +25,17 @@ export function isPart(object) {
 export function addParts(well, object, selection) {
   const consider = (value) => {
     if (value === null || typeof(value) !== "object") return;
-    if (model.isSynchronized(value)) {
-      if (isPart(value)) selection.add(value);
+    // A stub first: asking anything else of it reads into it, which stops the rule at an object
+    // that the rule never wanted, and has the load read it and walk the selection whole - for
+    // every object that refers to one of a class, each time its rule runs while that one is not
+    // in memory (found by Webarch Studio: a selection of 94 000 walked whole for each change).
+    const id = well.stubIds.get(value);
+    if (id !== undefined) {
+      const record = well.db.get(id);
+      if (record !== undefined && (record.$class === ARRAY_CLASS || record.$class === OBJECT_CLASS)) selection.add(value);
       return;
     }
-    const id = well.stubIds.get(value);
-    if (id === undefined) return;
-    const record = well.db.get(id);
-    if (record !== undefined && (record.$class === ARRAY_CLASS || record.$class === OBJECT_CLASS)) selection.add(value);
+    if (model.isSynchronized(value) && isPart(value)) selection.add(value);
   };
   if (Array.isArray(object)) {
     for (const item of object) consider(item);

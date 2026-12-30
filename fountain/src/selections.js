@@ -13,6 +13,23 @@ export function isPart(object) {
   return prototype === Object.prototype || prototype === null;
 }
 
+// Whether the record of an identity is a part's, kept for each well: a record keeps its class,
+// and a rule that is stopped several times asks of the same stubs each time it runs again (a
+// record read and decoded for each was a fifth of a large selection's time, in Webarch Studio).
+const partRecords = new WeakMap(); // well → Map(identity → whether its record is a part's)
+function isPartRecord(well, id) {
+  let known = partRecords.get(well);
+  if (known === undefined) partRecords.set(well, known = new Map());
+  let part = known.get(id);
+  if (part === undefined) {
+    const record = well.db.get(id);
+    if (record === undefined) return false; // not stored (yet): asked again
+    part = record.$class === ARRAY_CLASS || record.$class === OBJECT_CLASS;
+    known.set(id, part);
+  }
+  return part;
+}
+
 /**
  * Adds the parts that an object refers to directly: arrays, and synchronized objects without a
  * class (whitepaper section 3.4, "Parts come along"). Its fields are read, so that a rule that
@@ -31,8 +48,7 @@ export function addParts(well, object, selection) {
     // in memory (found by Webarch Studio: a selection of 94 000 walked whole for each change).
     const id = well.stubIds.get(value);
     if (id !== undefined) {
-      const record = well.db.get(id);
-      if (record !== undefined && (record.$class === ARRAY_CLASS || record.$class === OBJECT_CLASS)) selection.add(value);
+      if (isPartRecord(well, id)) selection.add(value);
       return;
     }
     if (model.isSynchronized(value) && isPart(value)) selection.add(value);

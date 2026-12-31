@@ -115,6 +115,26 @@ needs from it:
   reached is a leak. `finding(layer, rule, message, { severity, ids })` makes
   a finding, for the layers above, whose own validations add theirs.
 
+## New in 0.4.0
+
+One option has a new name: `flagCap` is `possibleReferenceCap`. An application that set it sets
+it by the new name; the old one is ignored. A store made by an earlier version needs nothing done
+to it: what was called an entry flag is called a possible reference, and is stored as before.
+
+- Stale possible references are cleaned up. A possible reference from one region to another is
+  checked again when an edge under it is removed, or its source is reclaimed or moved, and a
+  background sweep verifies every one of them when the collector has nothing else to do
+  (invariants G8 and G9). Before, one that was no longer true stayed, and kept its target's
+  region from being reclaimed as early as it could be.
+- `db.collector.backlog()` also gives `scrubs`, the regions whose possible references are to be
+  checked (counted in `structureTasks`), and `sweep`, where the background sweep is.
+- `PINS_FIELD`: the field of the root's record in which Aquifer keeps its pins, for a validator
+  that compares the root's values with its own.
+- `LmdbStore` has `commitTiming()`, what the commits cost since it was last asked (how many, what
+  LMDB took for them, the longest, the transactions' own work, the records put and deleted), and
+  `pages()`, the database's size in pages and LMDB's list of freed pages. For a log line that
+  shows why commits are slow.
+
 ## New in 0.3.0
 
 Nothing an application has must change.

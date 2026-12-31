@@ -155,6 +155,40 @@ node tools/simulate.js --seeds 1-500            # a sweep
 node tools/simulate.js --seeds 282 --kind memory   # one run again
 ```
 
+## New in 0.4.0
+
+Fountain 0.4 takes Aquifer 0.4 and Deepwell 0.4: an application raises its own ranges of them to
+`^0.4.0` with it. The server and the client are to be of the same version, as before: deploy
+them together ([code versions](documents/code-versions.md)). Nothing else an application has
+must change.
+
+- A session is forgotten when its last connection closes. Before, it stayed among its user's
+  sessions for as long as the server ran, one more for each connection that ever came:
+  `sessionsOf` counted them, and their state was kept in memory.
+- A client that holds much connects again, and is resumed gradually
+  ([the protocol](documents/protocol.md), section 11.2). What it holds is listed in messages of
+  its own after `hello`, ten thousand identities in each: in one message, a page that held
+  150,000 objects was over the server's message limit, and never connected again. The server
+  makes its subscriptions again one after another, a slice at a time, and sends no record the
+  client already has, where before it walked and encoded them all in one turn.
+- A socket that is heard is kept, though its ping is not answered yet: any message from it counts
+  at the server's heartbeat ([WebSockets](documents/websocket.md), WS3). A page taking in a large
+  resume was closed while well, connected again, and was closed again.
+- The WebSocket client takes its connection as lost when its pings go unanswered for `timeout`
+  (two heartbeats by default), not when it has heard nothing for a while, which a hidden tab's
+  slowed timers made of every sound connection. It asks at once when the page is shown again or
+  back on a network, and `transport.check()` asks when the application wants to.
+  `transport.status.state` is "open" once the server has welcomed the connection, and
+  `transport.status.closeCode` is the code the last socket closed with.
+- The server reports, through `onError`, when it closes a socket for what was sent, such as a
+  message over the limit.
+- A rule no longer stops at an object it never wanted. Adding the parts of an object read into
+  the stubs of what it refers to, so the selection was walked whole each time the rule ran while
+  one of them was not in memory (a selection of 94,000 walked whole for each change). Whether a
+  stub's record is a part's is kept, not read each time.
+- A refusal gives the classes of the objects its values refer to (`stubs`): a client first told
+  of an object there made it without its class.
+
 ## New in 0.3.2
 
 Nothing an application has must change.

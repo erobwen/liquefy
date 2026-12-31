@@ -131,6 +131,27 @@ the encoding of values and records.
 npm test -w @liquefy/deepwell
 ```
 
+## New in 0.4.0
+
+Deepwell 0.4 takes Aquifer 0.4: an application that lists `@liquefy/aquifer` itself, for
+`LmdbStore`, raises its range to `^0.4.0` too. Nothing else an application has must change.
+
+- A selection whose rules stop at one object after another is no longer walked whole for each.
+  A slice of a gradual load reads what stopped its rules and applies them again until none is
+  stopped, and a whole walk reads what is missing and goes on from what lacked it. Before, a
+  large selection over objects that were not in memory was walked from its start once for each
+  of them, in one turn (54,620 objects walked 102 times, 20 seconds; now 1.1 at the longest).
+- Decoding frozen values no longer slows down as more of them are in memory. A decoded value is
+  noted as checked itself, not each object and array inside it (a hundred records took 5.5
+  seconds at first and over 49 for the third hundred; now 2.5 throughout). A part of a decoded
+  value written to a field of its own is checked then.
+- `onWholeWalk`, an option of `open` and a property of the well that may be set later: called
+  for each whole walk of a load's selection after its first, with why (`{ why, object, needs,
+  rules, start, size, ms }`): the rule or filter that was stopped and at what, or what could not
+  be read at once. For finding the rule that makes a server slow.
+- `validate` leaves Aquifer's pins out of the root's values: a store in which a load held what
+  nothing else referred to was reported as wrong.
+
 ## New in 0.3.4
 
 Nothing an application has must change.
